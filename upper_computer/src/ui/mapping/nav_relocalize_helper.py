@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
@@ -148,9 +149,10 @@ def colorize_point_cloud_z(pts_xyz: np.ndarray) -> Optional[np.ndarray]:
 
 
 class MappingCloudAccumulator:
-    """Incremental 3D voxel accumulator with automatic floor-plane leveling for mapping geometry and pose."""
+    """Thread-safe incremental 3D voxel accumulator with fast 1D key dedup and automatic floor leveling."""
 
     def __init__(self, voxel_size: float = 0.08, max_points: int = 150000) -> None:
+        self._lock = threading.RLock()
         self._init_voxel = max(0.02, float(voxel_size))
         self._voxel = self._init_voxel
         self._max_points = max(1000, int(max_points))
@@ -160,55 +162,69 @@ class MappingCloudAccumulator:
 
     @property
     def point_count(self) -> int:
-        return len(self._pts)
+        with self._lock:
+            return len(self._pts)
 
     @property
     def level_transform(self) -> PlaneLevelingTransform:
-        return self._level_tf
+        with self._lock:
+            return self._level_tf
 
     def clear(self) -> None:
-        self._voxel = self._init_voxel
-        self._pts = np.empty((0, 3), dtype=np.float32)
-        self._level_tf = PlaneLevelingTransform.identity()
-        self._level_locked_at = 0
+        with self._lock:
+            self._voxel = self._init_voxel
+            self._pts = np.empty((0, 3), dtype=np.float32)
+            self._level_tf = PlaneLevelingTransform.identity()
+            self._level_locked_at = 0
 
     def transform_pose(self, pose: Optional[Dict[str, Any]]) -> Optional[Tuple[float, float, float]]:
         """Transform raw ROS pose dict (x, y, z, yaw, q) into the leveled stage frame."""
         if not isinstance(pose, dict) or "x" not in pose or "y" not in pose:
             return None
         q = pose.get("q") if isinstance(pose.get("q"), (list, tuple)) else None
-        return self._level_tf.transform_pose(
-            float(pose["x"]), float(pose["y"]), float(pose.get("z", 0.0) or 0.0), float(pose.get("yaw", 0.0) or 0.0), q,
-        )
+        with self._lock:
+            return self._level_tf.transform_pose(
+                float(pose["x"]), float(pose["y"]), float(pose.get("z", 0.0) or 0.0), float(pose.get("yaw", 0.0) or 0.0), q,
+            )
 
     @staticmethod
     def _dedup(pts: np.ndarray, voxel_size: float) -> np.ndarray:
         keys = np.round(pts / float(voxel_size)).astype(np.int64)
-        _, idx = np.unique(keys, axis=0, return_index=True)
+        if len(keys) == 0:
+            return pts
+        lo, hi = int(keys.min()), int(keys.max())
+        if lo >= -1_000_000 and hi <= 1_000_000:
+            shifted = keys + 1_048_576
+            packed = (shifted[:, 0] << 42) | (shifted[:, 1] << 21) | shifted[:, 2]
+            _, idx = np.unique(packed, return_index=True)
+        else:
+            _, idx = np.unique(keys, axis=0, return_index=True)
         idx.sort()
         return pts[idx]
 
     def add_points(self, pts: Optional[np.ndarray]) -> np.ndarray:
-        if pts is None or len(pts) == 0:
+        arr: Optional[np.ndarray] = None
+        if pts is not None and len(pts) > 0:
+            raw = np.asarray(pts, dtype=np.float32)
+            if raw.ndim == 2 and raw.shape[1] >= 3:
+                raw = raw[:, :3]
+                raw = raw[np.isfinite(raw).all(axis=1)]
+                if len(raw) > 0:
+                    arr = raw
+        with self._lock:
+            if arr is None:
+                return self._level_tf.transform_points(self._pts)
+            combined = arr if len(self._pts) == 0 else np.vstack((self._pts, arr))
+            merged = self._dedup(combined, self._voxel)
+            while len(merged) > self._max_points and self._voxel < 2.0:
+                self._voxel *= 1.3
+                merged = self._dedup(merged, self._voxel)
+            if len(merged) > self._max_points:
+                step = (len(merged) + self._max_points - 1) // self._max_points
+                merged = merged[::step][: self._max_points]
+            self._pts = np.ascontiguousarray(merged, dtype=np.float32)
+            cnt = len(self._pts)
+            if (cnt >= 400 and self._level_locked_at < 400) or (cnt >= 3000 and self._level_locked_at < 3000):
+                self._level_tf = estimate_floor_leveling(self._pts)
+                self._level_locked_at = cnt
             return self._level_tf.transform_points(self._pts)
-        arr = np.asarray(pts, dtype=np.float32)
-        if arr.ndim != 2 or arr.shape[1] < 3:
-            return self._level_tf.transform_points(self._pts)
-        arr = arr[:, :3]
-        arr = arr[np.isfinite(arr).all(axis=1)]
-        if len(arr) == 0:
-            return self._level_tf.transform_points(self._pts)
-        combined = arr if len(self._pts) == 0 else np.vstack((self._pts, arr))
-        merged = self._dedup(combined, self._voxel)
-        while len(merged) > self._max_points and self._voxel < 2.0:
-            self._voxel *= 1.3
-            merged = self._dedup(merged, self._voxel)
-        if len(merged) > self._max_points:
-            step = (len(merged) + self._max_points - 1) // self._max_points
-            merged = merged[::step][: self._max_points]
-        self._pts = np.ascontiguousarray(merged, dtype=np.float32)
-        cnt = len(self._pts)
-        if (cnt >= 400 and self._level_locked_at < 400) or (cnt >= 3000 and self._level_locked_at < 3000):
-            self._level_tf = estimate_floor_leveling(self._pts)
-            self._level_locked_at = cnt
-        return self._level_tf.transform_points(self._pts)

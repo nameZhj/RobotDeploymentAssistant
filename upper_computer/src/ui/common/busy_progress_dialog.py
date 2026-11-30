@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QProgressBar, QVBoxLayout, QWidget
 
 from src.ui.design_system.tokens import C_ACCENT, C_FLOAT, C_TEXT_1, C_TEXT_2, FONT_MONO, LINE_STRONG
 
@@ -73,12 +73,14 @@ class BusyProgressDialog(QDialog):
 
     def hide_modal(self) -> None:
         self._tick_timer.stop()
-        if self.isVisible():
-            self.hide()
+        if not self.isVisible():
+            return
         app = QApplication.instance()
-        if app is not None:
+        qt_was_foreground = app is not None and app.activeWindow() is not None
+        self.hide()
+        if qt_was_foreground and app is not None:
             for w in app.topLevelWidgets():
-                if w is not self and not isinstance(w, QDialog) and w.isVisible():
+                if w is not self and isinstance(w, QMainWindow) and w.isVisible() and not w.isMinimized():
                     w.raise_()
                     w.activateWindow()
                     break

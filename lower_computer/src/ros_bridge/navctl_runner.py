@@ -127,10 +127,12 @@ class NavctlRunner:
                 stderr = (proc.stderr or "").strip()
                 ok = proc.returncode == 0
                 self._update_mode_from_outcome(norm, ok, stdout)
+                tail = (stderr or stdout).splitlines()[-1].strip()[:120] if (not ok and (stderr or stdout)) else ""
+                fail_msg = f"navctl 退出码 {proc.returncode}: {tail}" if tail else f"navctl 退出码 {proc.returncode}"
                 res = NavctlResult(
                     ok=ok, available=True, action=norm, command=cmd_str,
                     returncode=proc.returncode, stdout=stdout, stderr=stderr,
-                    reason="" if ok else f"navctl 退出码 {proc.returncode}",
+                    reason="" if ok else fail_msg,
                 )
             except Exception as ex:
                 res = NavctlResult(

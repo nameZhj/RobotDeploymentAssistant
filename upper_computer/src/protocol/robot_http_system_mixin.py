@@ -7,12 +7,15 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 import hashlib
+import http.client
 import json
 from pathlib import Path
 from typing import Any, Dict
 from urllib import error as urlerror
 from urllib import request as urlrequest
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+
+_PCD_CHUNK_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -79,15 +82,31 @@ class RobotHttpSystemMixin:
     ) -> RobotHttpResponse:
         qs = f"?path={quote(remote_path)}" if remote_path else ""
         url = f"{self._base(robot_ip, port)}/api/v1/slam/map.pcd{qs}"
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = save_path.with_name(f".{save_path.name}.downloading")
         try:
-            with self._opener.open(urlrequest.Request(url, method="GET"), timeout=max(5.0, self._timeout())) as resp:
-                raw = resp.read()
-                save_path.parent.mkdir(parents=True, exist_ok=True)
-                save_path.write_bytes(raw)
-                return RobotHttpResponse(True, int(resp.status), url, {"saved_path": str(save_path), "sha256": hashlib.sha256(raw).hexdigest()}, "PCD 下载成功", raw)
+            with self._opener.open(urlrequest.Request(url, method="GET"), timeout=max(60.0, self._timeout())) as resp:
+                exp_len = resp.headers.get("Content-Length")
+                expected_bytes = int(exp_len) if (exp_len and exp_len.isdigit()) else None
+                digest, total_bytes = hashlib.sha256(), 0
+                with tmp_path.open("wb") as fp:
+                    while chunk := resp.read(_PCD_CHUNK_BYTES):
+                        fp.write(chunk)
+                        digest.update(chunk)
+                        total_bytes += len(chunk)
+                if expected_bytes is not None and total_bytes != expected_bytes:
+                    raise IOError(f"PCD 下载不完整 ({total_bytes}/{expected_bytes} 字节)")
+                tmp_path.replace(save_path)
+                return RobotHttpResponse(
+                    True, int(resp.status), url,
+                    {"saved_path": str(save_path), "size_bytes": total_bytes, "sha256": digest.hexdigest()},
+                    "PCD 下载成功", b"",
+                )
         except urlerror.HTTPError as ex:
+            tmp_path.unlink(missing_ok=True)
             return RobotHttpResponse(False, int(ex.code), url, {}, f"HTTP {ex.code}: {ex.read().decode('utf-8', errors='ignore')}")
         except Exception as ex:
+            tmp_path.unlink(missing_ok=True)
             return RobotHttpResponse(False, 0, url, {}, f"PCD 下载失败: {ex}")
 
     def upload_slam_pcd(
@@ -95,21 +114,35 @@ class RobotHttpSystemMixin:
     ) -> RobotHttpResponse:
         if not pcd_path.exists():
             return RobotHttpResponse(False, 0, "", {}, f"本地 PCD 不存在: {pcd_path}")
-        raw = pcd_path.read_bytes()
         url = (
             f"{self._base(robot_ip, port)}/api/v1/slam/map/upload?filename={quote(pcd_path.name)}"
             f"&restart_localization={'1' if restart_localization else '0'}"
             f"&activate={'1' if activate else '0'}"
         )
-        req = urlrequest.Request(url, data=raw, headers={"Content-Type": "application/octet-stream"}, method="POST")
+        parsed = urlparse(url)
+        file_size = pcd_path.stat().st_size
+        conn = http.client.HTTPConnection(parsed.hostname or robot_ip.strip(), int(parsed.port or 8090), timeout=120.0)
         try:
-            with self._opener.open(req, timeout=max(15.0, self._timeout() * 3.0)) as resp:
-                parsed = json.loads(resp.read().decode("utf-8") or "{}")
-                return RobotHttpResponse(200 <= resp.status < 300, int(resp.status), url, parsed, str(parsed.get("message") or "PCD 上传成功"))
-        except urlerror.HTTPError as ex:
-            return RobotHttpResponse(False, int(ex.code), url, {}, f"HTTP {ex.code}: {ex.read().decode('utf-8', errors='ignore')}")
+            conn.putrequest("POST", f"{parsed.path}?{parsed.query}")
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(file_size))
+            conn.endheaders()
+            with pcd_path.open("rb") as fp:
+                while chunk := fp.read(_PCD_CHUNK_BYTES):
+                    conn.send(chunk)
+            resp = conn.getresponse()
+            raw_resp = resp.read().decode("utf-8", errors="ignore")
+            try:
+                parsed_json = json.loads(raw_resp or "{}")
+            except Exception:
+                parsed_json = {"raw": raw_resp}
+            ok = 200 <= int(resp.status) < 300
+            msg = str(parsed_json.get("message") or ("PCD 上传成功" if ok else f"HTTP {resp.status}"))
+            return RobotHttpResponse(ok, int(resp.status), url, parsed_json, msg)
         except Exception as ex:
             return RobotHttpResponse(False, 0, url, {}, f"PCD 上传失败: {ex}")
+        finally:
+            conn.close()
 
     def activate_slam_map(
         self, robot_ip: str, map_name: str = "", remote_path: str = "",

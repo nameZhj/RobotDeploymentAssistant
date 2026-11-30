@@ -147,10 +147,17 @@ def load_pcd(path: Path, max_points: int = 180000) -> PcdPointCloud:
 
     elif hdr.data_format == "binary":
         struct_dt, (kx, ky, kz) = _build_structured_dtype(hdr)
-        mm = np.memmap(str(path), dtype=struct_dt, mode="r", offset=hdr.data_offset, shape=(n_pts,))
-        sampled = mm[::stride]
-        xyz = np.column_stack([sampled[kx], sampled[ky], sampled[kz]]).astype(np.float32)
-        del mm
+        avail_pts = min(n_pts, max(0, (path.stat().st_size - hdr.data_offset) // max(1, struct_dt.itemsize)))
+        if avail_pts > 0:
+            eff_stride = max(1, (avail_pts + max_points - 1) // max_points) if max_points > 0 else 1
+            mm = np.memmap(str(path), dtype=struct_dt, mode="r", offset=hdr.data_offset, shape=(avail_pts,))
+            try:
+                sampled = mm[::eff_stride]
+                xyz = np.column_stack([sampled[kx], sampled[ky], sampled[kz]]).astype(np.float32)
+            finally:
+                if getattr(mm, "_mmap", None) is not None:
+                    mm._mmap.close()
+                del mm
 
     elif hdr.data_format == "binary_compressed":
         with open(path, "rb") as fh:

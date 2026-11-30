@@ -127,6 +127,8 @@ class USearchInput(QLineEdit):
         self.setFixedHeight(H_BTN_SM)
         self.setClearButtonEnabled(True)
         self.setPlaceholderText(placeholder)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.returnPressed.connect(self.clearFocus)
 
 
 class USelect(QComboBox):

@@ -130,6 +130,8 @@ class TeleopMappingDock(UPanel):
 
     def _clear_input_focus(self) -> None:
         self.map_name_edit.clearFocus(); self.target_sel.clearFocus()
+        if hasattr(self, "key_bridge"):
+            self.key_bridge.clear_stray_input_focus()
 
     def _on_start(self) -> Optional[TaskHandle]:
         data = self.target_sel.current_data()
@@ -166,8 +168,6 @@ class TeleopMappingDock(UPanel):
             self.mappingActiveChanged.emit(True)
             if pts is not None and len(pts) > 0:
                 self.slamCloudUpdated.emit(pts, None)
-            if (win := self.window()) is not None:
-                win.activateWindow()
         self.state.notify("已开启遥控建图" if ok else f"启动建图失败: {msg}", "ok" if ok else "warn")
 
     def _on_estop_click(self) -> None:
@@ -183,7 +183,7 @@ class TeleopMappingDock(UPanel):
         self.key_bridge.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def _on_pad_release(self, tok: str) -> None:
-        self.handle_key_release(0, tok, is_repeat=False)
+        self.key_bridge.handle_key_release(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def handle_key_press(self, key_code: int, text: str = "", is_repeat: bool = False) -> bool:
         return self.key_bridge.handle_key_press(key_code, text, is_repeat=is_repeat)

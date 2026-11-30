@@ -1,56 +1,26 @@
 # @file: src/ui/modals/teleop_waypoint_helper.py
-# @brief: Modal teleop-waypoint helper providing WASD/QE 5Hz teleop + live localization pose capture for TrajectoryEditorModal.
+# @brief: Modal teleop-waypoint helper delegating WASD/QE 5Hz teleop & Space E-stop to UnifiedQtTeleopController.
 # @exports: TeleopWaypointPanel
 
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Tuple
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
+from typing import Any, Dict, Optional, Tuple
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
-from src.protocol.teleop_control import TELEOP_TICK_INTERVAL_MS, TeleopKeyController, normalize_qt_key, parse_teleop_command
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
+from src.ui.common.unified_teleop_controller import (
+    UnifiedQtTeleopController,
+    UnifiedTeleopKeyFilter,
+    clear_stray_input_focus,
+)
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
 from src.ui.design_system.u_inputs import USelect
 from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
-
-_INPUT_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
-_BLOCK_MODS = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
-
-
-class _ModalTeleopKeyFilter(QObject):
-    """Modal-scoped W/S/A/D/Q/E/Space key filter safe alongside editable text/number fields."""
-
-    def __init__(self, owner: QDialog, panel: "TeleopWaypointPanel") -> None:
-        super().__init__(owner)
-        self._owner, self._panel = owner, panel
-
-    def eventFilter(self, _obj: QObject, event: QEvent) -> bool:
-        if not self._panel.is_active():
-            return False
-        et = event.type()
-        if et == QEvent.Type.WindowDeactivate:
-            self._panel.release_all_keys()
-            return False
-        if et not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            return False
-        modal = QApplication.activeModalWidget()
-        if modal is not None and modal is not self._owner:
-            return False
-        if isinstance(QApplication.focusWidget(), _INPUT_TYPES):
-            return False
-        ke = event if isinstance(event, QKeyEvent) else None
-        if ke is None or (ke.modifiers() & _BLOCK_MODS):
-            return False
-        tok = normalize_qt_key(ke.key(), ke.text())
-        if not tok:
-            return False
-        return self._panel.handle_key_press(tok, ke.isAutoRepeat()) if et == QEvent.Type.KeyPress else self._panel.handle_key_release(tok, ke.isAutoRepeat())
 
 
 class TeleopWaypointPanel(QWidget):
@@ -67,18 +37,35 @@ class TeleopWaypointPanel(QWidget):
         self.live_worker.set_cloud_enabled(False)
         self.live_worker.liveStateReceived.connect(self._on_live_state)
         self.live_worker.streamStatusChanged.connect(self._on_stream_status)
-        self._teleop = TeleopKeyController()
-        self._timer = QTimer(self)
-        self._timer.setInterval(TELEOP_TICK_INTERVAL_MS)
-        self._timer.timeout.connect(self._on_tick)
-        self._key_filter = _ModalTeleopKeyFilter(owner, self)
-        self._active = self._tick_in_flight = False
-        self._cmd_gen, self._active_tid, self._active_ip = 0, "A", ""
+        self._active = False
+        self._active_tid, self._active_ip = "A", ""
         self._latest_pose: Optional[Tuple[float, float, float]] = None
         self._latest_leveled_z: Optional[float] = None
         self._pad_buttons: Dict[str, UButton] = {}
         self._build_ui()
+
+        self.teleop = UnifiedQtTeleopController(
+            http_client=state.http_rpc,
+            target_resolver=lambda: (self._active_tid, self._active_ip),
+            is_active=self.is_active,
+            pad_buttons=self._pad_buttons,
+            active_variant="accent",
+            exit_nav_on_posture=False,
+            parent=self,
+        )
+        self.teleop.errorOccurred.connect(lambda msg: self.state.notify(msg, "warn"))
+        self._teleop = self.teleop.ctrl
+        self._key_filter = UnifiedTeleopKeyFilter(
+            host_widget=self, teleop=self.teleop, is_teleop_active=self.is_active, modal_owner=owner, parent=owner,
+        )
+        self.destroyed.connect(self._cleanup_panel)
         self.hide()
+
+    def _cleanup_panel(self, _=None) -> None:
+        if (app := QApplication.instance()) is not None:
+            app.removeEventFilter(self._key_filter)
+        self.teleop.shutdown()
+        self.live_worker.stop_stream()
 
     @property
     def latest_leveled_z(self) -> Optional[float]:
@@ -102,9 +89,11 @@ class TeleopWaypointPanel(QWidget):
         ]:
             btn = UButton(label, variant="danger" if tok == "Space" else "default", size="xs", parent=self)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn.setFixedHeight(36)
-            btn.pressed.connect(lambda t=tok: self.handle_key_press(t, False))
-            if tok != "Space":
-                btn.released.connect(lambda t=tok: self.handle_key_release(t, False))
+            if tok == "Space":
+                btn.clicked.connect(lambda: self._on_pad_press("Space"))
+            else:
+                btn.pressed.connect(lambda t=tok: self._on_pad_press(t))
+                btn.released.connect(lambda t=tok: self._on_pad_release(t))
             self._pad_buttons[tok] = btn; pad.addWidget(btn, r, c)
         lay.addLayout(pad)
 
@@ -117,14 +106,23 @@ class TeleopWaypointPanel(QWidget):
         act.addWidget(self.mark_btn, 2); act.addWidget(self.exit_btn, 1); lay.addLayout(act)
         self.reload_targets()
 
+    def _on_pad_press(self, tok: str) -> None:
+        clear_stray_input_focus()
+        if tok == "Space":
+            self.teleop.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)
+        else:
+            self.teleop.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
+
+    def _on_pad_release(self, tok: str) -> None:
+        self.teleop.handle_key_release(0, tok, is_repeat=False, bypass_focus_check=True)
+
     def is_active(self) -> bool:
         return self._active
 
     def reload_targets(self) -> None:
         cur = self.target_sel.current_data()
         items = [(f"机器人 {t.target_id}", (str(t.target_id or "A").upper(), t.robot_ip.strip())) for t in self.state.tracks if getattr(t, "robot_ip", "").strip()]
-        self.target_sel.blockSignals(True)
-        self.target_sel.clear()
+        self.target_sel.blockSignals(True); self.target_sel.clear()
         for label, data in (items or [("未配置机器人", ("A", ""))]):
             self.target_sel.addItem(label, data)
         if cur:
@@ -149,7 +147,7 @@ class TeleopWaypointPanel(QWidget):
         for fw in (self._owner.focusWidget(), QApplication.focusWidget()):
             if fw is not None:
                 fw.clearFocus()
-        self._teleop.clear(); self._sync_pad_highlights()
+        self.teleop.release_all(send_stop=False)
         self._active, self._active_tid, self._active_ip = True, tid, ip
         self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
         self.show()
@@ -161,10 +159,8 @@ class TeleopWaypointPanel(QWidget):
 
     def _apply_stage_pose(self, pose_t: Optional[Tuple[float, float, float]]) -> None:
         if pose_t is None:
-            self._latest_pose = None
-            self._latest_leveled_z = None
-            self.mark_btn.setEnabled(False)
-            self.pose_lbl.setText("位置获取中...")
+            self._latest_pose = self._latest_leveled_z = None
+            self.mark_btn.setEnabled(False); self.pose_lbl.setText("位置获取中...")
             self.livePoseChanged.emit(None, "")
             return
         sx, sy, syaw = pose_t
@@ -180,11 +176,12 @@ class TeleopWaypointPanel(QWidget):
 
     def stop_teleop(self) -> None:
         was_active = self._active or self.isVisible()
-        self._active = False; self.release_all_keys()
+        self._active = False; self.teleop.release_all(send_stop=True)
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
         self.live_worker.stop_stream()
-        self._latest_pose = None; self._latest_leveled_z = None; self.mark_btn.setEnabled(False); self.pose_lbl.setText("位置获取中..."); self.hide()
+        self._latest_pose = self._latest_leveled_z = None
+        self.mark_btn.setEnabled(False); self.pose_lbl.setText("位置获取中..."); self.hide()
         self.livePoseChanged.emit(None, "")
         if was_active:
             self.activeChanged.emit(False)
@@ -192,7 +189,7 @@ class TeleopWaypointPanel(QWidget):
     def _on_target_changed(self, _idx: int) -> None:
         if not self._active:
             return
-        self.release_all_keys()
+        self.teleop.release_all(send_stop=True)
         tid, ip = self._selected_target()
         if not ip:
             self.stop_teleop()
@@ -222,70 +219,12 @@ class TeleopWaypointPanel(QWidget):
             self.markPointRequested.emit(*self._latest_pose)
 
     def handle_key_press(self, key_token: str, is_repeat: bool = False) -> bool:
-        if not self._active or not (res := self._teleop.key_press(key_token, is_repeat=is_repeat))["handled"]:
-            return False
-        self._sync_pad_highlights()
-        if res["emergency_stop"]:
-            self._cmd_gen += 1
-            self._timer.stop()
-            if self._active_ip:
-                ip = self._active_ip
-                run_in_background(lambda: self.state.http_rpc.send_stop(ip, emergency=True))
-            return True
-        if res["start_timer"] and not self._timer.isActive():
-            self._timer.start()
-        if res["commands"]:
-            self._send_commands(res["commands"], self._cmd_gen)
-        return True
+        kc = 0x20 if key_token == "Space" else 0
+        return self.teleop.handle_key_press(kc, " " if kc else key_token, is_repeat=is_repeat, bypass_focus_check=True)
 
     def handle_key_release(self, key_token: str, is_repeat: bool = False) -> bool:
-        if not (res := self._teleop.key_release(key_token, is_repeat=is_repeat))["handled"]:
-            return False
-        self._sync_pad_highlights()
-        if res["stop_timer"]:
-            self._timer.stop()
-        if res["send_soft_stop"]:
-            self._send_soft_stop()
-        return True
+        kc = 0x20 if key_token == "Space" else 0
+        return self.teleop.handle_key_release(kc, " " if kc else key_token, is_repeat=is_repeat, bypass_focus_check=True)
 
     def release_all_keys(self) -> None:
-        self._timer.stop()
-        had_active = self._teleop.clear()
-        self._sync_pad_highlights()
-        if had_active:
-            self._send_soft_stop()
-
-    def _sync_pad_highlights(self) -> None:
-        active = set(self._teleop.active_tokens())
-        for tok, btn in self._pad_buttons.items():
-            if tok != "Space":
-                btn.set_variant("accent" if tok in active else "default")
-
-    def _on_tick(self) -> None:
-        if not self._active or self._teleop.is_idle():
-            self._timer.stop()
-            return
-        if (cmds := self._teleop.current_tick_commands()) and not self._tick_in_flight:
-            self._tick_in_flight = True
-            self._send_commands(cmds, self._cmd_gen, track_tick=True)
-
-    def _send_commands(self, cmds: List[str], gen: int, track_tick: bool = False) -> None:
-        tid, ip = self._active_tid, self._active_ip
-        if not ip:
-            if track_tick:
-                self._tick_in_flight = False
-            return
-        def _send() -> None:
-            for c in cmds:
-                if gen == self._cmd_gen:
-                    cmd, params = parse_teleop_command(c)
-                    self.state.http_rpc.send_command(ip, tid, cmd, params)
-        def _done(_r=None) -> None:
-            if track_tick:
-                self._tick_in_flight = False
-        run_in_background(_send, on_done=_done, on_error=_done)
-
-    def _send_soft_stop(self) -> None:
-        self._cmd_gen += 1
-        if (ip := self._active_ip):
-            run_in_background(lambda: self.state.http_rpc.send_stop(ip, emergency=False))
+        self.teleop.release_all(send_stop=True)
