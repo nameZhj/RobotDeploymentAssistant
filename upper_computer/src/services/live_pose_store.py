@@ -8,7 +8,7 @@ import copy
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.event_bus import StudioEvent
 from src.math.map_stage_transform import MapStageTransform
@@ -31,6 +31,11 @@ class LiveRobotRecord:
     fault: bool = False
     robot_state: Dict[str, Any] = field(default_factory=dict)
     ros_available: bool = False
+    localization_confidence: Optional[float] = None
+    local_nav_status: str = ""
+    global_path: List[Tuple[float, float]] = field(default_factory=list)
+    scan_xy: List[Tuple[float, float]] = field(default_factory=list)
+    raw_sse_state: Dict[str, Any] = field(default_factory=dict)
     _cb_dance_active: bool = False
 
 
@@ -93,6 +98,14 @@ class LiveRobotPoseStore:
                 rec.raw_pose = _clean_raw_pose(p)
                 rec.pose_source = "sse"
                 rec.pose_mono_s = now
+            if isinstance(sse_state, dict):
+                rec.raw_sse_state = dict(sse_state)
+                conf = sse_state.get("localization_confidence")
+                rec.localization_confidence = float(conf) if isinstance(conf, (int, float)) else rec.localization_confidence
+                if sse_state.get("local_nav_status") is not None:
+                    rec.local_nav_status = str(sse_state.get("local_nav_status") or "")
+                rec.global_path = [(float(pt[0]), float(pt[1])) for pt in (sse_state.get("global_path") or []) if isinstance(pt, (list, tuple)) and len(pt) >= 2]
+                rec.scan_xy = [(float(pt[0]), float(pt[1])) for pt in (sse_state.get("scan_xy") or []) if isinstance(pt, (list, tuple)) and len(pt) >= 2]
 
         self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, tid)
         if publish_global_status and ip:
@@ -205,6 +218,28 @@ class LiveRobotPoseStore:
             pose_t = use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q"))
             out[tid] = {"pose": pose_t, "motion_state": ms, "active_dance": dance, "dance_start_s": t0, "fault": fault}
         return out
+
+    def get_stage_nav_overlay(self, target_id: str, tf: Optional[MapStageTransform] = None) -> Dict[str, Any]:
+        """Return calibrated 2D/3D nav overlay (global_path, scan_xy, robot_state, conf, nav_status) for target_id."""
+        with self._lock:
+            rec = self._records.get(str(target_id or "A").upper())
+            if rec is None:
+                return {"global_path": [], "scan_xy": [], "robot_state": {}, "localization_confidence": None, "local_nav_status": "", "ros_available": False}
+            gpath_raw = list(rec.global_path)
+            scan_raw = list(rec.scan_xy)
+            rs = dict(rec.robot_state)
+            conf = rec.localization_confidence
+            nav_st = rec.local_nav_status
+            ros_ok = rec.ros_available
+        use_tf = tf or self._state.get_map_stage_transform()
+        return {
+            "global_path": [use_tf.ros_xy_to_stage(x, y) for x, y in gpath_raw],
+            "scan_xy": [use_tf.ros_xy_to_stage(x, y) for x, y in scan_raw],
+            "robot_state": rs,
+            "localization_confidence": conf,
+            "local_nav_status": nav_st,
+            "ros_available": ros_ok,
+        }
 
     def sync_stage_views(self, canvas_2d=None, viewport_3d=None, tf: Optional[MapStageTransform] = None) -> Dict[str, Tuple[float, float, float]]:
         use_tf = tf or self._state.get_map_stage_transform()

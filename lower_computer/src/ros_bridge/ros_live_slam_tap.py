@@ -44,6 +44,20 @@ class RosLiveSlamTap:
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_req = threading.Event()
         self._proc_lock = threading.Lock()
+        self._mapping_mode: bool = False
+        self._started_mono: float = 0.0
+        self._last_rx_mono: float = 0.0
+        self._last_pose_mono: float = 0.0
+
+    @property
+    def mapping_mode(self) -> bool:
+        return self._mapping_mode
+
+    def is_stale(self, stale_after_s: float = 10.0) -> bool:
+        if not self.is_streaming() or self._started_mono <= 0.0:
+            return False
+        ref = max(self._last_rx_mono, self._started_mono)
+        return (time.monotonic() - ref) >= float(stale_after_s)
 
     def start(self, mapping_mode: bool = False) -> bool:
         """Start native onboard rospy subscriber worker in resolved ROS shell."""
@@ -69,6 +83,10 @@ class RosLiveSlamTap:
                 return False
             try:
                 self._stop_req.clear()
+                self._mapping_mode = bool(mapping_mode)
+                self._started_mono = time.monotonic()
+                self._last_rx_mono = 0.0
+                self._last_pose_mono = 0.0
                 popen_kw: Dict[str, Any] = {"shell": True, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, "text": True, "bufsize": 1}
                 if os.name == "posix":
                     popen_kw["start_new_session"] = True
@@ -80,6 +98,7 @@ class RosLiveSlamTap:
                     self._state_seq += 1
                     self._latest_state.update({
                         "state_seq": self._state_seq, "cloud_seq": 0, "point_count": 0,
+                        "pose": None, "global_path": [], "scan_xy": [],
                         "mapping_mode": bool(mapping_mode),
                     })
                     self._cond.notify_all()
@@ -89,14 +108,30 @@ class RosLiveSlamTap:
                     self._latest_state.update({"tap_mode": "rospy_stream", "topics": ep.to_dict(), "reason": ""})
                 return True
             except Exception as ex:
+                self._started_mono = 0.0
                 log_agent_event("SLAM_TAP", f"rospy tap start failed: {ex}", ok=False)
                 with self._cond:
                     self._latest_state.update({"tap_mode": "cli_fallback", "reason": f"rospy tap 启动失败，将使用 CLI 查询: {ex}"})
                 return False
 
-    def stop(self) -> None:
+    def stop(self, clear_pose: bool = False) -> None:
         with self._proc_lock:
             self._stop_proc_locked()
+            self._mapping_mode = False
+            self._started_mono = 0.0
+            self._last_rx_mono = 0.0
+            self._last_pose_mono = 0.0
+            with self._cond:
+                self._cloud_seq = 0
+                self._point_count = 0
+                self._cloud_bytes = b""
+                if clear_pose:
+                    self._state_seq += 1
+                    self._latest_state.update({
+                        "state_seq": self._state_seq, "cloud_seq": 0, "point_count": 0,
+                        "pose": None, "global_path": [], "scan_xy": [],
+                    })
+                self._cond.notify_all()
 
     def _stop_proc_locked(self) -> None:
         self._stop_req.set()
@@ -132,12 +167,17 @@ class RosLiveSlamTap:
             if s.startswith("S:"):
                 try:
                     p = json.loads(s[2:])
+                    now_m = time.monotonic()
+                    self._last_rx_mono = now_m
+                    if isinstance(p.get("pose"), dict) and "x" in p["pose"]:
+                        self._last_pose_mono = now_m
                     self.push_external_frame(pose=p.get("pose"), confidence=p.get("localization_confidence"), delay_ms=p.get("localization_delay_ms"), nav_status=p.get("local_nav_status"), global_path=p.get("global_path"), scan_xy=p.get("scan_xy"), ros_available=True, tap_mode="rospy_stream")
                 except Exception:
                     pass
             elif s.startswith("C:"):
                 try:
                     _, seq_s, cnt_s, b64 = s.split(":", 3)
+                    self._last_rx_mono = time.monotonic()
                     self.push_cloud_bytes(base64.b64decode(b64), int(cnt_s), cloud_seq=int(seq_s))
                 except Exception:
                     pass

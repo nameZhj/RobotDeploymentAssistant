@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional, Tuple
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from src.core.event_bus import StudioEvent
+from src.core.event_bus import StudioEvent, Subscription
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.common.unified_teleop_controller import (
@@ -20,7 +20,6 @@ from src.ui.common.unified_teleop_controller import (
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
 from src.ui.design_system.u_inputs import USelect
-from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
 
 
 class TeleopWaypointPanel(QWidget):
@@ -33,15 +32,12 @@ class TeleopWaypointPanel(QWidget):
     def __init__(self, state: StudioStateService, owner: QDialog, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.state, self._owner = state, owner
-        self.live_worker = NavLiveStreamWorker(state.http_rpc, self)
-        self.live_worker.set_cloud_enabled(False)
-        self.live_worker.liveStateReceived.connect(self._on_live_state)
-        self.live_worker.streamStatusChanged.connect(self._on_stream_status)
         self._active = False
         self._active_tid, self._active_ip = "A", ""
         self._latest_pose: Optional[Tuple[float, float, float]] = None
         self._latest_leveled_z: Optional[float] = None
         self._pad_buttons: Dict[str, UButton] = {}
+        self._pose_sub: Optional[Subscription] = None
         self._build_ui()
 
         self.teleop = UnifiedQtTeleopController(
@@ -64,8 +60,10 @@ class TeleopWaypointPanel(QWidget):
     def _cleanup_panel(self, _=None) -> None:
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
+        if self._pose_sub is not None:
+            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback)
+            self._pose_sub = None
         self.teleop.shutdown()
-        self.live_worker.stop_stream()
 
     @property
     def latest_leveled_z(self) -> Optional[float]:
@@ -153,8 +151,10 @@ class TeleopWaypointPanel(QWidget):
         self.show()
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter); app.installEventFilter(self._key_filter)
+        if self._pose_sub is None:
+            self._pose_sub = self.state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, self._on_bus_pose_updated)
         run_in_background(lambda: self._prepare_teleop_and_loc(ip), on_done=self._on_gait_ready)
-        self.live_worker.start_stream(ip); self.activeChanged.emit(True)
+        self.activeChanged.emit(True)
         return True
 
     def _apply_stage_pose(self, pose_t: Optional[Tuple[float, float, float]]) -> None:
@@ -179,7 +179,9 @@ class TeleopWaypointPanel(QWidget):
         self._active = False; self.teleop.release_all(send_stop=True)
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
-        self.live_worker.stop_stream()
+        if self._pose_sub is not None:
+            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback)
+            self._pose_sub = None
         self._latest_pose = self._latest_leveled_z = None
         self.mark_btn.setEnabled(False); self.pose_lbl.setText("位置获取中..."); self.hide()
         self.livePoseChanged.emit(None, "")
@@ -197,20 +199,17 @@ class TeleopWaypointPanel(QWidget):
         self._active_tid, self._active_ip = tid, ip
         self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
         run_in_background(lambda: self._prepare_teleop_and_loc(ip), on_done=self._on_gait_ready)
-        self.live_worker.start_stream(ip)
 
     def _on_gait_ready(self, res: Any) -> None:
         if self._active and res is not None and not getattr(res, "ok", True):
             self.state.notify("定位或步态未就绪，请检查机器人状态", "warn")
 
-    def _on_stream_status(self, ok: bool, _msg: str) -> None:
-        if self._active and self._active_ip:
-            self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": self._active_ip, "online": bool(ok), "has_pose": self._latest_pose is not None, "locating": bool(ok and self._latest_pose is None)})
-
-    def _on_live_state(self, st: Dict[str, Any]) -> None:
+    def _on_bus_pose_updated(self, payload: Any) -> None:
         if not self._active:
             return
-        pose_t = self.state.live_poses.update_from_sse(self._active_tid, self._active_ip, st)
+        if payload and str(payload).upper() != self._active_tid:
+            return
+        pose_t = self.state.live_poses.get_stage_pose(self._active_tid)
         if pose_t is not None:
             self._apply_stage_pose(pose_t)
 

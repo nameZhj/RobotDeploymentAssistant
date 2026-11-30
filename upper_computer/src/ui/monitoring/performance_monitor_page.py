@@ -18,7 +18,6 @@ from src.ui.design_system.tokens import FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UButton, UIconButton, USegmented
 from src.ui.design_system.u_inputs import USelect
 from src.ui.design_system.u_panels import UPanel, UTable
-from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
 from src.ui.mapping.nav_relocalize_helper import format_authority_cn, format_motion_state_cn
 from src.ui.monitoring.live_nav_ops_mixin import LiveNavOpsMixin
 from src.ui.monitoring.show_control_mixin import ShowControlMixin
@@ -37,7 +36,6 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self._active_run_id: str = "9001"
         self._show_state: str = "idle"
         self._health_cache: Dict[str, str] = {}
-        self.live_worker = NavLiveStreamWorker(state.http_rpc, self)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -124,23 +122,23 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
 
         self._callbackSignal.connect(self._on_http_callback, Qt.ConnectionType.QueuedConnection)
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: (self.refresh_nav_targets(), self.sync_live_nav_stream(), self._refresh_table()))
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (self._refresh_map_level_tf(), self._sync_live_3d_poses(), self._refresh_table()))
-        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: (self._sync_live_3d_poses(), self._refresh_table()))
+        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (self._refresh_map_level_tf(), self._sync_live_3d_poses(), self._sync_live_nav_overlay_from_store(), self._refresh_table()))
+        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: (self._sync_live_3d_poses(), self._sync_live_nav_overlay_from_store(), self._refresh_table()))
         state.bus.subscribe(StudioEvent.TIMELINE_UPDATED, lambda _p: self._refresh_table())
         state.bus.subscribe(StudioEvent.COLLISION_UPDATED, lambda _p: self._refresh_table())
         state.bus.subscribe(StudioEvent.ROBOT_TELEMETRY_UPDATED, lambda evt: self._callbackSignal.emit(evt))
         self._init_live_nav_ops()
         self._sync_show_buttons("idle")
         self._refresh_table()
-        self.destroyed.connect(lambda _=None: self.live_worker.stop_stream())
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._sync_live_3d_poses(); self._refresh_table(); self.sync_live_nav_stream(); self._ensure_live_localization_bg()
+        self._sync_live_3d_poses(); self._sync_live_nav_overlay_from_store(); self._refresh_table()
+        if not self.state.live_poses.get_all_stage_poses():
+            self._ensure_live_localization_bg()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
-        self.live_worker.stop_stream()
 
     # ------------------------------------------------------------------ live callbacks
     def _on_http_callback(self, evt: object) -> None:

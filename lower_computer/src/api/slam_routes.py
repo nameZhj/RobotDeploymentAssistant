@@ -25,7 +25,7 @@ _LAST_TAP_ENSURE_TS: Dict[int, float] = {}
 
 def ensure_live_tap_async(ctx: LowerComputerContext) -> None:
     """Start live rospy tap in a background thread once per cooldown when ROS is reachable."""
-    if ctx.navctl.is_busy or ctx.slam_tap.is_streaming():
+    if ctx.navctl.is_busy or (ctx.slam_tap.is_streaming() and not ctx.slam_tap.is_stale()):
         return
     now = time.monotonic()
     ctx_key = id(ctx)
@@ -35,7 +35,7 @@ def ensure_live_tap_async(ctx: LowerComputerContext) -> None:
         _LAST_TAP_ENSURE_TS[ctx_key] = now
 
     def _starter() -> None:
-        if ctx.navctl.is_busy or ctx.slam_tap.is_streaming():
+        if ctx.navctl.is_busy or (ctx.slam_tap.is_streaming() and not ctx.slam_tap.is_stale()):
             return
         if ctx.ros_bridge.is_ros_master_reachable():
             ctx.slam_tap.start(mapping_mode=(ctx.navctl.active_mode == "mapping"))
@@ -47,7 +47,7 @@ def _sync_tap_from_cli_if_idle(ctx: LowerComputerContext) -> None:
     if ctx.navctl.is_busy:
         return
     st = ctx.slam_tap.get_live_state()
-    if ctx.slam_tap.is_streaming() or (st.get("state_seq", 0) > 0 and st.get("tap_mode") == "external"):
+    if (ctx.slam_tap.is_streaming() and not (ctx.slam_tap.is_stale(stale_after_s=6.0) and st.get("pose") is None)) or (st.get("state_seq", 0) > 0 and st.get("tap_mode") == "external"):
         return
     now = time.monotonic()
     ctx_key = id(ctx)

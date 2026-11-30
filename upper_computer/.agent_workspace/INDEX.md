@@ -142,6 +142,7 @@ src/ui/monitoring/performance_monitor_page.py | Streamlined single-bar Live Show
 src/ui/monitoring/show_control_mixin.py | Streamlined 3-button show control (Start/Stop, Pause/Resume, Emergency, Health) mixed into PerformanceMonitorPage. | ShowControlMixin
 src/ui/shell/__init__.py | Exports shell navigation titlebar, statusbar, shortcut manager, and main shell window. | PAGE_DEFS, UTitlebar, UStatusBar, ShortcutManager, StudioAppShell
 src/ui/shell/app_shell_window.py | Master main window shell with 32px UTitlebar, 4-page QStackedWidget, 28px UStatusBar, and GUI-thread event bus bridge. | StudioAppShell
+src/ui/shell/fleet_live_pose_coordinator.py | App-wide multi-robot SSE live pose coordinator streaming real robot positions to all studio maps & modals. | FleetLivePoseCoordinator
 src/ui/shell/global_status_monitor.py | Unified silent fleet health/telemetry aggregator feeding real network & robot status into bottom-right UStatusBar. | GlobalStatusMonitor, summarize_fleet_status
 src/ui/shell/shortcut_manager.py | Global stage shell keyboard shortcut registrar (Space, Ctrl+S, Ctrl+Z/Y, 1..6 page switch). | ShortcutManager
 src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar

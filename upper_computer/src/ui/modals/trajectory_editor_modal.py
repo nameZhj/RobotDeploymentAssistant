@@ -136,9 +136,16 @@ class TrajectoryEditorModal(UDialog):
             self.confirm_btn.clicked.connect(self._on_save)
         self._recalc_metrics()
         self._on_point_selected(self.canvas.selected_idx if self.canvas.selected_idx is not None else -1)
+        if not state.live_poses.get_all_stage_poses():
+            for r_ip in sorted({str(t.robot_ip).strip() for t in state.tracks if getattr(t, "robot_ip", "").strip()}):
+                run_in_background(
+                    lambda rip=r_ip: state.http_rpc.ensure_localization(rip, prepare_posture=False, allow_interrupt_mapping=False),
+                    busy_text=None,
+                )
 
     def done(self, r: int) -> None:
         self.teleop_panel.stop_teleop()
+        self.canvas.cleanup()
         super().done(r)
 
     def _on_teleop_toggled(self, checked: bool) -> None:

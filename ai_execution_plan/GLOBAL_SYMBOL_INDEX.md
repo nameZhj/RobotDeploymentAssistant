@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (160 modules)
+## upper_computer (161 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -141,6 +141,7 @@ upper_computer/src/ui/monitoring/performance_monitor_page.py | Streamlined singl
 upper_computer/src/ui/monitoring/show_control_mixin.py | Streamlined 3-button show control (Start/Stop, Pause/Resume, Emergency, Health) mixed into PerformanceMonitorPage. | ShowControlMixin
 upper_computer/src/ui/shell/__init__.py | Exports shell navigation titlebar, statusbar, shortcut manager, and main shell window. | PAGE_DEFS, UTitlebar, UStatusBar, ShortcutManager, StudioAppShell
 upper_computer/src/ui/shell/app_shell_window.py | Master main window shell with 32px UTitlebar, 4-page QStackedWidget, 28px UStatusBar, and GUI-thread event bus bridge. | StudioAppShell
+upper_computer/src/ui/shell/fleet_live_pose_coordinator.py | App-wide multi-robot SSE live pose coordinator streaming real robot positions to all studio maps & modals. | FleetLivePoseCoordinator
 upper_computer/src/ui/shell/global_status_monitor.py | Unified silent fleet health/telemetry aggregator feeding real network & robot status into bottom-right UStatusBar. | GlobalStatusMonitor, summarize_fleet_status
 upper_computer/src/ui/shell/shortcut_manager.py | Global stage shell keyboard shortcut registrar (Space, Ctrl+S, Ctrl+Z/Y, 1..6 page switch). | ShortcutManager
 upper_computer/src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar

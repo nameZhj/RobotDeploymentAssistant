@@ -31,6 +31,7 @@ class NavigationMapPage(QWidget):
         self.state, self._mapping_cloud_acc = state, MappingCloudAccumulator()
         self._rot_helper = MapRotationPreviewHelper()
         self._mapping_raw_pose: Optional[Dict[str, Any]] = None
+        self._last_mapping_cloud_seq: int = 0
         self._show_existing_map: bool = True
         self._cloud_builder = AsyncCloudFrameBuilder(self._mapping_cloud_acc, parent=self)
         self._cloud_builder.frameReady.connect(self._on_cloud_frame_ready)
@@ -70,11 +71,9 @@ class NavigationMapPage(QWidget):
         self.btn_toggle_map.clicked.connect(self._toggle_existing_map)
         self.rotation_bar.angleSetRequested.connect(self._on_calib_set_angle)
         self.rotation_bar.angleDeltaRequested.connect(lambda d: self._on_calib_rotate_delta(d, self._pivot_for_control()))
-        self.rotation_bar.resetRequested.connect(self._on_calib_reset)
-        self.rotation_bar.saveRequested.connect(self._on_calib_save)
+        self.rotation_bar.resetRequested.connect(self._on_calib_reset); self.rotation_bar.saveRequested.connect(self._on_calib_save)
         self.map2d.mapRotateDeltaRequested.connect(lambda d, cx, cy: self._on_calib_rotate_delta(d, (cx, cy)))
         self.map2d.mapTranslateDeltaRequested.connect(self._on_calib_translate_delta)
-
         self.lib_dock.cloudLoaded.connect(lambda _m, cloud: self._on_lib_cloud_loaded(cloud))
         self.teleop_dock.slamCloudUpdated.connect(lambda pts, _rgb: self._on_live_cloud(pts, 0))
         self.teleop_dock.mappingActiveChanged.connect(self._on_mapping_active_changed)
@@ -83,8 +82,7 @@ class NavigationMapPage(QWidget):
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_active_robot_stream())
         state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
         state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.teleop_dock.is_mapping_active() else self._on_external_map_loaded())
-        self.destroyed.connect(self._cleanup_page)
-        self._sync_rotation_bar_from_active_map()
+        self.destroyed.connect(self._cleanup_page); self._sync_rotation_bar_from_active_map()
 
     def _on_external_map_loaded(self) -> None:
         self._show_existing_map = True; self.btn_toggle_map.setText("隐藏地图")
@@ -108,8 +106,12 @@ class NavigationMapPage(QWidget):
     def _on_target_switched(self, _tid: str, ip: str) -> None:
         clean = ip.strip()
         self.lib_dock.active_robot_ip = clean
-        self.live_worker.start_stream(clean)
-        self._ensure_live_loc_bg(clean)
+        if self.teleop_dock.is_mapping_active():
+            self.live_worker.start_stream(clean) if clean else self.live_worker.stop_stream()
+        else:
+            self.live_worker.stop_stream()
+            self._sync_live_pose_views()
+            self._ensure_live_loc_bg(clean)
 
     def _ensure_live_loc_bg(self, ip: str) -> None:
         if ip and self.isVisible() and not self.teleop_dock.is_mapping_active():
@@ -118,46 +120,38 @@ class NavigationMapPage(QWidget):
     def sync_active_robot_stream(self) -> None:
         ip = self._active_robot_ip()
         self.lib_dock.active_robot_ip = ip
-        self.live_worker.start_stream(ip) if ip else self.live_worker.stop_stream()
+        if self.teleop_dock.is_mapping_active() and ip:
+            self.live_worker.start_stream(ip)
+        else:
+            self.live_worker.stop_stream()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if (app := QApplication.instance()) is not None:
-            app.installEventFilter(self._key_filter)
-        self._sync_live_pose_views()
-        self.sync_active_robot_stream()
-        self._ensure_live_loc_bg(self._active_robot_ip())
+        if (app := QApplication.instance()) is not None: app.installEventFilter(self._key_filter)
+        self._sync_live_pose_views(); self.sync_active_robot_stream()
+        if not self.state.live_poses.get_all_stage_poses(): self._ensure_live_loc_bg(self._active_robot_ip())
 
     def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        self.teleop_dock.release_all_teleop_keys(send_stop=True)
-        if (app := QApplication.instance()) is not None:
-            app.removeEventFilter(self._key_filter)
-        self.live_worker.stop_stream()
+        super().hideEvent(event); self.teleop_dock.release_all_teleop_keys(send_stop=True)
+        if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
+        if not self.teleop_dock.is_mapping_active(): self.live_worker.stop_stream()
 
     def _cleanup_page(self, _=None) -> None:
-        if (app := QApplication.instance()) is not None:
-            app.removeEventFilter(self._key_filter)
-        self._cloud_builder.stop()
-        self.live_worker.stop_stream()
+        if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
+        self._cloud_builder.stop(); self.live_worker.stop_stream()
 
     def _on_lib_cloud_loaded(self, cloud) -> None:
-        self._show_existing_map = True
-        self.btn_toggle_map.setText("隐藏地图")
-        self._rot_helper.clear_preview()
+        self._show_existing_map = True; self.btn_toggle_map.setText("隐藏地图"); self._rot_helper.clear_preview()
         self._sync_rotation_bar_from_active_map(cloud=cloud)
-        if not self.teleop_dock.is_mapping_active():
-            self._apply_existing_map_visibility()
+        if not self.teleop_dock.is_mapping_active(): self._apply_existing_map_visibility()
 
     def _sync_rotation_bar_from_active_map(self, cloud=None) -> None:
         self._rot_helper.sync_from_active_map(self.state.active_map, self.rotation_bar, self.teleop_dock.is_mapping_active(), cloud=cloud)
         self._sync_live_pose_views()
 
     def _ensure_calib_ready(self) -> bool:
-        if self.teleop_dock.is_mapping_active() or self.state.active_map is None:
-            return False
-        if self._rot_helper.base_pts is None:
-            self._sync_rotation_bar_from_active_map()
+        if self.teleop_dock.is_mapping_active() or self.state.active_map is None: return False
+        if self._rot_helper.base_pts is None: self._sync_rotation_bar_from_active_map()
         return self._rot_helper.base_pts is not None
 
     def _pivot_for_control(self) -> Tuple[float, float]:
@@ -173,24 +167,16 @@ class NavigationMapPage(QWidget):
         self._sync_live_pose_views()
 
     def _on_calib_rotate_delta(self, delta_deg: float, pivot_xy: Tuple[float, float]) -> None:
-        if self._ensure_calib_ready():
-            self._rot_helper.apply_rotate_delta(delta_deg, pivot_xy)
-            self._render_calib_preview(fast=True)
+        if self._ensure_calib_ready(): self._rot_helper.apply_rotate_delta(delta_deg, pivot_xy); self._render_calib_preview(fast=True)
 
     def _on_calib_set_angle(self, target_deg: float) -> None:
-        if self._ensure_calib_ready():
-            self._rot_helper.apply_set_angle(target_deg, self._pivot_for_control())
-            self._render_calib_preview(fast=False)
+        if self._ensure_calib_ready(): self._rot_helper.apply_set_angle(target_deg, self._pivot_for_control()); self._render_calib_preview(fast=False)
 
     def _on_calib_translate_delta(self, dx: float, dy: float) -> None:
-        if self._ensure_calib_ready():
-            self._rot_helper.apply_translate_delta(dx, dy)
-            self._render_calib_preview(fast=True, translate_delta=(dx, dy))
+        if self._ensure_calib_ready(): self._rot_helper.apply_translate_delta(dx, dy); self._render_calib_preview(fast=True, translate_delta=(dx, dy))
 
     def _on_calib_reset(self) -> None:
-        if self._ensure_calib_ready():
-            self._rot_helper.reset_calib()
-            self._render_calib_preview(fast=False)
+        if self._ensure_calib_ready(): self._rot_helper.reset_calib(); self._render_calib_preview(fast=False)
 
     def _on_calib_save(self) -> Optional[TaskHandle]:
         am = self.state.active_map
@@ -226,22 +212,24 @@ class NavigationMapPage(QWidget):
             self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
 
     def _on_mapping_active_changed(self, active: bool) -> None:
-        self._mapping_raw_pose = None
+        self._mapping_raw_pose = None; self._last_mapping_cloud_seq = 0
         self._cloud_builder.reset(); self._mapping_cloud_acc.clear(); self._rot_helper.clear_preview()
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
         self.rotation_bar.set_controls_enabled((not active) and self.state.active_map is not None)
+        self.btn_toggle_map.setEnabled(not active)
+        self.map2d.suppress_active_map_sync = bool(active); self.vp3d.suppress_active_map_sync = bool(active)
         if active:
             self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
             self.live_worker.set_cloud_enabled(True); self.stack.currentWidget().setFocus(); self.sync_active_robot_stream()
         else:
-            self.live_worker.set_cloud_enabled(False); self.teleop_dock.release_all_teleop_keys(send_stop=False)
+            self.live_worker.set_cloud_enabled(False); self.live_worker.stop_stream(); self.teleop_dock.release_all_teleop_keys(send_stop=False)
             self._show_existing_map = True; self.btn_toggle_map.setText("隐藏地图")
             self._apply_existing_map_visibility(); self._sync_live_pose_views()
 
     def _on_stream_status(self, ok: bool, _msg: str) -> None:
         tid, ip = self._active_target_and_ip()
         if ip:
-            has_pose = bool(ok and self.state.live_poses.get_stage_pose(tid) is not None)
+            has_pose = bool(ok and (self._mapping_raw_pose is not None or self.state.live_poses.get_stage_pose(tid) is not None))
             self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": bool(ok), "has_pose": has_pose, "locating": bool(ok and not has_pose)})
 
     def _sync_live_pose_views(self) -> None:
@@ -249,8 +237,11 @@ class NavigationMapPage(QWidget):
             return
         poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf)
         tid, _ = self._active_target_and_ip()
+        rec = self.state.live_poses.get_record(tid)
         if tid in poses:
             self.state.slam_client.state.pose = poses[tid]
+        if rec is not None:
+            self.teleop_dock.update_live_telemetry({"pose": rec.raw_pose, "robot_state": rec.robot_state} if tid not in poses else {"robot_state": rec.robot_state})
 
     def _apply_mapping_pose(self, raw_pose: Optional[Dict[str, Any]], rs: Optional[Dict[str, Any]] = None) -> Optional[Tuple[float, float, float]]:
         if not isinstance(raw_pose, dict) or "x" not in raw_pose or "y" not in raw_pose:
@@ -284,9 +275,14 @@ class NavigationMapPage(QWidget):
         (self.map2d if self.stack.currentIndex() == 1 else self.vp3d).update()
         self.teleop_dock.update_live_telemetry(state)
 
-    def _on_live_cloud(self, pts, _seq: int) -> None:
-        if self.teleop_dock.is_mapping_active():
-            self._cloud_builder.submit(pts)
+    def _on_live_cloud(self, pts, seq: int) -> None:
+        if not self.teleop_dock.is_mapping_active():
+            return
+        if seq > 0 and self._last_mapping_cloud_seq > 0 and seq <= self._last_mapping_cloud_seq:
+            self._cloud_builder.reset(); self._mapping_cloud_acc.clear()
+        if seq > 0:
+            self._last_mapping_cloud_seq = seq
+        self._cloud_builder.submit(pts)
 
     def _on_cloud_frame_ready(self, merged, rgb, img, ox: float, oy: float, res: float) -> None:
         if not self.teleop_dock.is_mapping_active():

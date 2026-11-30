@@ -43,6 +43,7 @@ class FormationPlannerCanvas(QWidget):
         self._grid_meta = (0.0, 0.0, 0.05)
         self.setMinimumSize(360, 280)
         state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (self._sync_active_map(), self.update()))
+        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self.update())
         self._sync_active_map()
 
     def _sync_active_map(self) -> None:
@@ -93,6 +94,21 @@ class FormationPlannerCanvas(QWidget):
             p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.4, rad_px * 0.16))))
             p.drawEllipse(sc, rad_px, rad_px)
             p.drawText(int(sc.x() + rad_px + 3), int(sc.y() - 4), f"S{i + 1}")
+
+        # Draw real-time live robot poses synced across the fleet
+        for tid, (lx, ly, lyaw) in self.state.live_poses.get_all_stage_poses().items():
+            rsc = world_to_screen(float(lx), float(ly), origin, self.ppm)
+            rtip = world_to_screen(float(lx) + 0.55 * math.cos(lyaw), float(ly) + 0.55 * math.sin(lyaw), origin, self.ppm)
+            ring_r = rad_px + max(2.0, min(5.0, rad_px * 0.32))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor("#10b981"), 2.2))
+            p.drawEllipse(rsc, ring_r, ring_r)
+            p.drawLine(rsc, rtip)
+            p.setBrush(QColor("#10b981"))
+            p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.5, rad_px * 0.16))))
+            p.drawEllipse(rsc, rad_px, rad_px)
+            p.setPen(QColor("#6ee7b7"))
+            p.drawText(int(rsc.x() + ring_r + 3), int(rsc.y() + ring_r + 3), f"{tid}·实机")
 
         # Draw target slots (accent diamonds, draggable)
         for j, (tx, ty) in enumerate(self.targets):

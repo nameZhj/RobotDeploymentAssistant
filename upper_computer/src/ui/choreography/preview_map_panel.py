@@ -18,7 +18,6 @@ from src.ui.choreography.stage_draw_overlay import StageDrawToolbar
 from src.ui.design_system.u_buttons import UButton, UIconButton, USegmented
 from src.ui.design_system.u_dialog import UFloatBar
 from src.ui.design_system.u_panels import UPanel
-from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
 from src.viewport3d.stage_viewport_3d import StageViewport3D
 
 
@@ -29,12 +28,6 @@ class PreviewMapPanel(UPanel):
         super().__init__(title="舞台预览", header_widgets=[], parent=parent)
         self.state = state
         self.playback = playback
-        self._live_loc_tid: str = "A"
-        self._live_loc_ip: str = ""
-        self.live_worker = NavLiveStreamWorker(state.http_rpc, self)
-        self.live_worker.set_cloud_enabled(False)
-        self.live_worker.liveStateReceived.connect(self._on_live_loc_state)
-        self.live_worker.streamStatusChanged.connect(self._on_live_loc_status)
 
         self.body_layout.setContentsMargins(0, 0, 0, 0)
         self.body_layout.setSpacing(0)
@@ -44,11 +37,11 @@ class PreviewMapPanel(UPanel):
             tooltip="点击修改舞台区尺寸 (Length × Width)", parent=self,
         )
         self.live_loc_toggle = UButton(
-            "显示定位", variant="default", size="xs",
+            "显示定位", variant="primary", size="xs",
             tooltip="在舞蹈编排舞台叠加显示机器人实际定位位置与朝向", parent=self,
         )
         self.live_loc_toggle.setCheckable(True)
-        self.live_loc_toggle.setChecked(False)
+        self.live_loc_toggle.setChecked(True)
         self.live_loc_toggle.toggled.connect(self._on_toggle_live_loc)
 
         self.traj_toggle = UButton("预览轨迹", variant="default", size="xs", tooltip="显示 / 隐藏 2D 样条轨迹", parent=self)
@@ -103,15 +96,20 @@ class PreviewMapPanel(UPanel):
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.resume_live_localization_if_enabled())
         state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
         state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self._sync_live_pose_views())
-        self.destroyed.connect(lambda _=None: self.live_worker.stop_stream())
+        self._sync_live_pose_views()
 
     @property
     def stageSizeClicked(self):
         return self.stage_pill.clicked
 
-    def _resolve_live_target(self) -> Tuple[str, str]:
-        tr = next((t for t in self.state.tracks if getattr(t, "robot_ip", "").strip()), None)
-        return (str(tr.target_id or "A").upper(), str(tr.robot_ip).strip()) if tr else ("A", "")
+    def _ensure_all_loc_bg(self) -> None:
+        if self.state.live_poses.get_all_stage_poses():
+            return
+        for ip in sorted({str(t.robot_ip).strip() for t in self.state.tracks if getattr(t, "robot_ip", "").strip()}):
+            run_in_background(
+                lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False),
+                busy_text=None,
+            )
 
     def _sync_live_pose_views(self) -> None:
         if self.live_loc_toggle.isChecked():
@@ -127,21 +125,10 @@ class PreviewMapPanel(UPanel):
         if not checked:
             self.stop_live_localization(clear_overlay=True)
             return
-        tid, ip = self._resolve_live_target()
-        if not ip:
-            self.state.notify("请先添加并配置机器人连接", "warn")
-            self.live_loc_toggle.blockSignals(True)
-            self.live_loc_toggle.setChecked(False)
-            self.live_loc_toggle.blockSignals(False)
-            self.live_loc_toggle.set_variant("default")
-            return
-        self._live_loc_tid, self._live_loc_ip = tid, ip
         self._sync_live_pose_views()
-        self.live_worker.start_stream(ip)
-        run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
+        self._ensure_all_loc_bg()
 
     def stop_live_localization(self, clear_overlay: bool = True) -> None:
-        self.live_worker.stop_stream()
         if clear_overlay:
             self.canvas_2d.set_live_robot_poses({})
             self.viewport_3d.set_live_robot_states({})
@@ -151,24 +138,8 @@ class PreviewMapPanel(UPanel):
     def resume_live_localization_if_enabled(self) -> None:
         if not self.live_loc_toggle.isChecked():
             return
-        tid, ip = self._resolve_live_target()
-        if not ip:
-            self.stop_live_localization(clear_overlay=True)
-            return
-        self._live_loc_tid, self._live_loc_ip = tid, ip
         self._sync_live_pose_views()
-        self.live_worker.start_stream(ip)
-        run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
-
-    def _on_live_loc_status(self, ok: bool, _msg: str) -> None:
-        if self._live_loc_ip:
-            has_pose = bool(ok and self.state.live_poses.get_stage_pose(self._live_loc_tid) is not None)
-            self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": self._live_loc_ip, "online": bool(ok), "has_pose": has_pose, "locating": bool(ok and not has_pose)})
-
-    def _on_live_loc_state(self, st: Dict[str, Any]) -> None:
-        if not self.live_loc_toggle.isChecked():
-            return
-        self.state.live_poses.update_from_sse(self._live_loc_tid, self._live_loc_ip, st)
+        self._ensure_all_loc_bg()
 
     def _on_draw_mode(self, mode: str) -> None:
         if mode != "view" and self.stack.currentIndex() != 0:

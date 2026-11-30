@@ -152,10 +152,7 @@ class TeleopMappingDock(UPanel):
     def _start_mapping_bg(self, tgt: str, ip: str) -> Tuple[bool, str, Any]:
         name = self.map_name_edit.text().strip()
         ok, msg = self.state.slam_client.start_mapping(tgt, ip, map_name=name)
-        pts = None
-        if ok:
-            pts, _ = self.state.slam_client.fetch_live_cloud(0)
-        return ok, msg, pts
+        return ok, msg, None
 
     def _on_start_done(self, tgt: str, ip: str, payload: Tuple[bool, str, Any]) -> None:
         ok, msg, pts = payload
