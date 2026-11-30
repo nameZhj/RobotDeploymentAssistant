@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGridLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QWidget,
 )
@@ -50,7 +50,7 @@ class PcdMapLibraryDock(UPanel):
         self.body_layout.addWidget(self.search)
 
         self.list_w = QListWidget(self.body_widget)
-        self.list_w.currentRowChanged.connect(self._on_selection_changed)
+        self.list_w.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.list_w.currentRowChanged.connect(self._on_selection_changed)
         self.body_layout.addWidget(self.list_w, 1)
 
         # Spacious multi-row action grid (never cramped onto one line!)
@@ -67,7 +67,7 @@ class PcdMapLibraryDock(UPanel):
         )
         for attr, txt, var, icon, slot, r, c, span in specs:
             btn = UButton(txt, variant=var, size="sm", icon_name=icon, parent=self.body_widget)
-            btn.clicked.connect(slot)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn.clicked.connect(slot)
             setattr(self, attr, btn)
             grid.addWidget(btn, r, c, 1, span)
         self.body_layout.addLayout(grid)

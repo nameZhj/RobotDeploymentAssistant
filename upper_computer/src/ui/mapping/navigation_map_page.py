@@ -8,7 +8,6 @@ from typing import Any, Dict, Optional, Tuple
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from src.core.event_bus import StudioEvent
-from src.persistence.pcd_grid_generator import rasterize_cloud_to_qimage
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.choreography.stage_canvas_2d import StageCanvas2D
@@ -16,10 +15,10 @@ from src.ui.design_system.u_buttons import UIconButton, USegmented
 from src.ui.design_system.u_panels import UPanel
 from src.ui.mapping.map_rotation_bar import MapRotationBar, MapRotationPreviewHelper
 from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
-from src.ui.mapping.nav_relocalize_helper import MappingCloudAccumulator, colorize_point_cloud_z
+from src.ui.mapping.nav_relocalize_helper import MappingCloudAccumulator
 from src.ui.mapping.pcd_map_library_dock import PcdMapLibraryDock
 from src.ui.mapping.pcd_remote_sync import save_map_rotation_calibration
-from src.ui.mapping.teleop_dock_helper import MappingKeyEventFilter
+from src.ui.mapping.teleop_dock_helper import AsyncCloudFrameBuilder, MappingKeyEventFilter
 from src.ui.mapping.teleop_mapping_dock import TeleopMappingDock
 from src.viewport3d.stage_viewport_3d import StageViewport3D
 
@@ -33,6 +32,8 @@ class NavigationMapPage(QWidget):
         self._rot_helper = MapRotationPreviewHelper()
         self._mapping_raw_pose: Optional[Dict[str, Any]] = None
         self._show_existing_map: bool = True
+        self._cloud_builder = AsyncCloudFrameBuilder(self._mapping_cloud_acc, parent=self)
+        self._cloud_builder.frameReady.connect(self._on_cloud_frame_ready)
         self.live_worker = NavLiveStreamWorker(state.http_rpc, self)
         self.live_worker.liveStateReceived.connect(self._on_live_state)
         self.live_worker.liveCloudReceived.connect(self._on_live_cloud)
@@ -137,6 +138,7 @@ class NavigationMapPage(QWidget):
     def _cleanup_page(self, _=None) -> None:
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
+        self._cloud_builder.stop()
         self.live_worker.stop_stream()
 
     def _on_lib_cloud_loaded(self, cloud) -> None:
@@ -225,7 +227,7 @@ class NavigationMapPage(QWidget):
 
     def _on_mapping_active_changed(self, active: bool) -> None:
         self._mapping_raw_pose = None
-        self._mapping_cloud_acc.clear(); self._rot_helper.clear_preview()
+        self._cloud_builder.reset(); self._mapping_cloud_acc.clear(); self._rot_helper.clear_preview()
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
         self.rotation_bar.set_controls_enabled((not active) and self.state.active_map is not None)
         if active:
@@ -283,12 +285,14 @@ class NavigationMapPage(QWidget):
         self.teleop_dock.update_live_telemetry(state)
 
     def _on_live_cloud(self, pts, _seq: int) -> None:
+        if self.teleop_dock.is_mapping_active():
+            self._cloud_builder.submit(pts)
+
+    def _on_cloud_frame_ready(self, merged, rgb, img, ox: float, oy: float, res: float) -> None:
         if not self.teleop_dock.is_mapping_active():
             return
-        merged = self._mapping_cloud_acc.add_points(pts)
-        self.vp3d.set_point_cloud(merged, colorize_point_cloud_z(merged), repaint=(self.stack.currentIndex() == 0))
-        if len(merged) > 0:
-            img, ox, oy, res = rasterize_cloud_to_qimage(merged, resolution=0.05, already_leveled=True)
+        self.vp3d.set_point_cloud(merged, rgb, repaint=(self.stack.currentIndex() == 0))
+        if img is not None:
             self.map2d.set_occupancy_qimage(img, ox, oy, res)
         if self._mapping_raw_pose is not None:
             self._apply_mapping_pose(self._mapping_raw_pose)

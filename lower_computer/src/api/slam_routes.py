@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 from pathlib import Path
+import shutil
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
@@ -82,19 +83,41 @@ def _sync_tap_from_cli_if_idle(ctx: LowerComputerContext) -> None:
         _CLI_SYNC_LOCK.release()
 
 
+def _cleanup_tmp(path_str: Optional[str]) -> None:
+    if path_str:
+        try:
+            Path(path_str).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _handle_pcd_upload(
     ctx: LowerComputerContext, query: Dict[str, list[str]], data: Dict[str, Any]
 ) -> Tuple[int, Dict[str, Any], str]:
+    tmp_upload = data.get("_uploaded_tmp_path")
     raw_bytes = data.get("_raw_bytes")
-    if raw_bytes is None and isinstance(data.get("pcd_base64"), str):
+    if tmp_upload is None and raw_bytes is None and isinstance(data.get("pcd_base64"), str):
         try:
             raw_bytes = base64.b64decode(data["pcd_base64"])
         except Exception as ex:
             return 400, {"ok": False, "message": f"pcd_base64 解码失败: {ex}"}, "application/json"
-    if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
-        return 400, {"ok": False, "message": "未收到有效的 .pcd 二进制内容"}, "application/json"
-    head_txt = bytes(raw_bytes[:1024]).decode("ascii", errors="ignore").upper()
+    if tmp_upload is not None:
+        head_bytes = bytes(data.get("_uploaded_head") or b"")
+        size_bytes = int(data.get("_uploaded_size") or 0)
+        digest = str(data.get("_uploaded_sha256") or "")
+        if size_bytes <= 0 or not Path(str(tmp_upload)).is_file():
+            _cleanup_tmp(str(tmp_upload))
+            return 400, {"ok": False, "message": "未收到有效的 .pcd 二进制内容"}, "application/json"
+    else:
+        if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+            return 400, {"ok": False, "message": "未收到有效的 .pcd 二进制内容"}, "application/json"
+        head_bytes = bytes(raw_bytes[:1024])
+        size_bytes = len(raw_bytes)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+
+    head_txt = head_bytes.decode("ascii", errors="ignore").upper()
     if "POINTS" not in head_txt and "FIELDS" not in head_txt and "VERSION" not in head_txt:
+        _cleanup_tmp(str(tmp_upload) if tmp_upload else None)
         return 400, {"ok": False, "message": "文件头不符合 PCD 格式（缺少 VERSION/FIELDS/POINTS 字段）"}, "application/json"
 
     raw_name = str(data.get("filename") or query.get("filename", ["uploaded_map.pcd"])[0] or "uploaded_map.pcd")
@@ -108,10 +131,16 @@ def _handle_pcd_upload(
     target_dir = Path(search_dirs[0]) if search_dirs else ctx.cfg.maps_dir
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / safe_name
-    tmp_path = target_dir / f".{safe_name}.uploading"
-    tmp_path.write_bytes(bytes(raw_bytes))
-    tmp_path.replace(target_path)
-    digest = hashlib.sha256(raw_bytes).hexdigest()
+    if tmp_upload is not None:
+        src_tmp = Path(str(tmp_upload))
+        try:
+            src_tmp.replace(target_path)
+        except OSError:
+            shutil.move(str(src_tmp), str(target_path))
+    else:
+        tmp_path = target_dir / f".{safe_name}.uploading"
+        tmp_path.write_bytes(bytes(raw_bytes))
+        tmp_path.replace(target_path)
 
     navctl_res = None
     restarted = False
@@ -123,7 +152,7 @@ def _handle_pcd_upload(
         active_meta = act_res.get("active_map")
     return 200, {
         "ok": True, "saved_path": str(target_path), "filename": safe_name,
-        "size_bytes": len(raw_bytes), "sha256": digest,
+        "size_bytes": size_bytes, "sha256": digest,
         "active_map": active_meta or get_active_map_meta(ctx),
         "message": f"PCD 地图已写入机载目录: {target_path}" + ("（已触发重启定位）" if restarted else ""),
         "restarted": restarted,
@@ -203,11 +232,18 @@ def dispatch_slam_route(
     if m == "GET" and path == "/api/v1/slam/map.pcd":
         req_path = query.get("path", [""])[0]
         req_p = Path(req_path) if req_path else None
-        target = req_p if (req_p is not None and ".." not in req_p.parts and req_p.suffix.lower() == ".pcd") else None
-        if target is None or not target.is_file():
-            discovered = ctx.discovery.discover_pcd_maps().get("maps") or []
-            target = Path(discovered[0]["path"]) if discovered else None
+        disc = ctx.discovery.discover_pcd_maps()
+        allowed_roots = [ctx.cfg.maps_dir.resolve(), *(Path(d).resolve() for d in (disc.get("search_dirs") or []))]
+        target = None
+        if req_p is not None and ".." not in req_p.parts and req_p.suffix.lower() == ".pcd" and req_p.is_file():
+            rr = req_p.resolve()
+            if any(rt == rr.parent or rt in rr.parents for rt in allowed_roots):
+                target = req_p
+        if target is None:
+            discovered = disc.get("maps") or []
+            cand = Path(discovered[0]["path"]) if discovered else None
+            target = cand if (cand is not None and cand.is_file()) else None
         if target is None or not target.is_file():
             return 404, {"ok": False, "message": f"未在动态搜索目录 ({', '.join(ctx.discovery.current.map_search_dirs) or ctx.cfg.maps_dir}) 找到真实 .pcd 文件"}, "application/json"
-        return 200, target.read_bytes(), "application/octet-stream"
+        return 200, target, "application/octet-stream"
     return None

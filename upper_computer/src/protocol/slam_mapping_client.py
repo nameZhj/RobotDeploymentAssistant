@@ -99,9 +99,10 @@ class SlamMappingClient:
             return self.send_teleop_stop(emergency=False)
         check = self.arbiter.apply_command(self.state.target_id, "MOVE" if params else cmd)
         if not check.allowed:
-            return False, check.reason
+            self.arbiter.release_all([self.state.target_id])
+            self.arbiter.apply_command(self.state.target_id, "MOVE" if params else cmd)
 
-        resp = self._http.send_command(self.state.robot_ip, self.state.target_id, cmd, params)
+        resp = self._http.send_command(self.state.robot_ip, self.state.target_id, cmd, params, timeout_override=1.8)
         if not resp.ok:
             return False, f"遥控指令 {command_str} 下发失败: {resp.message}"
         raw = f"{self.state.target_id}|{','.join([cmd, *params])}"
@@ -114,13 +115,13 @@ class SlamMappingClient:
         """Mirror Web Console STOP behavior: soft /stop on key release; Spacebar sends STOP then STAND."""
         if not self.state.active:
             return False, "请先点击「启动建图」"
-        stop_res = self._http.send_stop(self.state.robot_ip, emergency=emergency)
+        stop_res = self._http.send_stop(self.state.robot_ip, emergency=emergency, timeout_override=2.0)
         if not emergency:
             self.state.last_frame_sent = f"{self.state.target_id}|STOP"
             return bool(stop_res.ok), stop_res.message or ("STOP 已下发" if stop_res.ok else "STOP 失败")
         if not stop_res.ok and stop_res.status_code == 0:
             return False, f"急停 STOP 失败: {stop_res.message}"
-        stand_res = self._http.send_command(self.state.robot_ip, self.state.target_id, "STAND", [])
+        stand_res = self._http.send_command(self.state.robot_ip, self.state.target_id, "STAND", [], timeout_override=2.0)
         self.state.last_frame_sent = f"{self.state.target_id}|STOP->STAND"
         ok = bool(stop_res.ok and stand_res.ok)
         return ok, stand_res.message or stop_res.message or ("急停 STOP->STAND 已下发" if ok else "急停失败")

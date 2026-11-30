@@ -63,6 +63,7 @@ class StageViewport3D(QOpenGLWidget):
         self._gl_cleanup_connected: bool = False
         self._live_anim_timer = QTimer(self)
         self._live_anim_timer.setInterval(33)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._live_anim_timer.timeout.connect(self._on_live_anim_tick)
         self.setMinimumSize(240, 180)
         for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):

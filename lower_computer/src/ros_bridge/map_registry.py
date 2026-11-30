@@ -1,11 +1,12 @@
 # @file: src/ros_bridge/map_registry.py
-# @brief: Onboard multi-map active-map metadata tracking, safe unique naming, and active map switching for localization.
-# @exports: ensure_unique_map_stem, get_active_map_meta, record_active_map_meta, activate_onboard_map, enrich_maps_payload
+# @brief: Onboard multi-map active-map metadata, >2GB fast hashing, hardlink zero-copy archival, and flush-stability checks.
+# @exports: ensure_unique_map_stem, get_active_map_meta, record_active_map_meta, activate_onboard_map, enrich_maps_payload, link_or_copy_pcd, unlink_shared_primary_pcds, snapshot_primary_pcds, wait_fresh_pcd_stable
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -46,14 +47,101 @@ def ensure_unique_map_stem(
 
 
 def _file_sha256(path: Path) -> str:
+    size = path.stat().st_size
     h = hashlib.sha256()
+    if size <= 64 * 1024 * 1024:
+        with path.open("rb") as fp:
+            while chunk := fp.read(65536):
+                h.update(chunk)
+        return h.hexdigest()
+    win = 4 * 1024 * 1024
+    h.update(str(size).encode("ascii"))
     with path.open("rb") as fp:
-        while True:
-            chunk = fp.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+        for pos in (0, max(0, (size - win) // 2), max(0, size - win)):
+            fp.seek(pos)
+            h.update(fp.read(win))
+    return f"fast:{h.hexdigest()}"
+
+
+def link_or_copy_pcd(src: Path, dst: Path) -> None:
+    """Zero-copy atomic hardlink on the same filesystem, falling back to shutil.copy2 across filesystems."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() and dst.resolve() == src.resolve():
+        return
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        os.link(src, tmp)
+    except OSError:
+        shutil.copy2(src, tmp)
+    tmp.replace(dst)
+
+
+def _iter_primary_pcds(dirs: Sequence[Path]):
+    for d in dirs:
+        for nm in ("scans.pcd", "map.pcd"):
+            yield d / nm
+
+
+def unlink_shared_primary_pcds(dirs: Sequence[Path]) -> None:
+    """Break hardlink sharing on scans.pcd/map.pcd before mapping so new writes cannot overwrite archived maps."""
+    for p in _iter_primary_pcds(dirs):
+        try:
+            if p.is_file() and p.stat().st_nlink > 1:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def snapshot_primary_pcds(dirs: Sequence[Path]) -> Dict[str, Tuple[int, int]]:
+    snap: Dict[str, Tuple[int, int]] = {}
+    for p in _iter_primary_pcds(dirs):
+        try:
+            if p.is_file():
+                st = p.stat()
+                snap[str(p)] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            pass
+    return snap
+
+
+def _is_valid_pcd_header(path: Path) -> bool:
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(1024).decode("ascii", errors="ignore").upper()
+        return ("FIELDS" in head and "POINTS" in head and "DATA" in head)
+    except OSError:
+        return False
+
+
+def wait_fresh_pcd_stable(
+    dirs: Sequence[Path], before_snap: Dict[str, Tuple[int, int]], started_wall: float, max_wait_s: float = 45.0,
+) -> Optional[Path]:
+    """Wait for a freshly written >0B scans.pcd/map.pcd to stabilize in size after finish-mapping."""
+    deadline = time.monotonic() + max(1.0, float(max_wait_s))
+    prev_sizes: Dict[str, int] = {}
+    while True:
+        best: Optional[Tuple[int, int, Path]] = None
+        for p in _iter_primary_pcds(dirs):
+            try:
+                if not p.is_file():
+                    continue
+                st = p.stat()
+                prev = before_snap.get(str(p))
+                fresh = prev is None or (st.st_size, st.st_mtime_ns) != prev or (st.st_mtime >= started_wall - 2.0)
+                if st.st_size > 0 and fresh and (best is None or (st.st_mtime_ns, st.st_size) > (best[0], best[1])):
+                    best = (st.st_mtime_ns, st.st_size, p)
+            except OSError:
+                continue
+        if best is not None:
+            key, sz, cand = str(best[2]), best[1], best[2]
+            if prev_sizes.get(key) == sz and _is_valid_pcd_header(cand):
+                return cand
+            prev_sizes[key] = sz
+        if time.monotonic() >= deadline:
+            return best[2] if (best is not None and _is_valid_pcd_header(best[2])) else None
+        time.sleep(1.2)
 
 
 def _meta_file(ctx: LowerComputerContext) -> Path:
@@ -173,45 +261,28 @@ def activate_onboard_map(
     scans_path = primary_dir / "scans.pcd"
 
     cur = get_active_map_meta(ctx, discovered=discovered)
-    if (
-        cur
-        and str(cur.get("name") or "").lower() == src.stem.lower()
-        and str(cur.get("sha256") or "") == digest
-        and scans_path.is_file()
-        and _file_sha256(scans_path) == digest
-    ):
+    if (cur and str(cur.get("name") or "").lower() == src.stem.lower()
+            and str(cur.get("sha256") or "") == digest and scans_path.is_file() and _file_sha256(scans_path) == digest):
         return 200, {
-            "ok": True,
-            "switched": False,
-            "already_active": True,
-            "active_map": cur,
-            "restarted": False,
-            "message": f"导航已在使用地图 {src.stem}",
+            "ok": True, "switched": False, "already_active": True,
+            "active_map": cur, "restarted": False, "message": f"导航已在使用地图 {src.stem}",
         }
 
     if src.resolve() != scans_path.resolve():
-        tmp = scans_path.with_name(f".{scans_path.name}.switching")
-        shutil.copy2(src, tmp)
-        tmp.replace(scans_path)
+        link_or_copy_pcd(src, scans_path)
 
     meta = record_active_map_meta(ctx, src.stem, src, active_target=scans_path, sha256=digest)
     should_restart = bool(restart_localization) if restart_localization is not None else (ctx.navctl.active_mode == "localization")
-    navctl_res = None
-    restarted = False
+    navctl_res, restarted = None, False
     if should_restart:
         res = ctx.navctl.execute("restart localization")
-        navctl_res = res.to_dict()
-        restarted = bool(res.ok)
+        navctl_res, restarted = res.to_dict(), bool(res.ok)
         if res.ok:
             ctx.safety.set_nav_mode("localization")
             ctx.discovery.discover_topics(force=True)
             ctx.slam_tap.start(mapping_mode=False)
     return 200, {
-        "ok": True,
-        "switched": True,
-        "already_active": False,
-        "active_map": meta,
-        "restarted": restarted,
-        "navctl_result": navctl_res,
+        "ok": True, "switched": True, "already_active": False, "active_map": meta,
+        "restarted": restarted, "navctl_result": navctl_res,
         "message": f"已切换导航地图为 {src.stem}" + ("（已重启定位）" if restarted else ""),
     }

@@ -138,13 +138,13 @@ class RobotHttpClient(RobotHttpSystemMixin):
 
     def send_command(
         self, robot_ip: str, target_id: str, command: str, params: Optional[List[str]] = None,
-        port: Optional[int] = None, exit_nav: bool = False,
+        port: Optional[int] = None, exit_nav: bool = False, timeout_override: Optional[float] = None,
     ) -> RobotHttpResponse:
         body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or []}
         if exit_nav:
             body["exit_nav"] = True
         return self._request_json(
-            "POST", robot_ip, "/api/v1/control/command", payload=body, port=port,
+            "POST", robot_ip, "/api/v1/control/command", payload=body, port=port, timeout_override=timeout_override,
         )
 
     def get_control_state(self, robot_ip: str, sync: bool = False, port: Optional[int] = None) -> RobotHttpResponse:
@@ -183,8 +183,13 @@ class RobotHttpClient(RobotHttpSystemMixin):
             port=port, timeout_override=max(self._timeout(), 15.0),
         )
 
-    def send_stop(self, robot_ip: str, emergency: bool = False, port: Optional[int] = None) -> RobotHttpResponse:
-        return self._request_json("POST", robot_ip, "/api/v1/control/stop", payload={"emergency": emergency}, port=port)
+    def send_stop(
+        self, robot_ip: str, emergency: bool = False, port: Optional[int] = None, timeout_override: Optional[float] = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/stop", payload={"emergency": emergency},
+            port=port, timeout_override=timeout_override,
+        )
 
     def navctl(
         self, robot_ip: str, action: str, prepare_posture: bool = True, port: Optional[int] = None,
@@ -193,7 +198,7 @@ class RobotHttpClient(RobotHttpSystemMixin):
             "POST", robot_ip, "/api/v1/navigation/navctl",
             payload={"action": action, "prepare_posture": bool(prepare_posture)},
             port=port,
-            timeout_override=max(self._timeout(), 35.0),
+            timeout_override=max(self._timeout(), 360.0 if "finish" in (action or "").lower() else 35.0),
         )
 
     def send_nav_goal(self, robot_ip: str, x: float, y: float, yaw: float = 0.0, port: Optional[int] = None) -> RobotHttpResponse:
@@ -244,7 +249,7 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def save_mapping_session(self, robot_ip: str, map_name: str = "", port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json(
             "POST", robot_ip, "/api/v1/mapping/save", payload={"map_name": map_name},
-            port=port, timeout_override=max(self._timeout(), 35.0),
+            port=port, timeout_override=max(self._timeout(), 360.0),
         )
 
     def fetch_ros_diagnostics(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:

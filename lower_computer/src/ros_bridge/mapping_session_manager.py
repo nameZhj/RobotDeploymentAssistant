@@ -5,16 +5,22 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
 import shutil
 import socket
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from src.config.agent_logger import log_agent_event
-from src.ros_bridge.map_registry import ensure_unique_map_stem, record_active_map_meta
+from src.ros_bridge.map_registry import (
+    ensure_unique_map_stem,
+    link_or_copy_pcd,
+    record_active_map_meta,
+    snapshot_primary_pcds,
+    unlink_shared_primary_pcds,
+    wait_fresh_pcd_stable,
+)
 from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
 
 if TYPE_CHECKING:
@@ -161,8 +167,15 @@ class MappingSessionManager:
             log_agent_event("AUTO_LOCALIZATION_READY", "auto-started localization and confirmed nav stack", ok=True, elapsed_s=round(time.monotonic() - t0, 2), planner_ok=planner_ok, nav_web_ok=nav_web_ok, has_pose=has_pose)
             return True, ""
 
+    def _pcd_search_dirs(self) -> List[Path]:
+        disc = self.ctx.discovery.discover_pcd_maps()
+        dirs = [Path(d) for d in (disc.get("search_dirs") or [])]
+        if self.ctx.cfg.maps_dir not in dirs:
+            dirs.append(self.ctx.cfg.maps_dir)
+        return dirs
+
     def start_mapping(self, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        """Ensure GAIT posture, start mapping via navctl, and start mapping-mode ROS cloud tap."""
+        """Ensure GAIT posture, unlink shared primary map hardlinks, start mapping via navctl, and tap live cloud."""
         ctx = self.ctx
         trace: Optional[Dict[str, Any]] = None
         if bool(data.get("prepare_posture", True)):
@@ -170,6 +183,7 @@ class MappingSessionManager:
             if err_resp is not None:
                 return err_resp
 
+        unlink_shared_primary_pcds(self._pcd_search_dirs())
         ctx.safety.set_nav_mode("mapping")
         res = ctx.navctl.execute("restart mapping")
         reset_inproc_publishers()
@@ -212,65 +226,59 @@ class MappingSessionManager:
         return (200 if res.ok else (503 if not res.available else 400)), out
 
     def save_mapping(self, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        """Finish mapping to persist PCD map, deduplicate filename, record active map, and exit nav mode."""
+        """Finish mapping (up to 300s + flush-stability recovery for >2GB PCD), link archive, and exit nav."""
         ctx = self.ctx
         raw_name = str(data.get("map_name", "") or "slam_scan").strip()
         stop_diag = self._stop_motion_best_effort()
         ctx.slam_tap.stop()
+        dirs = self._pcd_search_dirs()
+        before_snap, started_wall = snapshot_primary_pcds(dirs), time.time()
 
-        res_fin = ctx.navctl.execute("finish-mapping")
-        # /opt/vsis_nav/manage.py auto-starts localization after finish_mapping(); always stop navctl to exit nav mode.
-        res_stop = ctx.navctl.execute("stop")
-        reset_inproc_publishers()
-        ctx.safety.set_nav_mode("stopped")
-        ctx.arbiter.evaluate_and_apply("RELEASE")
-        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        res_fin = ctx.navctl.execute("finish-mapping", timeout_s=300.0)
+        res_stop = ctx.navctl.execute("stop", timeout_s=30.0)
+        reset_inproc_publishers(); ctx.safety.set_nav_mode("stopped")
+        ctx.arbiter.evaluate_and_apply("RELEASE"); ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
 
-        saved_path = ""
-        unique_stem = raw_name or "slam_scan"
-        if res_fin.ok:
-            saved_path, unique_stem = self._resolve_and_alias_saved_pcd(raw_name)
+        fresh = wait_fresh_pcd_stable(dirs, before_snap, started_wall, max_wait_s=(20.0 if res_fin.ok else 45.0))
+        recovered = (not res_fin.ok) and (fresh is not None)
+        finish_ok = bool(res_fin.ok or recovered)
+        saved_path, unique_stem = ("", raw_name or "slam_scan")
+        if finish_ok:
+            saved_path, unique_stem = self._resolve_and_alias_saved_pcd(raw_name, preferred_src=fresh)
 
-        ok = bool(res_fin.ok and res_stop.ok)
-        msg = f"已保存建图点云并退出导航模式 ({saved_path or unique_stem})" if ok else (
-            res_fin.reason or res_stop.reason or "保存建图或退出导航模式失败"
-        )
+        ok = bool(finish_ok and res_stop.ok)
+        if not finish_ok:
+            free_mb = int(shutil.disk_usage(dirs[0] if dirs else ctx.cfg.maps_dir).free // (1024 * 1024)) if (dirs or ctx.cfg.maps_dir.exists()) else -1
+            msg = f"{res_fin.reason or '保存建图失败'}（机载可用空间约 {free_mb}MB）"
+        else:
+            msg = (f"已保存建图点云并退出导航模式 ({saved_path or unique_stem})" if ok else (res_stop.reason or "退出导航模式失败"))
         out: Dict[str, Any] = {
-            **res_fin.to_dict(),
-            "ok": ok,
-            "finish_ok": bool(res_fin.ok),
-            "nav_exited": bool(res_stop.ok),
-            "stop_result": res_stop.to_dict(),
-            "saved_path": saved_path,
+            **res_fin.to_dict(), "ok": ok, "finish_ok": finish_ok, "recovered_from_rc1": recovered,
+            "nav_exited": bool(res_stop.ok), "stop_result": res_stop.to_dict(), "saved_path": saved_path,
             "download_url": f"/api/v1/slam/map.pcd?path={quote(saved_path)}" if saved_path else "",
-            "map_name": unique_stem,
-            "motion_stop": stop_diag,
-            "message": msg,
+            "map_name": unique_stem, "motion_stop": stop_diag, "message": msg,
         }
-        log_agent_event("MAPPING_SAVE", msg, ok=ok, saved_path=saved_path, nav_exited=bool(res_stop.ok))
-        code = 200 if ok else (503 if not res_fin.available else 400)
-        return code, out
+        log_agent_event("MAPPING_SAVE", msg, ok=ok, saved_path=saved_path, recovered=recovered, nav_exited=bool(res_stop.ok))
+        return (200 if ok else (503 if not res_fin.available else 400)), out
 
-    def _resolve_and_alias_saved_pcd(self, raw_name: str) -> Tuple[str, str]:
+    def _resolve_and_alias_saved_pcd(self, raw_name: str, preferred_src: Optional[Path] = None) -> Tuple[str, str]:
         disc = self.ctx.discovery.discover_pcd_maps()
-        maps = disc.get("maps") or []
-        search_dirs = [Path(d) for d in (disc.get("search_dirs") or [])]
+        maps, search_dirs = disc.get("maps") or [], [Path(d) for d in (disc.get("search_dirs") or [])]
         if self.ctx.cfg.maps_dir.exists() and self.ctx.cfg.maps_dir not in search_dirs:
             search_dirs.append(self.ctx.cfg.maps_dir)
         unique_stem = ensure_unique_map_stem(raw_name, search_dirs, reserved=("scans", "map"))
-        if not maps:
+        chosen = str(preferred_src) if (preferred_src is not None and preferred_src.is_file()) else (
+            next((m["path"] for m in maps if Path(m["path"]).name in ("scans.pcd", "map.pcd")), maps[0]["path"]) if maps else ""
+        )
+        if not chosen:
             return "", unique_stem
-        # Prefer freshly baked map.pcd or scans.pcd when multiple files exist.
-        chosen = next((m["path"] for m in maps if Path(m["path"]).name in ("scans.pcd", "map.pcd")), maps[0]["path"])
         src = Path(chosen)
         if not src.exists():
             return str(src), unique_stem
         target_dir = self.ctx.cfg.maps_dir if self.ctx.cfg.maps_dir.exists() else src.parent
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
             alias = target_dir / f"{unique_stem}.pcd"
-            if alias.resolve() != src.resolve():
-                shutil.copy2(src, alias)
+            link_or_copy_pcd(src, alias)
             record_active_map_meta(self.ctx, unique_stem, alias, active_target=src)
             return str(alias), unique_stem
         except OSError:

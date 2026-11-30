@@ -5,13 +5,18 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
+from pathlib import Path
 import threading
-from typing import Dict, Optional
+import time
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from src.api.routes import LowerComputerContext, dispatch_http_request
 from src.api.slam_routes import _sync_tap_from_cli_if_idle, ensure_live_tap_async
+
+_STREAM_CHUNK = 1024 * 1024
 
 
 class LowerComputerHttpServer:
@@ -38,20 +43,48 @@ class LowerComputerHttpServer:
             def log_message(self, format: str, *args) -> None:  # noqa: A002
                 return
 
+            def _stream_upload_to_file(self, length: int) -> Dict[str, Any]:
+                up_dir = ctx.cfg.maps_dir if ctx.cfg.maps_dir.exists() else ctx.cfg.cache_dir
+                up_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = up_dir / f".upload_{threading.get_ident()}_{time.monotonic_ns()}.tmp"
+                head, digest, rem = bytearray(), hashlib.sha256(), length
+                try:
+                    with tmp_path.open("wb") as fp:
+                        while rem > 0:
+                            chunk = self.rfile.read(min(_STREAM_CHUNK, rem))
+                            if not chunk:
+                                raise ConnectionError(f"上传连接提前中断 (剩余 {rem} 字节)")
+                            if len(head) < 1024:
+                                head.extend(chunk[: 1024 - len(head)])
+                            digest.update(chunk)
+                            fp.write(chunk)
+                            rem -= len(chunk)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+                return {
+                    "_uploaded_tmp_path": str(tmp_path), "_uploaded_head": bytes(head),
+                    "_uploaded_size": length, "_uploaded_sha256": digest.hexdigest(),
+                }
+
             def _handle(self, method: str) -> None:
                 try:
                     length = int(self.headers.get("Content-Length", "0") or "0")
                 except ValueError:
                     self._send(400, {"ok": False, "message": "无效的 Content-Length"}, "application/json")
                     return
-                raw_body = self.rfile.read(max(0, length)) if length > 0 else b""
                 clean_path = urlparse(self.path).path.rstrip("/")
                 ctype_req = (self.headers.get("Content-Type") or "").lower()
                 parsed_json = None
-                if raw_body:
+                if length > 0:
                     if clean_path == "/api/v1/slam/map/upload" and "json" not in ctype_req:
-                        parsed_json = {"_raw_bytes": raw_body}
+                        try:
+                            parsed_json = self._stream_upload_to_file(length)
+                        except Exception as ex:
+                            self._send(400, {"ok": False, "message": f"流式接收上传失败: {ex}"}, "application/json")
+                            return
                     else:
+                        raw_body = self.rfile.read(length)
                         try:
                             parsed_json = json.loads(raw_body.decode("utf-8"))
                         except Exception:
@@ -66,20 +99,32 @@ class LowerComputerHttpServer:
                         extra["X-Cloud-Count"] = str(len(payload) // 12 if isinstance(payload, (bytes, bytearray)) else st.get("point_count", 0))
                     self._send(code, payload, ctype, extra=extra)
                 except Exception as ex:
+                    tmp_left = parsed_json.get("_uploaded_tmp_path") if isinstance(parsed_json, dict) else None
+                    if tmp_left:
+                        Path(str(tmp_left)).unlink(missing_ok=True)
                     self._send(500, {"ok": False, "message": f"服务器内部异常: {ex}"}, "application/json")
 
             def _send(self, code: int, payload: object, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
-                body = payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                is_file = isinstance(payload, Path)
+                body = b"" if is_file else (payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                total_len = payload.stat().st_size if is_file else len(body)
                 self.send_response(code)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LRMP-Target")
                 self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ctype == "application/json" else ctype)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(total_len))
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
                 self.end_headers()
-                if body:
+                if is_file:
+                    try:
+                        with payload.open("rb") as fp:
+                            while chunk := fp.read(_STREAM_CHUNK):
+                                self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                elif body:
                     self.wfile.write(body)
 
             def _serve_slam_sse_stream(self) -> None:

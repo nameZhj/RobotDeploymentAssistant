@@ -182,8 +182,9 @@ class BackgroundTaskRunner(QObject):
             tm.stop()
             tm.deleteLater()
         self._modal_tasks.pop(task_id, None)
+        was_modal_shown = task_id in self._modal_shown_ids
         self._modal_shown_ids.discard(task_id)
-        if self._progress_dialog is not None:
+        if self._progress_dialog is not None and (was_modal_shown or self._progress_dialog.isVisible()):
             if self._modal_shown_ids:
                 next_id = next(iter(self._modal_shown_ids))
                 if next_id in self._modal_tasks:
