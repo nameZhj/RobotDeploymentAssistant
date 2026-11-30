@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib import request as urlrequest
 
 from src.core.settings import get_settings
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.virtual_robot_server import HttpUploadReceipt, VirtualRobotServer
 
 
@@ -32,7 +33,7 @@ class HttpTrajectoryClient:
     ) -> HttpUploadReceipt:
         """Attempt HTTP POST upload or route cleanly through reserved VirtualRobotServer."""
         cfg = get_settings().virtual_interfaces
-        use_port = port or cfg.http_default_port
+        use_port = port or get_fleet_registry().resolve_port_for_ip(robot_ip) or cfg.http_default_port
         use_virtual = cfg.http_upload_virtual_fallback if prefer_virtual is None else prefer_virtual
         endpoint = f"http://{robot_ip}:{use_port}{self.ENDPOINT_PATH}"
 
@@ -92,13 +93,17 @@ class HttpTrajectoryClient:
         prefer_virtual: Optional[bool] = None,
     ) -> List[HttpUploadReceipt]:
         """Sequentially upload payloads for multiple robot tracks and collect receipts."""
+        reg = get_fleet_registry()
         receipts: List[HttpUploadReceipt] = []
         for entry in per_robot_items:
+            tid = str(entry.get("targetId", "A")).strip().upper() or "A"
+            ip, port = reg.resolve_endpoint(tid, str(entry.get("robotIp", "")), allow_active_fallback=False)
             receipts.append(
                 self.upload_payload(
-                    robot_ip=str(entry.get("robotIp", "192.168.123.101")),
-                    target_id=str(entry.get("targetId", "A")),
+                    robot_ip=ip,
+                    target_id=tid,
                     payload=entry.get("payload", {}),
+                    port=int(entry.get("port") or port),
                     prefer_virtual=prefer_virtual,
                 )
             )

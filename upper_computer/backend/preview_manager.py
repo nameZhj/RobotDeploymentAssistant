@@ -25,7 +25,8 @@ class PreviewManager:
     def __init__(self, base_root: Optional[str] = None):
         if base_root is None:
             if getattr(sys, "frozen", False):
-                base_root = os.path.dirname(sys.executable)
+                from src.core.paths import get_paths
+                base_root = str(get_paths().runtime_dir)
             else:
                 base_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         self.base_root = base_root
@@ -44,6 +45,14 @@ class PreviewManager:
         """确保程序运行根目录下的 preview 文件夹存在，且清理内部临时文件"""
         try:
             os.makedirs(self.preview_dir, exist_ok=True)
+            if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+                bundled_preview = os.path.join(sys._MEIPASS, "preview")
+                if os.path.isdir(bundled_preview):
+                    for fn in os.listdir(bundled_preview):
+                        src_f = os.path.join(bundled_preview, fn)
+                        dst_f = os.path.join(self.preview_dir, fn)
+                        if fn.lower().endswith(".npz") and os.path.isfile(src_f) and not os.path.exists(dst_f):
+                            shutil.copy2(src_f, dst_f)
 
             # 确保 preview 根目录就绪
             init_marker = os.path.join(self.preview_dir, ".initialized")

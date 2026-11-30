@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from src.domain.action_entities import ActionEntity
@@ -65,8 +65,17 @@ def compile_track_chain_payload(
     actions_by_id: Dict[int, ActionEntity],
     scene_id: int = 1,
     plan_id: str = "8001",
+    stage_to_ros: Optional[Callable[..., Tuple[float, float, float]]] = None,
 ) -> Dict[str, Any]:
     """Compile a robot track's sequential blocks into an arrival-triggered lower-computer task chain JSON."""
+    def _to_ros(x: float, y: float, yaw: float, lz: Optional[float] = None) -> Tuple[float, float, float]:
+        if stage_to_ros is None:
+            return (float(x), float(y), float(yaw))
+        try:
+            return stage_to_ros(x, y, yaw, lz)
+        except TypeError:
+            return stage_to_ros(x, y, yaw)
+
     nodes = ordered_track_chain(blocks, track.id or 0)
     chain_nodes: List[Dict[str, Any]] = []
     cur_pose = (float(track.init_x), float(track.init_y), float(track.init_yaw))
@@ -75,26 +84,23 @@ def compile_track_chain_payload(
         if blk.block_type == "trajectory":
             traj = trajectories.get(blk.ref_id)
             arr = sampled_trajs.get(blk.ref_id)
-            tx, ty, tyaw = cur_pose
             waypoints: List[Dict[str, float]] = []
-            if arr is not None and len(arr) > 0:
-                tx, ty, tyaw = float(arr[-1, 1]), float(arr[-1, 2]), float(arr[-1, 3])
-            elif traj and traj.control_points:
-                last_cp = traj.control_points[-1]
-                tx, ty, tyaw = float(last_cp.x), float(last_cp.y), float(last_cp.yaw)
             if traj and traj.control_points:
-                waypoints = [{"x": float(p.x), "y": float(p.y), "yaw": float(p.yaw)} for p in traj.control_points]
-            cur_pose = (tx, ty, tyaw)
-            chain_nodes.append({
-                "node_type": "trajectory",
-                "title": blk.title,
-                "target_x": round(tx, 4),
-                "target_y": round(ty, 4),
-                "target_yaw": round(tyaw, 4),
-                "wait_for_arrival": True,
-                "run_mode": traj.run_mode if traj else 504,
-                "waypoints": waypoints,
-            })
+                last_i = len(traj.control_points) - 1
+                for i, p in enumerate(traj.control_points):
+                    pyaw = float(traj.end_yaw if (i == last_i and traj.end_turn) else p.yaw)
+                    wx, wy, wyaw = _to_ros(float(p.x), float(p.y), pyaw, p.leveled_z)
+                    waypoints.append({"x": round(wx, 4), "y": round(wy, 4), "yaw": round(wyaw, 4)})
+                    cur_pose = (float(p.x), float(p.y), pyaw)
+            elif arr is not None and len(arr) > 0:
+                tx, ty, tyaw = float(arr[-1, 1]), float(arr[-1, 2]), float(arr[-1, 3])
+                wx, wy, wyaw = _to_ros(tx, ty, tyaw, None)
+                waypoints.append({"x": round(wx, 4), "y": round(wy, 4), "yaw": round(wyaw, 4)})
+                cur_pose = (tx, ty, tyaw)
+            else:
+                wx, wy, wyaw = _to_ros(*cur_pose, None)
+                waypoints.append({"x": round(wx, 4), "y": round(wy, 4), "yaw": round(wyaw, 4)})
+            chain_nodes.append({"node_type": "trajectory", "title": blk.title, "waypoints": waypoints})
         else:
             act = actions_by_id.get(blk.ref_id)
             lrmp_code = (act.lrmp_code if act else "") or str(blk.extra.get("lrmpCode") or blk.code_no or blk.title)
@@ -102,19 +108,17 @@ def compile_track_chain_payload(
                 "node_type": "action",
                 "title": blk.title,
                 "lrmp_code": lrmp_code.strip().upper(),
-                "trigger": "AFTER_PREV_COMPLETED",
+                "duration": round(float(blk.duration), 2),
             })
 
+    ox, oy, oyaw = _to_ros(float(track.init_x), float(track.init_y), float(track.init_yaw), None)
     return {
-        "scene_id": scene_id,
         "plan_id": plan_id,
         "target_id": track.target_id,
-        "robot_ip": track.robot_ip,
         "origin_pose": {
-            "x": float(track.init_x),
-            "y": float(track.init_y),
-            "yaw": float(track.init_yaw),
+            "x": round(ox, 4),
+            "y": round(oy, 4),
+            "yaw": round(oyaw, 4),
         },
-        "chain_summary": " - ".join(n["title"] for n in chain_nodes),
         "chain_nodes": chain_nodes,
     }

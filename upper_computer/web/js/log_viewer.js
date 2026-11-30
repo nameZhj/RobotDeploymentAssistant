@@ -457,3 +457,5 @@ const LogViewer = {
       .replace(/>/g, '&gt;');
   }
 };
+
+window.LogViewer = LogViewer;

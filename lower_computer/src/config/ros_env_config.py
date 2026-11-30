@@ -73,6 +73,7 @@ class RosEnvConfig:
 
     listen_host: str = "0.0.0.0"
     listen_port: int = 8090
+    host_bridge_url: str = ""
     ros_master_uri: str = "http://127.0.0.1:11311"
     navctl_bin: str = NAVCTL_BIN
     deploy_root: Path = field(default_factory=lambda: Path("/home/ubuntu/vsis_mimic_deploy"))
@@ -82,7 +83,7 @@ class RosEnvConfig:
     g1_ctrl_bin: Path = field(default_factory=lambda: Path("/home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis"))
     maps_dir: Path = field(default_factory=lambda: Path("/home/ubuntu/vsis_nav_maps"))
     cache_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2] / "runtime_cache")
-    arrival_xy_tolerance_m: float = 0.25
+    arrival_xy_tolerance_m: float = 0.18
     arrival_yaw_tolerance_rad: float = 0.35
     nav_poll_interval_s: float = 0.2
     nav_goal_timeout_s: float = 180.0

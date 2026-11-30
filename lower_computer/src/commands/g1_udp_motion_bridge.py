@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from src.commands.g1_udp_protocol import G1RobotStateTracker, build_motion_udp_packet, parse_udp_reply_line
+from src.config.agent_logger import log_agent_event
 
 UdpEventCallback = Callable[[str, Dict[str, Any]], None]
 StatePredicate = Callable[[G1RobotStateTracker], bool]
@@ -69,6 +70,7 @@ class G1UdpMotionBridge:
     def _open_socket(self) -> None:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((self.source_ip, self.source_port))
             sock.settimeout(0.2)
             self._sock = sock
@@ -109,6 +111,12 @@ class G1UdpMotionBridge:
         rep = parse_udp_reply_line(line)
         if rep is None:
             return
+        if rep.kind == "ERR":
+            log_agent_event("UDP", f"ERR {rep.command}: {rep.reason}", ok=False)
+        elif rep.kind == "FAULT":
+            log_agent_event("UDP", f"FAULT {rep.level}:{rep.code}", detail=rep.detail, ok=rep.level == "CLEAR")
+        elif rep.kind == "STATE" and rep.mode and rep.mode != self.tracker.mode:
+            log_agent_event("UDP", f"STATE {self.tracker.mode or '-'} -> {rep.mode}", nav_input=rep.nav_input)
         ev_name, payload = self.tracker.apply(rep)
         if rep.kind == "PONG":
             self._pong_event.set()
@@ -166,6 +174,7 @@ class G1UdpMotionBridge:
                         return UdpSendResult(rep_ok, pkt_str, self.endpoint, f"G1 已受理 {cmd_head}" if rep_ok else f"G1 拒绝 {cmd_head}: {rep_reason}", ack_received=rep_ok, error_code="" if rep_ok else (rep_reason or "ERR"))
                     rem = deadline - time.monotonic()
                     if rem <= 0.0:
+                        log_agent_event("UDP", f"ACK timeout for {cmd_head}", endpoint=self.endpoint, ok=False)
                         self.tracker.set_error(f"G1 运控未回复 ACK ({cmd_head})")
                         return UdpSendResult(False, pkt_str, self.endpoint, f"G1 运控未回复 ACK ({self.endpoint})", error_code="ACK_TIMEOUT")
                     self._cmd_cond.wait(timeout=min(0.05, rem))
@@ -253,23 +262,10 @@ class G1UdpMotionBridge:
                 self._state_cond.wait(timeout=min(0.05, rem))
         return False, "UDP 运控桥已关闭"
 
-    def wait_dance_completion(self, alias: str, fallback_duration_s: float, stop_event: threading.Event) -> Tuple[bool, str]:
-        """Wait for DANCE_DONE/ERR reply, aborting immediately on safety lock/ESTOP or stop_event."""
-        target_alias = alias.strip().upper()
-        wait_limit = (fallback_duration_s + self.dance_grace_s) if fallback_duration_s > 0.0 else self.default_dance_timeout_s
-        deadline = time.monotonic() + max(0.05, float(wait_limit))
-        with self._dance_cond:
-            while not stop_event.is_set() and not self._closed:
-                if self._dance_result is not None and self._dance_result[0] in (target_alias, "*"):
-                    _, res_ok, res_reason = self._dance_result
-                    self._dance_result = None
-                    return res_ok, res_reason
-                if self.tracker.is_safety_locked:
-                    return False, f"安全联锁中断舞蹈: {self.tracker.safety_lock_reason()}"
-                rem = deadline - time.monotonic()
-                if rem <= 0.0: return True, "DURATION_ELAPSED"
-                self._dance_cond.wait(timeout=min(0.05, rem))
-        return False, "任务已中止"
+    def wait_dance_completion(self, alias: str, fallback_duration_s: float, stop_event: threading.Event, target: str = "A") -> Tuple[bool, str]:
+        """Wait for DANCE_DONE/ERR reply and exit from DANCING, aborting on safety lock or stop_event."""
+        from src.commands.posture_guard import wait_dance_settled
+        return wait_dance_settled(self, alias, fallback_duration_s, stop_event, target=target)
 
     def status_summary(self) -> Dict[str, Any]:
         return {"enabled": self._sock is not None and not self._closed, "endpoint": self.endpoint, **self.tracker.snapshot()}

@@ -133,10 +133,10 @@ class FormationPlanningPage(QWidget):
         self.canvas.update()
 
     def sync_teb_max_speed(self, max_vel_x: float) -> Optional[TaskHandle]:
-        """Push TEB max_vel_x to every robot in the background; returns a TaskHandle (None when no IPs)."""
+        """Push max_vel_x to every robot in the background; returns a TaskHandle (None when no IPs)."""
         ips = [t.robot_ip.strip() for t in self.state.tracks if t.robot_ip]
         if not ips:
-            self.state.notify("暂无配置了 Wi-Fi IP 的机器人轨道，无法同步 TEB 限速", "warn")
+            self.state.notify("暂无可连接的机器人轨道，无法同步限速", "warn")
             return None
         value = round(float(max_vel_x), 2)
 
@@ -151,10 +151,10 @@ class FormationPlanningPage(QWidget):
         return run_in_background(
             _push_bg,
             on_done=lambda ok_cnt: self.state.notify(
-                f"已同步 TEB max_vel_x={max_vel_x:.2f}m/s ({ok_cnt}/{len(ips)} 台就绪)",
+                f"已同步移动限速 {max_vel_x:.2f}m/s ({ok_cnt}/{len(ips)} 台就绪)",
                 "ok" if ok_cnt == len(ips) else "warn",
             ),
-            busy_text=f"正在后台向 {len(ips)} 台机器人同步 TEB 限速...",
+            busy_text=f"正在向 {len(ips)} 台机器人同步移动限速...",
             notifier=self.state.notify,
         )
 

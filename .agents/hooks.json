@@ -1,0 +1,25 @@
+{
+  "robot-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/safety_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "delivery-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python hooks/stop_gate.py",
+        "timeout": 90
+      }
+    ]
+  }
+}

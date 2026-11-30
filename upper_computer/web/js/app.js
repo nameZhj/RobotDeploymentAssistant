@@ -18,6 +18,9 @@ const App = {
     if (typeof RobotControl !== 'undefined') {
       RobotControl.init();
     }
+    if (window.TabRobots && typeof TabRobots.bindEvents === 'function') {
+      TabRobots.bindEvents();
+    }
     Wizard.init();
     LogViewer.init();
 
@@ -155,7 +158,7 @@ const App = {
     if (btnOpen) {
       btnOpen.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.openOpsModal('tab-network');
+        this.openOpsModal('tab-robots');
       });
     }
 
@@ -241,7 +244,7 @@ const App = {
     });
   },
 
-  openOpsModal(tabId = 'tab-network') {
+  openOpsModal(tabId = 'tab-robots') {
     const modal = document.getElementById('ops-modal');
     const settingsContent = document.getElementById('settings-menu-content');
     if (settingsContent) settingsContent.style.display = 'none';
@@ -264,7 +267,7 @@ const App = {
     if (tabId === 'tab-dance-update') {
       tabId = 'tab-image';
     }
-    if (tabId === 'tab-license' || tabId === 'tab-3d-player') {
+    if (tabId === 'tab-3d-player') {
       tabId = 'tab-network';
     }
     this.activeTab = tabId;
@@ -277,7 +280,7 @@ const App = {
 
     // 若切入的是运维与调试子页面，确保 ops-modal 打开；若切回群控控制台，关闭 ops-modal
     const opsModal = document.getElementById('ops-modal');
-    if (tabId !== 'tab-robot-control' && opsModal && opsModal.style.display === 'none') {
+    if (tabId !== 'tab-robot-control' && opsModal) {
       opsModal.style.display = 'flex';
     } else if (tabId === 'tab-robot-control' && opsModal && opsModal.style.display !== 'none') {
       opsModal.style.display = 'none';
@@ -293,11 +296,14 @@ const App = {
       panel.classList.toggle('active', panel.id === tabId);
     });
 
-    if (tabId === 'tab-logs' && window.LogViewer) {
+    if (tabId === 'tab-robots' && window.TabRobots) {
+      TabRobots.init();
+    } else if (tabId === 'tab-logs' && window.LogViewer) {
       LogViewer.fetchCurrentLogs();
-    } else if (tabId === 'tab-network') {
-      if (window.TabNetwork) TabNetwork.init();
-      if (window.TabLicense) TabLicense.init();
+    } else if (tabId === 'tab-network' && window.TabNetwork) {
+      TabNetwork.init();
+    } else if (tabId === 'tab-license' && window.TabLicense) {
+      TabLicense.init();
     } else if (tabId === 'tab-precheck' && window.TabPrecheck) {
       TabPrecheck.run();
     } else if (tabId === 'tab-image' && window.TabImage) {
@@ -376,12 +382,12 @@ const App = {
 
     if (isConnected) {
       if (dot) dot.className = 'status-dot online';
-      if (text) text.textContent = res.first_time ? 'HTTP在线 (待部署)' : 'HTTP在线 (已就绪)';
+      if (text) text.textContent = res.first_time ? '在线 (待部署)' : '在线 (已就绪)';
       if (info) {
-        info.textContent = res.host ? `${res.host}:${res.port || 8090}` : 'HTTP已连接';
+        info.textContent = '已连接';
       }
       if (this.lastConnectedState === false) {
-        showToast(`🎉 成功连接机器人 (${res.host || 'HTTP'})`, 'success', 3500);
+        showToast('🎉 成功连接机器人', 'success', 3500);
       }
     } else {
       const isAuto = res?.auto_detecting || res?.auto_connect_enabled;
@@ -389,10 +395,10 @@ const App = {
         dot.className = hasSsh ? 'status-dot detecting' : (isAuto ? 'status-dot detecting' : 'status-dot');
       }
       if (text) {
-        text.textContent = hasSsh ? '仅SSH维护已连' : (isAuto ? '探测中...' : '未绑定');
+        text.textContent = hasSsh ? '维护模式已连' : (isAuto ? '连接中...' : '未连接');
       }
       if (info) {
-        info.textContent = res?.host ? `${res.host}:${res.port || 8090}` : '未绑定';
+        info.textContent = '未连接';
       }
     }
 
@@ -416,7 +422,7 @@ const App = {
     if (!this.lastConnectedState) {
       licStatusEl.innerHTML = `
         <div style="color: var(--text-muted); font-size: 0.78rem; padding: 4px 0;">
-          ⚪ 机器人离线 (请先在顶部连接)
+          ⚪ 暂未连接机器人
         </div>
       `;
       return;
@@ -437,7 +443,7 @@ const App = {
     if (!res || !res.connected) {
       licStatusEl.innerHTML = `
         <div style="color: var(--text-muted); font-size: 0.78rem; padding: 4px 0;">
-          ⚪ 机器人离线 (请先在顶部连接)
+          ⚪ 暂未连接机器人
         </div>
       `;
       return;
@@ -524,11 +530,11 @@ const App = {
         if (textFilesize) textFilesize.textContent = `文件大小: ${sizeMb} MB | 格式: .zip 压缩包`;
       } else if (target.type === 'local_folder') {
         if (textFilename) textFilename.textContent = `📁 动作文件夹: ${target.name} (共 ${target.files_count} 个文件)`;
-        if (textFilesize) textFilesize.textContent = `路径: ${target.path} | 大小: ${target.size_mb} MB | 将自动覆盖至 /secure/config_vsis`;
+        if (textFilesize) textFilesize.textContent = `大小: ${target.size_mb} MB | 将自动导入并同步至机器人`;
       } else if (target.type === 'folder') {
         const sizeMb = (target.totalSize / (1024 * 1024)).toFixed(2);
         if (textFilename) textFilename.textContent = `📁 动作文件夹: ${target.name} (共 ${target.files.length} 个文件)`;
-        if (textFilesize) textFilesize.textContent = `总大小: ${sizeMb} MB | 将自动打包并覆盖至 /secure/config_vsis`;
+        if (textFilesize) textFilesize.textContent = `总大小: ${sizeMb} MB | 将自动打包并同步至机器人`;
       }
       if (dropzone) {
         dropzone.style.borderColor = 'var(--accent-cyan)';
@@ -772,6 +778,8 @@ const App = {
     }
   }
 };
+
+window.App = App;
 
 window.addEventListener('DOMContentLoaded', () => {
   App.init();

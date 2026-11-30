@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from src.commands.control_arbiter import ControlArbiter
 from src.commands.motion_command_executor import MotionCommandExecutor
+from src.config.agent_logger import log_agent_event
 from src.config.robot_config_reader import RobotConfigReader
 from src.ros_bridge.relocalize_helper import RosRelocalizer
 from src.ros_bridge.ros_live_slam_tap import RosLiveSlamTap
@@ -52,6 +53,26 @@ class SafetyCoordinator:
         self._last_auto_reloc_ts: float = 0.0
         self._reloc_running: bool = False
         self._was_safety_locked: bool = False
+        self._nav_mode: str = ""
+        self._nav_noise_suppress_until: float = 0.0
+        self._stop_bg = threading.Event()
+        self._startup_reloc_started: bool = False
+        self._startup_reloc_done: bool = False
+
+    def suppress_nav_noise(self, duration_s: float = 3.5) -> None:
+        """Temporarily suppress expected post-cancel/post-arrival UDP nav status noise webhooks."""
+        until = time.monotonic() + max(0.0, float(duration_s))
+        with self._lock:
+            if until > self._nav_noise_suppress_until:
+                self._nav_noise_suppress_until = until
+
+    def set_nav_mode(self, mode: str) -> None:
+        with self._lock:
+            self._nav_mode = (mode or "").strip().lower()
+
+    def get_nav_mode(self) -> str:
+        with self._lock:
+            return self._nav_mode
 
     def set_task_chain(self, task_chain: TaskChainExecutor) -> None:
         self.task_chain = task_chain
@@ -81,6 +102,7 @@ class SafetyCoordinator:
             "active_faults": motion.get("active_faults", []),
             "safety_locked": bool(motion.get("safety_locked", False)),
             "lock_reason": motion.get("lock_reason", ""),
+            "nav_mode": self.get_nav_mode(),
             "relocalize_status": self.get_relocalize_status(),
         }
 
@@ -149,6 +171,41 @@ class SafetyCoordinator:
             name="AutoRelocalize",
         ).start()
 
+    def schedule_startup_auto_relocalize(
+        self, wait_ros_timeout_s: float = 45.0, poll_interval_s: float = 2.0, settle_delay_s: float = 3.0,
+    ) -> bool:
+        """Wait for ROS Master after agent startup and trigger one initial auto-relocalization."""
+        with self._lock:
+            if self._startup_reloc_started:
+                return False
+            self._startup_reloc_started = True
+        self._stop_bg.clear()
+
+        def _worker() -> None:
+            deadline = time.monotonic() + max(0.5, float(wait_ros_timeout_s))
+            while not self._stop_bg.is_set() and time.monotonic() < deadline:
+                if self.ros_bridge.is_ros_master_reachable():
+                    break
+                self._stop_bg.wait(timeout=max(0.05, float(poll_interval_s)))
+            if self._stop_bg.is_set() or not self.ros_bridge.is_ros_master_reachable():
+                return
+            if not self.slam_tap.is_streaming() and self.get_nav_mode() != "mapping":
+                self.slam_tap.start(mapping_mode=False)
+            if settle_delay_s > 0.0:
+                self._stop_bg.wait(timeout=float(settle_delay_s))
+            if self._stop_bg.is_set() or self.get_nav_mode() == "mapping" or self.arbiter.is_safety_locked:
+                return
+            res = self.trigger_relocalize(mode="auto", allow_restart=False, emit_webhook=True)
+            with self._lock:
+                self._startup_reloc_done = True
+            log_agent_event("STARTUP_RELOCALIZE", str(res.get("message") or ""), ok=bool(res.get("ok")))
+
+        threading.Thread(target=_worker, daemon=True, name="StartupAutoRelocalize").start()
+        return True
+
+    def stop_background_tasks(self) -> None:
+        self._stop_bg.set()
+
     def on_udp_event(self, event: str, payload: Dict[str, Any]) -> None:
         """Handle asynchronous G1 UDP events off the RX thread without blocking UDP ACK/PONG."""
         with self._lock:
@@ -165,9 +222,12 @@ class SafetyCoordinator:
             if self.task_chain is not None:
                 self.task_chain.abort_running_chain(reason=f"安全熔断: {reason}")
         elif event == "NAV_STATUS" and payload.get("status") == "FAILED" and payload.get("reason") == "LOC_LOST":
-            self.ros_bridge.cancel_planning()
-            self.ros_bridge.stop_cmd_vel()
-            self._maybe_start_auto_reloc()
+            if self.get_nav_mode() == "mapping":
+                log_agent_event("SAFETY", "ignore LOC_LOST auto-relocalize during mapping mode")
+            else:
+                self.ros_bridge.cancel_planning()
+                self.ros_bridge.stop_cmd_vel()
+                self._maybe_start_auto_reloc()
         with self._lock:
             self._was_safety_locked = now_locked
 
@@ -177,8 +237,23 @@ class SafetyCoordinator:
             wh = "ROBOT_FAULT_CLEARED" if payload.get("cleared") else "ROBOT_FAULT"
             self._emit_webhook(wh, {"target_id": tgt, **payload, "robot_state": rs})
         elif event == "STATE":
-            self._emit_webhook("ROBOT_STATE_CHANGED", {"target_id": tgt, **payload, "robot_state": rs})
+            if payload.get("changed", True):
+                self._emit_webhook("ROBOT_STATE_CHANGED", {"target_id": tgt, **payload, "robot_state": rs})
         elif event == "NAV_STATUS":
+            st_nav = str(payload.get("status") or "").upper()
+            rsn_nav = str(payload.get("reason") or "").upper()
+            if not payload.get("changed", True):
+                return
+            with self._lock:
+                suppressed = time.monotonic() < self._nav_noise_suppress_until
+            is_noise = (
+                rsn_nav in ("CMD_VEL_TIMEOUT", "TIMEOUT")
+                or (suppressed and rsn_nav != "LOC_LOST")
+                or (not active_chain and (rsn_nav == "USER_CANCEL" or (st_nav == "FAILED" and rsn_nav == "FAULT" and not now_locked)))
+            )
+            if is_noise:
+                log_agent_event("SAFETY", f"suppressed non-critical nav status {st_nav}/{rsn_nav}", active_chain=active_chain, suppressed=suppressed)
+                return
             self._emit_webhook("NAV_STATUS_CHANGED", {"target_id": tgt, **payload, "robot_state": rs})
         elif event == "DANCE_START":
             self._emit_webhook("DANCE_STARTED", {"target_id": tgt, **payload, "robot_state": rs})

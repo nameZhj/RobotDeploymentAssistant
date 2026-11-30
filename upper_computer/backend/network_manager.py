@@ -7,10 +7,16 @@ import time
 import logging
 from typing import List, Dict, Any, Optional
 
-try:
-    import psutil
-except ImportError:
-    psutil = None
+from src.network.local_lan import list_local_interfaces
+from src.network.network_constants import (
+    WIRED_DEFAULT_ROBOT_IP,
+    WIRED_MGMT_PREFIX,
+    WIRED_PC_GATEWAY,
+    WIRED_PC_NETMASK,
+    WIRED_PC_STATIC_IP,
+    WIRED_ROBOT_CANDIDATES,
+    WIRED_SCAN_PRIORITY_IPS,
+)
 
 logger = logging.getLogger("NetworkManager")
 
@@ -36,44 +42,15 @@ class NetworkManager:
 
     def get_local_interfaces(self) -> List[Dict[str, Any]]:
         """获取 Windows 本地网卡列表与当前 IP"""
-        interfaces = []
-        if psutil is None:
-            return interfaces
+        return list_local_interfaces()
 
-        addrs = psutil.net_if_addrs()
-        stats = psutil.net_if_stats()
-
-        for nic_name, nic_addrs in addrs.items():
-            stat = stats.get(nic_name)
-            is_up = stat.isup if stat else False
-            speed = stat.speed if stat else 0
-
-            ipv4 = ""
-            netmask = ""
-            mac = ""
-            for addr in nic_addrs:
-                if addr.family == socket.AF_INET:
-                    ipv4 = addr.address
-                    netmask = addr.netmask
-                elif getattr(addr, 'family', None) == getattr(psutil, 'AF_LINK', -1) or "link" in str(addr.family).lower():
-                    mac = addr.address
-
-            # 排除虚拟网卡/Loopback（如需全部显示也可）
-            is_loopback = ipv4.startswith("127.") or "loopback" in nic_name.lower()
-            interfaces.append({
-                "name": nic_name,
-                "ip": ipv4,
-                "netmask": netmask,
-                "mac": mac,
-                "is_up": is_up,
-                "speed_mbps": speed,
-                "is_robot_subnet": ipv4.startswith("192.168.123."),
-                "is_loopback": is_loopback
-            })
-
-        return interfaces
-
-    def configure_nic_static(self, nic_name: str, ip: str = "192.168.123.200", netmask: str = "255.255.255.0", gateway: str = "192.168.123.1") -> Dict[str, Any]:
+    def configure_nic_static(
+        self,
+        nic_name: str,
+        ip: str = WIRED_PC_STATIC_IP,
+        netmask: str = WIRED_PC_NETMASK,
+        gateway: str = WIRED_PC_GATEWAY,
+    ) -> Dict[str, Any]:
         """
         Windows: 调用 netsh 命令将指定网卡设为同网段静态 IP
         """
@@ -119,7 +96,7 @@ class NetworkManager:
         except Exception as e:
             return {"success": False, "msg": f"恢复 DHCP 失败: {str(e)}"}
 
-    def auto_heal_nic(self, target_ip: str = "192.168.123.200") -> Dict[str, Any]:
+    def auto_heal_nic(self, target_ip: str = WIRED_PC_STATIC_IP) -> Dict[str, Any]:
         """
         自愈网卡配置：
         检查本机是否有网卡已配置在 192.168.123.x 网段；
@@ -185,7 +162,7 @@ class NetworkManager:
             sock.settimeout(timeout)
             result = sock.connect_ex((ip, port))
             if result == 0:
-                is_robot_default = (ip == "192.168.123.164" or ip == "192.168.123.161" or ip == "192.168.123.162")
+                is_robot_default = ip in WIRED_ROBOT_CANDIDATES
                 return {
                     "ip": ip,
                     "port": port,
@@ -262,9 +239,9 @@ class NetworkManager:
             if heal_res.get("healed"):
                 time.sleep(0.8)
 
-        # 2. 候选常用 IP 列表 (优先精准探测当前配置的 IP 或 164)
-        priority_ips = [ssh_manager.host or "192.168.123.164"]
-        for extra in ["192.168.123.161", "192.168.123.162", "192.168.123.10", "192.168.123.14"]:
+        # 2. 候选常用 IP 列表 (优先精准探测当前配置的 IP 或默认有线口 IP)
+        priority_ips = [ssh_manager.host or WIRED_DEFAULT_ROBOT_IP]
+        for extra in WIRED_SCAN_PRIORITY_IPS:
             if extra not in priority_ips:
                 priority_ips.append(extra)
 
@@ -319,7 +296,7 @@ class NetworkManager:
             "msg": "未在 192.168.123.x 网段探测到在线机器人，请确认网线已插好或机器人已开机"
         }
 
-    def scan_network(self, target_subnet: str = "192.168.123.", port: int = 22) -> List[Dict[str, Any]]:
+    def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 22) -> List[Dict[str, Any]]:
         """
         多线程并发扫描局域网网段 (默认 192.168.123.1 - 254)
         """
@@ -358,7 +335,7 @@ class NetworkManager:
                 except Exception:
                     pass
 
-        found_devices.sort(key=lambda x: (not x.get("is_robot_default", False), x.get("ip") != "192.168.123.164", x.get("ip")))
+        found_devices.sort(key=lambda x: (not x.get("is_robot_default", False), x.get("ip") != WIRED_DEFAULT_ROBOT_IP, x.get("ip")))
         self.scan_results = found_devices
         self.scanning = False
         self.scan_progress = 100

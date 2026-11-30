@@ -17,15 +17,15 @@ class TaskJsonViewerModal(UDialog):
     """Displays full stage JSON serialization of the current task and supports file export."""
 
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
-        super().__init__("工程 JSON 数据视图", width=720, height=520, confirm_text="关闭", cancel_text="", parent=parent)
+        super().__init__("工程数据视图", width=720, height=520, confirm_text="关闭", cancel_text="", parent=parent)
         self.state = state
         payload = state.json_codec.export_task_to_dict()
         self._text = json.dumps(payload, ensure_ascii=False, indent=2)
 
         top = QHBoxLayout()
-        cp_b = UButton("复制 JSON", variant="default", size="sm", icon_name="copy", parent=self)
+        cp_b = UButton("复制数据", variant="default", size="sm", icon_name="copy", parent=self)
         cp_b.clicked.connect(self._copy)
-        sv_b = UButton("导出 .json 文件", variant="primary", size="sm", icon_name="save", parent=self)
+        sv_b = UButton("导出工程文件", variant="primary", size="sm", icon_name="save", parent=self)
         sv_b.clicked.connect(self._export)
         top.addWidget(cp_b)
         top.addWidget(sv_b)
@@ -39,11 +39,11 @@ class TaskJsonViewerModal(UDialog):
 
     def _copy(self) -> None:
         QApplication.clipboard().setText(self._text)
-        self.state.notify("JSON 已复制到剪贴板", "ok")
+        self.state.notify("工程数据已复制到剪贴板", "ok")
 
     def _export(self) -> None:
-        p, _ = QFileDialog.getSaveFileName(self, "导出 JSON", "choreo_task.json", "JSON (*.json)")
+        p, _ = QFileDialog.getSaveFileName(self, "导出工程文件", "choreo_task.json", "工程文件 (*.json)")
         if p:
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write(self._text)
-            self.state.notify(f"已保存 JSON 至 {p}", "ok")
+            self.state.notify("工程文件已保存", "ok")

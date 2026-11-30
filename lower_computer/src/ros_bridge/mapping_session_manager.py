@@ -1,0 +1,277 @@
+# @file: src/ros_bridge/mapping_session_manager.py
+# @brief: High-level teleop SLAM mapping lifecycle manager handling posture prep, navctl start/finish/stop, and PCD discovery.
+# @exports: MappingSessionManager
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import shutil
+import socket
+import threading
+import time
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from urllib.parse import quote
+
+from src.config.agent_logger import log_agent_event
+from src.ros_bridge.map_registry import ensure_unique_map_stem, record_active_map_meta
+from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
+
+if TYPE_CHECKING:
+    from src.api.routes import LowerComputerContext
+
+
+class MappingSessionManager:
+    """Orchestrates teleop mapping start, cancel, save, and shared navigation posture preparation."""
+
+    def __init__(self, ctx: LowerComputerContext) -> None:
+        self.ctx = ctx
+        self._loc_lock = threading.Lock()
+        self._last_ros_pose: Optional[Tuple[float, float, float]] = None
+
+    def remember_last_ros_pose(self) -> Optional[Tuple[float, float, float]]:
+        """Cache latest valid ROS map pose before stopping localization for dance/teleop."""
+        st = self.ctx.slam_tap.get_live_state()
+        p = st.get("pose") if isinstance(st.get("pose"), dict) else self.ctx.slam_tap.get_last_good_pose()
+        if isinstance(p, dict) and "x" in p and "y" in p:
+            self._last_ros_pose = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0) or 0.0))
+        return self._last_ros_pose
+
+    @staticmethod
+    def _is_nav_web_ready(host: str = "127.0.0.1", port: int = 8095) -> bool:
+        try:
+            with socket.create_connection((host, int(port)), timeout=0.15):
+                return True
+        except OSError:
+            return False
+
+    def _wait_nav_stack_ready(
+        self, deadline: float, seed_pose: Optional[Tuple[float, float, float]],
+    ) -> Tuple[bool, bool, bool]:
+        ctx = self.ctx
+        if not ctx.slam_tap.is_streaming():
+            ctx.slam_tap.start(mapping_mode=False)
+        pose_t0, next_disc_ts, seed_count = time.monotonic(), 0.0, 0
+        has_pose = nav_web_ready = planner_ready = False
+        while time.monotonic() < deadline:
+            st = ctx.slam_tap.get_live_state()
+            has_pose = isinstance(st.get("pose"), dict) and "x" in st["pose"]
+            now = time.monotonic()
+            if not has_pose and seed_pose is not None:
+                elapsed_p = now - pose_t0
+                if (seed_count == 0 and elapsed_p >= 1.5) or (seed_count == 1 and elapsed_p >= 4.5):
+                    seed_count += 1
+                    ctx.ros_bridge.publish_initial_pose(seed_pose[0], seed_pose[1], seed_pose[2], xy_var=0.5, yaw_var=0.35)
+            nav_web_ready = nav_web_ready or self._is_nav_web_ready()
+            if not planner_ready and now >= next_disc_ts:
+                ep = ctx.discovery.discover_topics(force=True)
+                planner_ready = "/move_base_simple/goal" in ep.subscribed_topics
+                next_disc_ts = now + 1.2
+            if has_pose and (nav_web_ready or planner_ready):
+                time.sleep(0.3)
+                return nav_web_ready, planner_ready, True
+            time.sleep(0.2)
+        return nav_web_ready, planner_ready, has_pose
+
+    def prepare_posture_for_nav(self, action_label: str) -> Tuple[Optional[Tuple[int, Dict[str, Any]]], Optional[Dict[str, Any]]]:
+        """Verify safety lock and walk posture up to GAIT before starting mapping or localization."""
+        ctx = self.ctx
+        if ctx.motion_udp is None:
+            return None, None
+        if ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock():
+            msg = ctx.arbiter.safety_lock_reason
+            return (409, {"ok": False, "available": ctx.navctl.is_available(), "action": action_label, "reason": msg, "message": msg}), None
+        ok_g, err_g, trace = ctx.motion_exec.ensure_gait_for_nav_detailed(allow_stand_from_passive=True)
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        if not ok_g:
+            code = 503 if ("超时" in err_g or "未回复" in err_g or "socket" in err_g.lower()) else 409
+            log_agent_event("NAVCTL", f"pre-posture failed for {action_label}: {err_g}", ok=False, trace=trace)
+            return (code, {
+                "ok": False, "available": ctx.navctl.is_available(), "action": action_label,
+                "reason": err_g, "message": f"启动 {action_label} 前姿态预备失败: {err_g}", "posture_trace": trace,
+            }), trace
+        return None, trace
+
+    def inspect_post_nav_state(self, action_label: str) -> Optional[Dict[str, Any]]:
+        """Poll G1 UDP state right after nav start and log warning if robot dropped out of GAIT."""
+        ctx = self.ctx
+        if ctx.motion_udp is None:
+            return None
+        ctx.motion_udp.sync_state(ctx.motion_exec._robot_id(), timeout_s=0.4)
+        tr = ctx.motion_udp.tracker
+        post = {
+            "mode": tr.mode, "nav_input": tr.nav_input,
+            "safety_locked": tr.is_safety_locked, "last_error": tr.last_error,
+        }
+        if tr.mode in ("PASSIVE", "ESTOP", "FAULT") or tr.is_safety_locked:
+            log_agent_event(
+                "NAVCTL_POST_DROP", f"{action_label} succeeded but robot in {tr.mode}",
+                ok=False, nav_input=tr.nav_input, last_error=tr.last_error,
+            )
+        return post
+
+    def _stop_motion_best_effort(self) -> Dict[str, Any]:
+        ctx = self.ctx
+        cmd_stop = ctx.ros_bridge.stop_cmd_vel()
+        udp_stop = ctx.motion_exec.execute("STOP").to_dict() if ctx.motion_udp is not None else None
+        return {"cmd_vel_stop": cmd_stop, "udp_stop": udp_stop}
+
+    def ensure_localization_ready(
+        self,
+        wait_timeout_s: float = 35.0,
+        prepare_posture: bool = True,
+        allow_interrupt_mapping: bool = True,
+    ) -> Tuple[bool, str]:
+        """Automatically start ROS localization and wait for ROS Master, nav_web :8095, and pose readiness."""
+        ctx = self.ctx
+        with self._loc_lock:
+            t0 = time.monotonic()
+            if not allow_interrupt_mapping and ctx.navctl.active_mode == "mapping":
+                return True, ""
+            if ctx.ros_bridge.is_ros_master_reachable() and ctx.navctl.active_mode != "mapping":
+                ctx.discovery.discover_topics()
+                if not self._is_nav_web_ready():
+                    self._wait_nav_stack_ready(time.monotonic() + min(10.0, float(wait_timeout_s)), self._last_ros_pose)
+                elif not ctx.slam_tap.is_streaming():
+                    ctx.slam_tap.start(mapping_mode=False)
+                if ctx.safety.get_nav_mode() in ("", "stopped"):
+                    ctx.safety.set_nav_mode("localization")
+                return True, ""
+            if not ctx.navctl.is_available():
+                return False, f"ROS Master ({ctx.cfg.ros_master_uri}) 不可达"
+            if prepare_posture:
+                if ctx.motion_udp is not None and ((ctx.motion_udp.tracker.mode or "").upper() in ("DANCE", "DANCING") or bool(ctx.motion_udp.tracker.active_dance)):
+                    ctx.motion_udp.wait_for_state(lambda t: (t.mode or "").upper() not in ("DANCE", "DANCING") and not t.active_dance, timeout_s=5.0)
+                err_resp, _ = self.prepare_posture_for_nav("localization")
+                if err_resp is not None:
+                    return False, str(err_resp[1].get("message") or err_resp[1].get("reason") or "定位前姿态准备失败")
+            res = ctx.navctl.execute("restart localization")
+            reset_inproc_publishers()
+            if not res.ok:
+                return False, res.reason or res.stderr or "自动启动定位导航失败"
+            deadline = time.monotonic() + max(0.5, float(wait_timeout_s))
+            while not ctx.ros_bridge.is_ros_master_reachable():
+                if time.monotonic() >= deadline:
+                    return False, f"定位服务已启动，但 ROS Master ({ctx.cfg.ros_master_uri}) 等待超时"
+                time.sleep(0.25)
+            ctx.safety.set_nav_mode("localization")
+            ctx.discovery.discover_topics(force=True)
+            nav_web_ok, planner_ok, has_pose = self._wait_nav_stack_ready(deadline, self._last_ros_pose)
+            ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+            log_agent_event("AUTO_LOCALIZATION_READY", "auto-started localization and confirmed nav stack", ok=True, elapsed_s=round(time.monotonic() - t0, 2), planner_ok=planner_ok, nav_web_ok=nav_web_ok, has_pose=has_pose)
+            return True, ""
+
+    def start_mapping(self, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """Ensure GAIT posture, start mapping via navctl, and start mapping-mode ROS cloud tap."""
+        ctx = self.ctx
+        trace: Optional[Dict[str, Any]] = None
+        if bool(data.get("prepare_posture", True)):
+            err_resp, trace = self.prepare_posture_for_nav("mapping")
+            if err_resp is not None:
+                return err_resp
+
+        ctx.safety.set_nav_mode("mapping")
+        res = ctx.navctl.execute("restart mapping")
+        reset_inproc_publishers()
+        if res.ok:
+            ctx.safety.set_nav_mode("mapping")
+            ctx.discovery.discover_topics(force=True)
+            ctx.slam_tap.start(mapping_mode=True)
+        elif not ctx.navctl.active_mode:
+            ctx.safety.set_nav_mode("")
+
+        out = res.to_dict()
+        out["nav_mode"] = "mapping" if res.ok else ""
+        if not out.get("message"):
+            out["message"] = "遥控建图已启动" if res.ok else (res.reason or "启动遥控建图失败")
+        if trace is not None:
+            out["posture_trace"] = trace
+        if res.ok:
+            post = self.inspect_post_nav_state("mapping")
+            if post is not None:
+                out["post_state"] = post
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        log_agent_event("MAPPING_START", out["message"], ok=res.ok)
+        return (200 if res.ok else (503 if not res.available else 400)), out
+
+    def cancel_mapping(self, _data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """Stop motion, stop SLAM tap, and explicitly exit navigation mode without saving map."""
+        ctx = self.ctx
+        stop_diag = self._stop_motion_best_effort()
+        ctx.slam_tap.stop()
+        res = ctx.navctl.execute("stop")
+        reset_inproc_publishers()
+        ctx.safety.set_nav_mode("stopped")
+        ctx.arbiter.evaluate_and_apply("RELEASE")
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        out = res.to_dict()
+        out["nav_exited"] = bool(res.ok)
+        out["motion_stop"] = stop_diag
+        out["message"] = "已取消建图并退出导航模式" if res.ok else f"取消建图退出导航失败: {res.reason or res.stderr}"
+        log_agent_event("MAPPING_CANCEL", out["message"], ok=res.ok)
+        return (200 if res.ok else (503 if not res.available else 400)), out
+
+    def save_mapping(self, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """Finish mapping to persist PCD map, deduplicate filename, record active map, and exit nav mode."""
+        ctx = self.ctx
+        raw_name = str(data.get("map_name", "") or "slam_scan").strip()
+        stop_diag = self._stop_motion_best_effort()
+        ctx.slam_tap.stop()
+
+        res_fin = ctx.navctl.execute("finish-mapping")
+        # /opt/vsis_nav/manage.py auto-starts localization after finish_mapping(); always stop navctl to exit nav mode.
+        res_stop = ctx.navctl.execute("stop")
+        reset_inproc_publishers()
+        ctx.safety.set_nav_mode("stopped")
+        ctx.arbiter.evaluate_and_apply("RELEASE")
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+
+        saved_path = ""
+        unique_stem = raw_name or "slam_scan"
+        if res_fin.ok:
+            saved_path, unique_stem = self._resolve_and_alias_saved_pcd(raw_name)
+
+        ok = bool(res_fin.ok and res_stop.ok)
+        msg = f"已保存建图点云并退出导航模式 ({saved_path or unique_stem})" if ok else (
+            res_fin.reason or res_stop.reason or "保存建图或退出导航模式失败"
+        )
+        out: Dict[str, Any] = {
+            **res_fin.to_dict(),
+            "ok": ok,
+            "finish_ok": bool(res_fin.ok),
+            "nav_exited": bool(res_stop.ok),
+            "stop_result": res_stop.to_dict(),
+            "saved_path": saved_path,
+            "download_url": f"/api/v1/slam/map.pcd?path={quote(saved_path)}" if saved_path else "",
+            "map_name": unique_stem,
+            "motion_stop": stop_diag,
+            "message": msg,
+        }
+        log_agent_event("MAPPING_SAVE", msg, ok=ok, saved_path=saved_path, nav_exited=bool(res_stop.ok))
+        code = 200 if ok else (503 if not res_fin.available else 400)
+        return code, out
+
+    def _resolve_and_alias_saved_pcd(self, raw_name: str) -> Tuple[str, str]:
+        disc = self.ctx.discovery.discover_pcd_maps()
+        maps = disc.get("maps") or []
+        search_dirs = [Path(d) for d in (disc.get("search_dirs") or [])]
+        if self.ctx.cfg.maps_dir.exists() and self.ctx.cfg.maps_dir not in search_dirs:
+            search_dirs.append(self.ctx.cfg.maps_dir)
+        unique_stem = ensure_unique_map_stem(raw_name, search_dirs, reserved=("scans", "map"))
+        if not maps:
+            return "", unique_stem
+        # Prefer freshly baked map.pcd or scans.pcd when multiple files exist.
+        chosen = next((m["path"] for m in maps if Path(m["path"]).name in ("scans.pcd", "map.pcd")), maps[0]["path"])
+        src = Path(chosen)
+        if not src.exists():
+            return str(src), unique_stem
+        target_dir = self.ctx.cfg.maps_dir if self.ctx.cfg.maps_dir.exists() else src.parent
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            alias = target_dir / f"{unique_stem}.pcd"
+            if alias.resolve() != src.resolve():
+                shutil.copy2(src, alias)
+            record_active_map_meta(self.ctx, unique_stem, alias, active_target=src)
+            return str(alias), unique_stem
+        except OSError:
+            return str(src), unique_stem

@@ -6,26 +6,24 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import subprocess
+import re
+import shutil
 import time
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.config.robot_config_reader import RobotConfigReader
 from src.config.ros_env_config import RosEnvConfig
+from src.config.shell_utils import run_shell_command
+
+_VALID_CONTAINER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 ShellFn = Callable[[str, float], Tuple[int, str, str]]
 
 
 def _default_shell(cmd: str, timeout_s: float) -> Tuple[int, str, str]:
-    try:
-        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout_s, check=False)
-        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
-    except subprocess.TimeoutExpired:
-        return 124, "", f"系统命令执行超时 ({timeout_s:.1f}s)"
-    except OSError as ex:
-        return 127, "", f"系统命令调用失败: {ex}"
+    return run_shell_command(cmd, timeout_s)
 
 
 class SystemOpsService:
@@ -36,10 +34,12 @@ class SystemOpsService:
         cfg: RosEnvConfig,
         config_reader: RobotConfigReader,
         shell_fn: Optional[ShellFn] = None,
+        host_bridge: Optional[Any] = None,
     ) -> None:
         self.cfg = cfg
         self.reader = config_reader
         self._shell = shell_fn or _default_shell
+        self._bridge = host_bridge
 
     def run_precheck(self) -> Dict[str, Any]:
         rid = self.reader.read_robot_id()
@@ -49,34 +49,15 @@ class SystemOpsService:
         ch341_exists = Path("/dev/ttyCH341USB0").exists()
         deploy_ok = self.cfg.deploy_root.exists()
         items = {
-            "robot_id": {
-                "name": "机器人唯一 ID", "status": "ok" if rid["configured"] else "warning",
-                "version": rid["robot_id"], "msg": f"来源: {rid['source']}", "can_fix": False,
-            },
-            "license": {
-                "name": "商业授权 License", "status": "ok" if lic["present"] else "warning",
-                "version": f"{len(lic.get('dances', []))} 项动作" if lic["present"] else "未部署",
-                "msg": lic.get("customer") or lic.get("reason", ""), "can_fix": False,
-            },
-            "dance_registry": {
-                "name": "机载动作映射表", "status": "ok" if reg["available"] else "warning",
-                "version": f"{reg['total_count']} 项", "msg": reg.get("source", ""), "can_fix": False,
-            },
-            "serial_ch341": {
-                "name": "机载 LoRa 配网串口", "status": "ok" if ch341_exists else "warning",
-                "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到",
-                "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（不影响 Wi-Fi HTTP 控制）",
-                "can_fix": not ch341_exists,
-            },
-            "deploy_root": {
-                "name": "机载部署根目录", "status": "ok" if deploy_ok else "error",
-                "version": str(self.cfg.deploy_root),
-                "msg": "部署目录就绪" if deploy_ok else "未找到机载部署目录", "can_fix": False,
-            },
+            "robot_id": {"name": "机器人唯一 ID", "status": "ok" if rid["configured"] else "warning", "version": rid["robot_id"], "msg": f"来源: {rid['source']}", "can_fix": False},
+            "license": {"name": "商业授权 License", "status": "ok" if lic["present"] else "warning", "version": f"{lic.get('dance_count', len(lic.get('dances', [])))} 项授权" if lic["present"] else "未部署", "msg": lic.get("customer") or lic.get("reason", ""), "can_fix": False},
+            "dance_registry": {"name": "机载动作映射表", "status": "ok" if reg["available"] else "warning", "version": f"{reg['total_count']} 项", "msg": reg.get("source", ""), "can_fix": False},
+            "serial_ch341": {"name": "机载 LoRa 配网串口", "status": "ok" if ch341_exists else "info", "optional": True, "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到（可选）", "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（可选：不影响 Wi-Fi HTTP 控制）", "can_fix": not ch341_exists},
+            "deploy_root": {"name": "机载部署根目录", "status": "ok" if deploy_ok else "error", "version": str(self.cfg.deploy_root), "msg": "部署目录就绪" if deploy_ok else "未找到机载部署目录", "can_fix": False},
         }
         return {
             "ok": True,
-            "all_passed": all(v["status"] == "ok" for v in items.values()),
+            "all_passed": all(v["status"] == "ok" for v in items.values() if not v.get("optional")),
             "items": items,
             "robot_id": rid,
             "license": lic,
@@ -115,15 +96,17 @@ class SystemOpsService:
             obj = json.loads(license_content) if isinstance(license_content, str) else dict(license_content)
         except Exception as ex:
             return {"ok": False, "message": f"License JSON 解析失败: {ex}"}
-        if not isinstance(obj, dict) or not obj.get("machine_id"):
+        decoded = self.reader.decode_license_payload(obj) if isinstance(obj, dict) else {}
+        lic_mid = str(decoded.get("machine_id") or decoded.get("machine_code") or decoded.get("hardware_id") or "").strip().lower()
+        if not isinstance(obj, dict) or not lic_mid:
             return {"ok": False, "message": "License 缺少 machine_id 字段"}
 
         mid_info = self.reader.read_machine_id_digest()
-        lic_mid = str(obj.get("machine_id", "")).strip()
-        if mid_info["available"] and not lic_mid.startswith(mid_info["digest"]):
+        actual_mid = str(mid_info.get("machine_id") or mid_info.get("digest") or "").strip().lower()
+        if mid_info["available"] and actual_mid and not (lic_mid.startswith(actual_mid) or actual_mid.startswith(lic_mid)):
             return {
                 "ok": False,
-                "message": f"机器码不匹配: 实机前缀 {mid_info['digest']} != 授权 {lic_mid[:16]}",
+                "message": f"机器码不匹配: 实机前缀 {actual_mid[:16]} != 授权 {lic_mid[:16]}",
             }
         self.cfg.license_file.parent.mkdir(parents=True, exist_ok=True)
         self.cfg.license_file.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -163,10 +146,14 @@ class SystemOpsService:
         tmp_zip = self.cfg.cache_dir / f"dance_upload_{int(time.time())}.zip"
         tmp_zip.write_bytes(zip_bytes)
         extracted: List[str] = []
+        target_root = target_dir.resolve()
         try:
             with zipfile.ZipFile(tmp_zip, "r") as zf:
                 for member in zf.namelist():
-                    if ".." in member or member.startswith("/"):
+                    if ".." in member or "\\" in member or member.startswith("/"):
+                        continue
+                    dest = (target_root / member).resolve()
+                    if dest != target_root and target_root not in dest.parents:
                         continue
                     zf.extract(member, target_dir)
                     extracted.append(member)
@@ -201,22 +188,28 @@ class SystemOpsService:
 
     def get_docker_status(self) -> Dict[str, Any]:
         rc_c, out_c, _ = self._shell("docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}'", 4.0)
+        rc_i, out_i, _ = self._shell("docker images --format '{{.Repository}}:{{.Tag}}|{{.ID}}|{{.Size}}'", 4.0)
+        rid = self.reader.read_robot_id()
+        http_robot_id = str(rid.get("robot_id") or "").strip() if rid.get("configured") else ""
+        if rc_c != 0 and rc_i != 0 and self._bridge is not None:
+            bridged = self._bridge.docker_status()
+            if bridged.get("ok") or bridged.get("containers") is not None:
+                bridged["robot_id"] = http_robot_id or "A"
+                bridged["autostart_configured"] = Path("/docker_config/custom_startup.sh").exists()
+                return bridged
         containers: List[Dict[str, str]] = []
         if rc_c == 0 and out_c:
             for ln in out_c.splitlines():
-                parts = ln.split("|")
-                if len(parts) >= 3:
-                    containers.append({"name": parts[0].strip(), "image": parts[1].strip(), "status": parts[2].strip()})
-        rc_i, out_i, _ = self._shell("docker images --format '{{.Repository}}:{{.Tag}}|{{.ID}}|{{.Size}}'", 4.0)
+                p = ln.split("|")
+                if len(p) >= 3:
+                    containers.append({"name": p[0].strip(), "image": p[1].strip(), "status": p[2].strip()})
         images: List[Dict[str, str]] = []
         if rc_i == 0 and out_i:
             for ln in out_i.splitlines():
-                parts = ln.split("|")
-                if len(parts) >= 3:
-                    images.append({"name": parts[0].strip(), "id": parts[1].strip(), "size": parts[2].strip()})
+                p = ln.split("|")
+                if len(p) >= 3:
+                    images.append({"name": p[0].strip(), "id": p[1].strip(), "size": p[2].strip()})
         running = [c for c in containers if c["status"].lower().startswith("up")]
-        rid = self.reader.read_robot_id()
-        http_robot_id = str(rid.get("robot_id") or "").strip() if rid.get("configured") else ""
         return {
             "ok": rc_c == 0 or rc_i == 0, "containers": containers, "running_containers": running,
             "images": images, "is_container_running": bool(running), "running": bool(running),
@@ -230,12 +223,13 @@ class SystemOpsService:
         name = (container_name or "vsis_g1").strip()
         if act not in ("start", "stop", "restart"):
             return {"ok": False, "message": f"不支持的容器操作: {action}"}
-        if any(c in name for c in " ;|&$`'\""):
+        if not _VALID_CONTAINER_RE.match(name):
             return {"ok": False, "message": f"非法容器名: {container_name}"}
+        if self._bridge is not None and shutil.which("docker") is None:
+            return self._bridge.docker_control(act, name)
         rc, out, err_s = self._shell(f"docker {act} {name}", 15.0)
         return {
-            "ok": rc == 0, "action": act, "container": name,
-            "stdout": out, "stderr": err_s,
+            "ok": rc == 0, "action": act, "container": name, "stdout": out, "stderr": err_s,
             "message": f"容器 {name} 执行 {act} 成功" if rc == 0 else (err_s or f"容器 {act} 失败"),
         }
 
@@ -260,6 +254,8 @@ class SystemOpsService:
         lt = (log_type or "sec_run").strip().lower()
         if lt == "container":
             cname = (container or "vsis_g1").strip()
+            if not _VALID_CONTAINER_RE.match(cname):
+                return {"ok": False, "log_type": lt, "target_container": cname, "lines": [], "raw_text": "", "message": f"非法容器名: {container}"}
             rc, out, err_s = self._shell(f"docker logs --tail {n} {cname} 2>&1", 6.0)
             text = out or err_s
             return {"ok": rc == 0, "log_type": lt, "target_container": cname, "lines": text.splitlines(), "raw_text": text, "message": "" if rc == 0 else err_s}
@@ -283,6 +279,8 @@ class SystemOpsService:
             "sec_run": self.cfg.deploy_root / "log" / "sec_run.log",
             "g1_ctrl": self.cfg.deploy_root / "log" / "sec_run.log",
             "lora_recv": self.cfg.deploy_root / "log" / "lora_recv.log",
+            "agent": self.cfg.cache_dir / "lower_computer_agent.log",
+            "lower_agent": self.cfg.cache_dir / "lower_computer_agent.log",
         }
         path = log_map.get(lt, log_map["sec_run"])
         if not path.exists():

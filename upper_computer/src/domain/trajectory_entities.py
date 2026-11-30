@@ -15,11 +15,12 @@ def _now_str() -> str:
 
 @dataclass
 class ControlPoint2D:
-    """A 2D spline waypoint with optional heading yaw in radians."""
+    """A 2D spline waypoint with optional heading yaw (rad) and leveled plane height (m)."""
 
     x: float
     y: float
     yaw: float = 0.0
+    leveled_z: Optional[float] = None
 
 
 @dataclass

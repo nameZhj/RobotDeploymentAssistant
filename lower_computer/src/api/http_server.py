@@ -11,7 +11,7 @@ from typing import Dict, Optional
 from urllib.parse import urlparse
 
 from src.api.routes import LowerComputerContext, dispatch_http_request
-from src.api.slam_routes import _sync_tap_from_cli_if_idle
+from src.api.slam_routes import _sync_tap_from_cli_if_idle, ensure_live_tap_async
 
 
 class LowerComputerHttpServer:
@@ -63,7 +63,7 @@ class LowerComputerHttpServer:
                     if clean_path == "/api/v1/slam/live_cloud" and code == 200:
                         st = ctx.slam_tap.get_live_state()
                         extra["X-Cloud-Seq"] = str(st.get("cloud_seq", 0))
-                        extra["X-Cloud-Count"] = str(st.get("point_count", 0))
+                        extra["X-Cloud-Count"] = str(len(payload) // 12 if isinstance(payload, (bytes, bytearray)) else st.get("point_count", 0))
                     self._send(code, payload, ctype, extra=extra)
                 except Exception as ex:
                     self._send(500, {"ok": False, "message": f"服务器内部异常: {ex}"}, "application/json")
@@ -90,14 +90,16 @@ class LowerComputerHttpServer:
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
-                _sync_tap_from_cli_if_idle(ctx)
+                ensure_live_tap_async(ctx)
                 init_state = ctx.slam_tap.get_live_state()
                 last_seq = int(init_state.get("state_seq", 0))
+                if not ctx.slam_tap.is_streaming() and last_seq == 0:
+                    threading.Thread(target=_sync_tap_from_cli_if_idle, args=(ctx,), daemon=True, name="SseInitSync").start()
                 try:
                     self.wfile.write(f"data: {json.dumps(init_state, ensure_ascii=False)}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     while not stop_flag.is_set():
-                        cur_seq, state = ctx.slam_tap.wait_for_update(last_seq, timeout_s=1.5)
+                        cur_seq, state = ctx.slam_tap.wait_for_update(last_seq, timeout_s=1.0)
                         if stop_flag.is_set():
                             break
                         if cur_seq > last_seq:
@@ -105,13 +107,8 @@ class LowerComputerHttpServer:
                             self.wfile.write(f"data: {json.dumps(state, ensure_ascii=False)}\n\n".encode("utf-8"))
                         else:
                             if not ctx.slam_tap.is_streaming() and ctx.ros_bridge.is_ros_master_reachable():
-                                _sync_tap_from_cli_if_idle(ctx)
-                                state2 = ctx.slam_tap.get_live_state()
-                                if int(state2.get("state_seq", 0)) > last_seq:
-                                    last_seq = int(state2["state_seq"])
-                                    self.wfile.write(f"data: {json.dumps(state2, ensure_ascii=False)}\n\n".encode("utf-8"))
-                                    self.wfile.flush()
-                                    continue
+                                ensure_live_tap_async(ctx)
+                                threading.Thread(target=_sync_tap_from_cli_if_idle, args=(ctx,), daemon=True, name="SseIdleSync").start()
                             self.wfile.write(b": keepalive\n\n")
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):

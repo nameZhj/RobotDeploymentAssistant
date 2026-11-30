@@ -15,7 +15,7 @@ from src.ui.design_system.u_buttons import UButton
 PAGE_DEFS: Tuple[Tuple[str, str], ...] = (
     ("choreography", "舞蹈编排"),
     ("formation", "队形规划"),
-    ("mapping", "导航地图"),
+    ("mapping", "遥控建图"),
     ("monitoring", "表演监测"),
 )
 

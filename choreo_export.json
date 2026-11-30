@@ -1,0 +1,70 @@
+{
+  "schema_version": 2,
+  "name": "主舞台编排",
+  "stage": {
+    "width": 12.0,
+    "height": 8.0,
+    "safety_margin": 0.5,
+    "map_name": "slam_scan_02"
+  },
+  "robots": [
+    {
+      "track_no": 1,
+      "target_id": "A",
+      "name": "G1-01",
+      "robot_id": "g1_01",
+      "robot_ip": "192.168.10.34",
+      "origin_pose": {
+        "x": -1.56,
+        "y": 0.27,
+        "yaw": 1.571
+      },
+      "chain_nodes": [
+        {
+          "node_type": "trajectory",
+          "title": "导航到点1",
+          "duration": 6.0,
+          "waypoints": [
+            {
+              "x": -1.852,
+              "y": -0.647,
+              "yaw": -1.2698,
+              "lz": 0.0778
+            },
+            {
+              "x": -1.5,
+              "y": 0.522,
+              "yaw": 2.9592,
+              "lz": -0.0149
+            }
+          ]
+        },
+        {
+          "node_type": "action",
+          "title": "G1_OPPO",
+          "lrmp_code": "G1_OPPO",
+          "duration": 14.0
+        },
+        {
+          "node_type": "trajectory",
+          "title": "导航到点1",
+          "duration": 6.0,
+          "waypoints": [
+            {
+              "x": -1.985,
+              "y": 0.453,
+              "yaw": 1.6229,
+              "lz": 0.0087
+            },
+            {
+              "x": -1.859,
+              "y": -0.619,
+              "yaw": -1.2735,
+              "lz": 0.1343
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

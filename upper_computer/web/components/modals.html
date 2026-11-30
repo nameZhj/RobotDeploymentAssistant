@@ -52,9 +52,9 @@
           <div class="help-tooltip-wrapper align-right">
             <span class="help-icon-circle" tabindex="0" role="button" aria-label="添加机器人说明">?</span>
             <div class="help-tooltip-bubble">
-              <div class="help-bubble-header">Wi-Fi HTTP 通信说明</div>
+              <div class="help-bubble-header">连接说明</div>
               <div class="help-bubble-item">
-                <div class="help-item-desc">机器人 ID 需与下位机 <code>robot_id</code> 一致；HTTP 服务默认端口 <code>8090</code>。接入后所有动作、编舞与运维指令均通过 Wi-Fi HTTP 通信。</div>
+                <div class="help-item-desc">机器人编号需与设备保持一致，添加后即可在局域网内直接控制。</div>
               </div>
             </div>
           </div>
@@ -82,12 +82,12 @@
 
         <div class="modal-field-group" style="margin-top: 12px;">
           <label class="modal-label" for="input-new-robot-ip">
-            <span>无线 Wi-Fi 局域网 IP 与 HTTP 端口:</span>
-            <span class="label-hint">默认端口 <code>8090</code></span>
+            <span>设备地址与端口:</span>
+            <span class="label-hint">默认 <code>8090</code></span>
           </label>
           <div class="modal-input-wrapper" style="display: flex; gap: 8px;">
             <input type="text" id="input-new-robot-ip" class="form-input modal-input"
-              placeholder="输入局域网 IP (如 192.168.50.101)" value="192.168.50.101" autocomplete="off" style="flex: 2;">
+              placeholder="输入设备局域网地址（推荐先扫描发现）" value="" autocomplete="off" style="flex: 2;">
             <input type="number" id="input-new-robot-port" class="form-input modal-input"
               value="8090" min="80" max="65535" style="width: 92px; flex: 0 0 92px;">
             <button class="btn btn-primary" id="btn-submit-add-robot">✓ 确认添加</button>

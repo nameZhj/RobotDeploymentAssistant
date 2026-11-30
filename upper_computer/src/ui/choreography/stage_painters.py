@@ -1,6 +1,6 @@
 # @file: src/ui/choreography/stage_painters.py
 # @brief: Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, sketches, and robots.
-# @exports: world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_sketches, paint_empty_stage_hint
+# @exports: G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_sketches, paint_empty_stage_hint
 
 from __future__ import annotations
 
@@ -12,6 +12,14 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from src.domain.trajectory_entities import ControlPoint2D
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_ACCENT, C_CANVAS, C_DANGER, C_OK, C_TEXT_2, C_TEXT_3, C_WARN
+
+G1_ROBOT_WIDTH_M: float = 0.45  # Unitree G1 official width: 450 mm (1320 x 450 x 200 mm)
+G1_ROBOT_RADIUS_M: float = G1_ROBOT_WIDTH_M * 0.5
+
+
+def robot_marker_radius_px(ppm: float) -> float:
+    """Return pixel radius corresponding to Unitree G1's 0.45 m real width at current map scale."""
+    return max(1.5, G1_ROBOT_RADIUS_M * max(0.0, float(ppm)))
 
 
 def world_to_screen(wx: float, wy: float, origin_px: QPointF, ppm: float) -> QPointF:
@@ -79,7 +87,7 @@ def paint_occupancy_map(
     hm = grid_img.height() * res
     tl = world_to_screen(ox, oy + hm, origin, ppm)
     br = world_to_screen(ox + wm, oy, origin, ppm)
-    p.setOpacity(0.75)
+    p.setOpacity(0.92)
     p.drawImage(QRectF(tl, br), grid_img)
     p.setOpacity(1.0)
 
@@ -122,6 +130,47 @@ def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, 
                 p.drawText(QPointF(p0.x() + 6, p0.y() - 6), f"[{tag}]")
 
 
+def _draw_robot_marker(
+    p: QPainter, origin: QPointF, ppm: float, safety_dist: float,
+    x: float, y: float, yaw: float, color_hex: str, label: str, *,
+    is_err: bool = False, is_sel: bool = False, is_live_overlay: bool = False, dimmed: bool = False,
+) -> None:
+    sc = world_to_screen(x, y, origin, ppm)
+    rad_px = robot_marker_radius_px(ppm)
+    safety_px = max(rad_px + 1.5, (safety_dist * 0.5) * ppm)
+    ring_gap = max(2.0, min(5.0, rad_px * 0.32))
+    p.save()
+    if dimmed:
+        p.setOpacity(0.45)
+
+    halo_col = QColor(C_DANGER if is_err else color_hex)
+    halo_col.setAlpha(45 if is_err else 22)
+    p.setBrush(halo_col)
+    p.setPen(QPen(QColor(C_DANGER if is_err else "#303640"), 1.0, Qt.PenStyle.DotLine))
+    p.drawEllipse(sc, safety_px, safety_px)
+
+    if is_sel:
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#fbbf24"), 2.2))
+        p.drawEllipse(sc, rad_px + ring_gap + 1.5, rad_px + ring_gap + 1.5)
+    if is_live_overlay:
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#10b981"), 2.2))
+        p.drawEllipse(sc, rad_px + ring_gap, rad_px + ring_gap)
+
+    p.setBrush(QColor(C_DANGER if is_err else color_hex))
+    p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.6, rad_px * 0.16))))
+    p.drawEllipse(sc, rad_px, rad_px)
+    head_len = rad_px + max(3.0, 0.18 * ppm)
+    hx = sc.x() + head_len * math.cos(yaw)
+    hy = sc.y() - head_len * math.sin(yaw)
+    p.drawLine(sc, QPointF(hx, hy))
+
+    p.setPen(QColor("#6ee7b7" if is_live_overlay else "#eef0f4"))
+    p.drawText(QRectF(sc.x() - 28, sc.y() + rad_px + 2, 56, 15), Qt.AlignmentFlag.AlignCenter, label)
+    p.restore()
+
+
 def paint_robots_and_collisions(
     p: QPainter,
     state: StudioStateService,
@@ -129,59 +178,56 @@ def paint_robots_and_collisions(
     ppm: float,
     safety_dist: float,
     highlight_track_id: Optional[int] = None,
+    live_poses: Optional[Dict[str, Tuple[float, float, float]]] = None,
+    live_only_mode: bool = False,
 ) -> None:
     t = state.playhead_s
-    active_colls = [c for c in state.collisions if c.start_time <= t <= c.end_time]
+    active_colls = [] if live_only_mode else [c for c in state.collisions if c.start_time <= t <= c.end_time]
     colliding: Set[str] = {c.track_a for c in active_colls} | {c.track_b for c in active_colls}
 
     font = QFont("Microsoft YaHei UI", 9)
     font.setBold(True)
     p.setFont(font)
 
+    by_tid = {tr.target_id.upper(): tr for tr in state.tracks}
+    live_map = {str(k).upper(): v for k, v in (live_poses or {}).items()}
     poses: Dict[str, tuple[float, float, float]] = {}
-    for track in state.tracks:
-        x, y, yaw = state.evaluate_robot_pose(track, t)
-        poses[track.name] = (x, y, yaw)
-        sc = world_to_screen(x, y, origin, ppm)
-        is_err = track.name in colliding
-        is_sel = highlight_track_id is not None and track.id == highlight_track_id
-        rad_px = max(8.0, 0.32 * ppm)
-        safety_px = max(rad_px + 3.0, (safety_dist * 0.5) * ppm)
 
-        # Safety halo
-        halo_col = QColor(C_DANGER if is_err else track.color_hex)
-        halo_col.setAlpha(45 if is_err else 22)
-        p.setBrush(halo_col)
-        p.setPen(QPen(QColor(C_DANGER if is_err else "#303640"), 1.0, Qt.PenStyle.DotLine))
-        p.drawEllipse(sc, safety_px, safety_px)
+    if live_only_mode:
+        for tid, (lx, ly, lyaw) in live_map.items():
+            tr = by_tid.get(tid)
+            col_hex = tr.color_hex if tr else "#38bdf8"
+            _draw_robot_marker(p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, tid)
+    else:
+        for track in state.tracks:
+            x, y, yaw = state.evaluate_robot_pose(track, t)
+            poses[track.name] = (x, y, yaw)
+            is_sel = highlight_track_id is not None and track.id == highlight_track_id
+            _draw_robot_marker(
+                p, origin, ppm, safety_dist, x, y, yaw, track.color_hex, track.target_id,
+                is_err=(track.name in colliding), is_sel=is_sel, dimmed=bool(live_map),
+            )
+        for tid, (lx, ly, lyaw) in live_map.items():
+            tr = by_tid.get(tid)
+            col_hex = tr.color_hex if tr else "#38bdf8"
+            _draw_robot_marker(
+                p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, f"{tid}·实机",
+                is_live_overlay=True,
+            )
 
-        if is_sel:
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor("#fbbf24"), 2.2))
-            p.drawEllipse(sc, rad_px + 5.0, rad_px + 5.0)
-
-        # Robot body circle + heading arrow
-        body_col = QColor(C_DANGER if is_err else track.color_hex)
-        p.setBrush(body_col)
-        p.setPen(QPen(QColor("#ffffff"), 1.5))
-        p.drawEllipse(sc, rad_px, rad_px)
-        hx = sc.x() + (rad_px + 6.0) * math.cos(yaw)
-        hy = sc.y() - (rad_px + 6.0) * math.sin(yaw)
-        p.drawLine(sc, QPointF(hx, hy))
-
-        p.setPen(QColor("#eef0f4"))
-        p.drawText(QRectF(sc.x() - 22, sc.y() + rad_px + 2, 44, 15), Qt.AlignmentFlag.AlignCenter, f"{track.target_id}")
-
-    # Collision warning links
     p.setPen(QPen(QColor(C_DANGER), 2.0, Qt.PenStyle.DashLine))
     for c in active_colls:
         pa, pb = poses.get(c.track_a), poses.get(c.track_b)
         if pa and pb:
             p.drawLine(world_to_screen(pa[0], pa[1], origin, ppm), world_to_screen(pb[0], pb[1], origin, ppm))
 
-    from src.services.task_chain_normalizer import active_chain_node_label
     p.setPen(QColor(C_TEXT_3))
-    p.drawText(12, 22, f"{active_chain_node_label(state.blocks, t)} | {len(state.tracks)} 台 G1")
+    if live_only_mode:
+        if live_map:
+            p.drawText(12, 22, f"实机实时位置 | {len(live_map)} 台在线")
+    else:
+        from src.services.task_chain_normalizer import active_chain_node_label
+        p.drawText(12, 22, f"{active_chain_node_label(state.blocks, t)} | {len(state.tracks)} 台 G1")
 
 
 def paint_sketches(

@@ -49,4 +49,4 @@ virtual_interfaces:
   http_upload_timeout_s: 5.0
   http_default_port: 8090
   slam_stream_virtual_fallback: false
-  slam_stream_default_port: 8091
+  slam_stream_default_port: 8090

@@ -123,6 +123,7 @@ class RosRuntimeDiscovery:
             return self._cached
 
         topics: Dict[str, str] = {}
+        published: Dict[str, str] = {}
         subscribed: List[str] = []
         section = ""
         for line in out.splitlines():
@@ -137,7 +138,9 @@ class RosRuntimeDiscovery:
             if m:
                 tname, ttype = m.group(1), m.group(2)
                 topics[tname] = ttype
-                if section == "sub" and tname not in subscribed:
+                if section == "pub":
+                    published[tname] = ttype
+                elif section == "sub" and tname not in subscribed:
                     subscribed.append(tname)
 
         if not topics:
@@ -151,13 +154,13 @@ class RosRuntimeDiscovery:
         ep = self._cached
         ep.all_topics = topics
         ep.subscribed_topics = subscribed
-        ep.odom_topic = self._pick_topic(topics, "nav_msgs/Odometry", ["/Odometry_loc", "/Odometry", "/aft_mapped_to_init", "/odom"], ep.odom_topic)
-        ep.cloud_topic = self._pick_topic(topics, "sensor_msgs/PointCloud2", ["/cloud_registered", "/Laser_map", "/cloud_registered_body", "/velodyne_points", "/livox/lidar"], ep.cloud_topic)
+        ep.odom_topic = self._pick_topic(topics, "nav_msgs/Odometry", ["/Odometry_loc", "/Odometry", "/aft_mapped_to_init", "/odom"], ep.odom_topic, published)
+        ep.cloud_topic = self._pick_topic(topics, "sensor_msgs/PointCloud2", ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Laser_map", "/cloud_registered_body", "/velodyne_points", "/livox/lidar"], ep.cloud_topic, published)
         ep.cmd_vel_topic = self._pick_cmd_vel(topics, subscribed, ep.cmd_vel_topic)
-        ep.global_path_topic = self._pick_topic(topics, "nav_msgs/Path", ["/global_planner/path", "/path"], ep.global_path_topic)
-        ep.scan_topic = self._pick_topic(topics, "sensor_msgs/LaserScan", ["/cad_scan", "/scan"], ep.scan_topic)
-        ep.goal_topic = self._pick_topic(topics, "geometry_msgs/PoseStamped", ["/move_base_simple/goal"], ep.goal_topic)
-        ep.initialpose_topic = self._pick_topic(topics, "geometry_msgs/PoseWithCovarianceStamped", ["/initialpose"], ep.initialpose_topic)
+        ep.global_path_topic = self._pick_topic(topics, "nav_msgs/Path", ["/global_planner/path", "/path_1", "/path"], ep.global_path_topic, published)
+        ep.scan_topic = self._pick_topic(topics, "sensor_msgs/LaserScan", ["/cad_scan", "/scan"], ep.scan_topic, published)
+        ep.goal_topic = self._pick_topic(topics, "geometry_msgs/PoseStamped", ["/move_base_simple/goal"], "/move_base_simple/goal", topics, allow_type_fallback=False)
+        ep.initialpose_topic = self._pick_topic(topics, "geometry_msgs/PoseWithCovarianceStamped", ["/initialpose"], "/initialpose", topics, allow_type_fallback=False)
         if "/local_nav_status" in topics:
             ep.nav_status_topic = "/local_nav_status"
             ep.nav_status_type = topics["/local_nav_status"] or ep.nav_status_type
@@ -172,13 +175,26 @@ class RosRuntimeDiscovery:
         return ep
 
     @staticmethod
-    def _pick_topic(topics: Dict[str, str], msg_type: str, prefs: List[str], default: str) -> str:
-        for p in prefs:
-            if p in topics and (not topics[p] or topics[p] == msg_type):
-                return p
-        for tname, ttype in topics.items():
-            if ttype == msg_type:
-                return tname
+    def _pick_topic(
+        topics: Dict[str, str], msg_type: str, prefs: List[str], default: str,
+        published: Optional[Dict[str, str]] = None,
+        allow_type_fallback: bool = True,
+    ) -> str:
+        pools = ([published] if published else []) + [topics]
+        for pool in pools:
+            for p in prefs:
+                if p in pool and (not pool[p] or pool[p] == msg_type):
+                    return p
+            for p in prefs:
+                for tname in sorted(pool.keys()):
+                    ttype = pool[tname]
+                    if tname.startswith(p) and (not ttype or ttype == msg_type):
+                        return tname
+        if allow_type_fallback:
+            for pool in pools:
+                for tname, ttype in pool.items():
+                    if ttype == msg_type:
+                        return tname
         return default
 
     @staticmethod
@@ -236,6 +252,13 @@ class RosRuntimeDiscovery:
 
         if self.cfg.maps_dir.exists() and self.cfg.maps_dir not in search_dirs:
             search_dirs.append(self.cfg.maps_dir)
+        for extra_dir in (
+            "/opt/vsis_nav/rootfs/zzm_ros/ws_loc/src/FAST_LIO_LOCALIZATION_HUMANOID/data",
+            "/opt/vsis_nav/rootfs/zzm_ros/ws_loc/src/FAST_LIO_LOCALIZATION_HUMANOID/FAST_LIO/PCD",
+            "/home/ubuntu/zzm_ros/ws_loc/src/FAST_LIO_LOCALIZATION_HUMANOID/data",
+            "/home/ubuntu/zzm_ros/ws_loc/src/FAST_LIO_LOCALIZATION_HUMANOID/FAST_LIO/PCD",
+        ):
+            _add_path(extra_dir, "vsis_nav_default")
 
         seen_paths: set[str] = set()
         maps: List[Dict[str, Any]] = []

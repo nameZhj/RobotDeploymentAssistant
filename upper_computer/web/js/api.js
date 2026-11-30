@@ -3,26 +3,121 @@
  */
 const API = {
   baseUrl: '',
+  _silentEndpoints: [
+    '/api/status',
+    '/api/http/health',
+    '/api/logs',
+    '/api/images/upload_progress',
+    '/api/network/auto_status',
+    '/api/serial/status',
+    '/api/serial/messages',
+    '/api/robot/process_status',
+    '/api/http/teleop_config'
+  ],
+  _blockingState: { seq: 0, tokens: new Map(), tickTimer: null },
+
+  _ensureProgressOverlay() {
+    let el = document.getElementById('global-blocking-progress');
+    if (el) return el;
+    el = document.createElement('div');
+    el.id = 'global-blocking-progress';
+    el.className = 'global-blocking-overlay hidden';
+    el.innerHTML =
+      '<div class="global-blocking-card">' +
+      '  <div class="global-blocking-title">正在处理</div>' +
+      '  <div class="global-blocking-msg" id="global-blocking-msg">正在与设备通信...</div>' +
+      '  <div class="global-blocking-bar"><div class="global-blocking-bar-inner"></div></div>' +
+      '  <div class="global-blocking-elapsed" id="global-blocking-elapsed">已等待 0.5s</div>' +
+      '</div>';
+    document.body.appendChild(el);
+    return el;
+  },
+
+  _refreshBlockingOverlay() {
+    const st = this._blockingState;
+    let activeEntry = null;
+    st.tokens.forEach((v) => {
+      if (v.shown && (!activeEntry || v.startMs < activeEntry.startMs)) activeEntry = v;
+    });
+    const el = document.getElementById('global-blocking-progress');
+    if (!activeEntry) {
+      if (el) el.classList.add('hidden');
+      if (st.tickTimer) { clearInterval(st.tickTimer); st.tickTimer = null; }
+      return;
+    }
+    const overlay = this._ensureProgressOverlay();
+    const msgEl = document.getElementById('global-blocking-msg');
+    const elpEl = document.getElementById('global-blocking-elapsed');
+    if (msgEl) msgEl.textContent = activeEntry.label;
+    if (elpEl) {
+      const sec = Math.max(0.5, (Date.now() - activeEntry.startMs) / 1000);
+      elpEl.textContent = `已等待 ${sec.toFixed(1)}s`;
+    }
+    overlay.classList.remove('hidden');
+    if (!st.tickTimer) {
+      st.tickTimer = setInterval(() => this._refreshBlockingOverlay(), 100);
+    }
+  },
+
+  _beginBlocking(endpoint, label = '') {
+    const clean = String(endpoint || '');
+    if (this._silentEndpoints.some((p) => clean.startsWith(p))) return null;
+    const id = ++this._blockingState.seq;
+    const rec = {
+      label: label || '正在与设备通信...',
+      startMs: Date.now(),
+      shown: false,
+      timer: null
+    };
+    rec.timer = setTimeout(() => {
+      if (this._blockingState.tokens.has(id)) {
+        rec.shown = true;
+        this._refreshBlockingOverlay();
+      }
+    }, 500);
+    this._blockingState.tokens.set(id, rec);
+    return id;
+  },
+
+  _endBlocking(tokenId) {
+    if (tokenId === null || tokenId === undefined) return;
+    const rec = this._blockingState.tokens.get(tokenId);
+    if (!rec) return;
+    if (rec.timer) clearTimeout(rec.timer);
+    this._blockingState.tokens.delete(tokenId);
+    this._refreshBlockingOverlay();
+  },
 
   async request(endpoint, options = {}) {
     const url = `${this.baseUrl}${endpoint}`;
+    const { silent, blockingLabel, ...fetchOpts } = options || {};
+    const token = silent ? null : this._beginBlocking(endpoint, blockingLabel);
     try {
-      const headers = { ...(options.headers || {}) };
-      if (options.body && !headers['Content-Type'] && typeof options.body === 'string') {
+      const headers = { ...(fetchOpts.headers || {}) };
+      if (fetchOpts.body && !headers['Content-Type'] && typeof fetchOpts.body === 'string') {
         headers['Content-Type'] = 'application/json';
       }
 
       const resp = await fetch(url, {
         headers,
-        ...options
+        ...fetchOpts
       });
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
+        let errMsg = `HTTP ${resp.status}: ${resp.statusText}`;
+        try {
+          const errData = await resp.json();
+          if (errData && (errData.msg || errData.message)) {
+            errMsg = errData.msg || errData.message;
+          }
+        } catch (_) { }
+        throw new Error(errMsg);
       }
       return await resp.json();
     } catch (err) {
       console.error(`API Error on ${endpoint}:`, err);
       throw err;
+    } finally {
+      this._endBlocking(token);
     }
   },
 
@@ -85,6 +180,10 @@ const API = {
     });
   },
 
+  wifiTransportStatus(ifname = 'wlan0') {
+    return this.request(`/api/wifi/transport_status?ifname=${encodeURIComponent(ifname)}`);
+  },
+
   wifiProbe(ifname = 'wlan0') {
     return this.request('/api/wifi/probe', {
       method: 'POST',
@@ -95,14 +194,18 @@ const API = {
   wifiScan(ifname = 'wlan0', rescan = 'yes') {
     return this.request('/api/wifi/scan', {
       method: 'POST',
+      cache: 'no-store',
+      blockingLabel: '正在扫描机器人周围 Wi-Fi 热点...',
       body: JSON.stringify({ ifname, rescan })
     });
   },
 
-  wifiConnect(ssid, password = '', ifname = 'wlan0') {
+  wifiConnect(ssid, password = '', ifname = 'wlan0', ipv4 = null) {
+    const payload = { ssid, password, ifname };
+    if (ipv4 && typeof ipv4 === 'object') payload.ipv4 = ipv4;
     return this.request('/api/wifi/connect', {
       method: 'POST',
-      body: JSON.stringify({ ssid, password, ifname })
+      body: JSON.stringify(payload)
     });
   },
 
@@ -135,18 +238,15 @@ const API = {
     return this.request('/api/containers/list');
   },
 
-  uploadImage(data) {
+  async uploadImage(data) {
     if (data instanceof FormData) {
-      return fetch('/api/images/upload', {
-        method: 'POST',
-        body: data
-      }).then(res => res.json());
-    } else {
-      return this.request('/api/images/upload', {
-        method: 'POST',
-        body: JSON.stringify(data)
-      });
+      const tk = this._beginBlocking('/api/images/upload', '正在上传镜像至下位机，请稍候...');
+      try {
+        const res = await fetch('/api/images/upload', { method: 'POST', body: data });
+        return await res.json();
+      } finally { this._endBlocking(tk); }
     }
+    return this.request('/api/images/upload', { method: 'POST', body: JSON.stringify(data) });
   },
 
   selectFile() {
@@ -236,11 +336,12 @@ const API = {
   },
 
   // 6. 舞蹈更新与热重启
-  updateDance(formData) {
-    return fetch('/api/dance/update', {
-      method: 'POST',
-      body: formData
-    }).then(res => res.json());
+  async updateDance(formData) {
+    const tk = this._beginBlocking('/api/dance/update', '正在上传舞蹈更新包，请稍候...');
+    try {
+      const res = await fetch('/api/dance/update', { method: 'POST', body: formData });
+      return await res.json();
+    } finally { this._endBlocking(tk); }
   },
 
   restartDanceProcesses() {
@@ -268,19 +369,21 @@ const API = {
     return this.request(`/api/dance/get_3d/${danceId}`);
   },
 
-  uploadNpz(formData) {
-    return fetch('/api/dance/upload_npz', {
-      method: 'POST',
-      body: formData
-    }).then(res => res.json());
+  async uploadNpz(formData) {
+    const tk = this._beginBlocking('/api/dance/upload_npz', '正在导入 NPZ 舞蹈，请稍候...');
+    try {
+      const res = await fetch('/api/dance/upload_npz', { method: 'POST', body: formData });
+      return await res.json();
+    } finally { this._endBlocking(tk); }
   },
 
-  importDanceZip(data) {
+  async importDanceZip(data) {
     if (data instanceof FormData) {
-      return fetch('/api/dance/import_zip', {
-        method: 'POST',
-        body: data
-      }).then(res => res.json());
+      const tk = this._beginBlocking('/api/dance/import_zip', '正在上传并解析动作包，请稍候...');
+      try {
+        const res = await fetch('/api/dance/import_zip', { method: 'POST', body: data });
+        return await res.json();
+      } finally { this._endBlocking(tk); }
     }
     return this.request('/api/dance/import_zip', {
       method: 'POST',
@@ -397,17 +500,19 @@ const API = {
     });
   },
 
-  sendHttpCommand(target, command, robotIp = '', port = null, targetsMap = null) {
+  sendHttpCommand(target, command, robotIp = '', port = null, targetsMap = null, silent = false, exitNav = false) {
     return this.request('/api/http/command', {
       method: 'POST',
-      body: JSON.stringify({ target, command, robot_ip: robotIp, port, targets_map: targetsMap })
+      silent: !!silent,
+      body: JSON.stringify({ target, command, robot_ip: robotIp, port, targets_map: targetsMap, exit_nav: !!exitNav })
     });
   },
 
   // W-10: 急停/停止改走结构化端点 /api/http/stop（emergency 标志位），不再用自由文本 'STOP' 指令。
-  stopHttpRobot(target, emergency = false, robotIp = '', port = null) {
+  stopHttpRobot(target, emergency = false, robotIp = '', port = null, silent = false) {
     return this.request('/api/http/stop', {
       method: 'POST',
+      silent: !!silent,
       body: JSON.stringify({ target, emergency, robot_ip: robotIp, port })
     });
   },
@@ -417,6 +522,10 @@ const API = {
       method: 'POST',
       body: JSON.stringify({ target, targets_map: targetsMap })
     });
+  },
+
+  getTeleopConfig() {
+    return this.request('/api/http/teleop_config');
   },
 
   checkHttpHealth(robots = null) {
@@ -630,6 +739,7 @@ function validateRobotId(rawId) {
   return { valid: true, cleanId: cleanId, error: '' };
 }
 
+window.API = API;
 window.validateRobotId = validateRobotId;
 if (typeof API !== 'undefined') {
   API.validateRobotId = validateRobotId;

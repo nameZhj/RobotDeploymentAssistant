@@ -6,20 +6,15 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import socket
 import threading
 from typing import Any, Dict, List, Optional
 
 from src.core.event_bus import StudioEvent, StudioEventBus
+from src.network.local_lan import resolve_local_ip_for_peer
 
 
 def _resolve_local_ip_for(peer_ip: str) -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((peer_ip, 8090))
-            return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
+    return resolve_local_ip_for_peer(peer_ip)
 
 
 class HttpCallbackListener:

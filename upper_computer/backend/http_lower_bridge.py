@@ -6,15 +6,19 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import json
 import logging
 from pathlib import Path
-import socket
 import time
 from typing import Any, Dict, List, Optional
 
-from src.core.paths import get_paths
-from src.core.settings import get_settings
+from src.network.local_lan import detect_wifi_lan_prefixes
+from src.network.network_constants import is_usable_wifi_lan_ip, is_wired_mgmt_ip
+from src.network.robot_discovery import (
+    auto_rebind_stale_robots as _shared_auto_rebind,
+    probe_wired_wifi_hint as _shared_probe_hint,
+    scan_lan_http_robots as _shared_scan_lan,
+)
+from src.network.robot_fleet_registry import RobotFleetRegistry, get_fleet_registry
 from src.protocol.robot_http_client import RobotHttpClient
 
 logger = logging.getLogger("HttpLowerBridge")
@@ -24,125 +28,101 @@ class HttpLowerBridge:
     """Bridges Flask Web Console APIs exclusively to lower-computer HTTP REST services over Wi-Fi LAN."""
 
     def __init__(self, default_port: Optional[int] = None, storage_file: Optional[Path] = None) -> None:
-        self.client = RobotHttpClient(timeout_s=2.5)
-        self._default_port_override = int(default_port) if default_port else None
-        self.robot_ip_map: Dict[str, str] = {}
-        self.robot_port_map: Dict[str, int] = {}
-        self.active_robot_ip: str = ""
-        self._fleet_robots: List[Dict[str, Any]] = []
-        self._fleet_selected: List[str] = []
-        # R-5: fleet 持久化收敛至 paths.runtime_dir，不再在 upper_computer 根下创建 cache/
-        self._storage_file = storage_file or (get_paths().runtime_dir / "http_robot_fleet.json")
-        self._load_fleet_from_disk()
+        self.client = RobotHttpClient(timeout_s=5.0)
+        self._custom_registry: Optional[RobotFleetRegistry] = (
+            None
+            if (storage_file is None and default_port is None)
+            else RobotFleetRegistry(storage_file=storage_file, default_port_override=default_port)
+        )
+
+    @property
+    def registry(self) -> RobotFleetRegistry:
+        return self._custom_registry if self._custom_registry is not None else get_fleet_registry()
+
+    @registry.setter
+    def registry(self, val: Optional[RobotFleetRegistry]) -> None:
+        self._custom_registry = None if (val is None or val is get_fleet_registry()) else val
+
+    @registry.deleter
+    def registry(self) -> None:
+        self._custom_registry = None
 
     @property
     def default_port(self) -> int:
-        """R-6: 无显式端口时统一读 YAML 配置 virtual_interfaces.http_default_port（与 RobotHttpClient 同源），显式构造参数优先。"""
-        if self._default_port_override:
-            return self._default_port_override
-        try:
-            return int(get_settings().virtual_interfaces.http_default_port)
-        except (AttributeError, TypeError, ValueError) as ex:
-            logger.warning(f"读取 virtual_interfaces.http_default_port 配置失败，回退 8090: {ex}")
-            return 8090
+        """统一从 src.network / StudioSettings YAML 读取下位机 HTTP 默认端口，显式构造参数优先。"""
+        return self.registry.default_port
 
-    def _load_fleet_from_disk(self) -> None:
-        if not self._storage_file.exists():
-            return
-        try:
-            data = json.loads(self._storage_file.read_text(encoding="utf-8"))
-            raw_robots = data.get("robots") or []
-            norm: List[Dict[str, Any]] = []
-            for item in raw_robots:
-                if isinstance(item, dict) and item.get("id"):
-                    rid = str(item["id"]).strip().upper()
-                    ip = str(item.get("ip", "")).strip()
-                    port = int(item.get("port") or self.default_port)
-                    norm.append({"id": rid, "ip": ip, "port": port})
-                    if ip:
-                        self.robot_ip_map[rid] = ip
-                        self.robot_port_map[rid] = port
-                        self.active_robot_ip = ip
-            self._fleet_robots = norm
-            self._fleet_selected = [str(s).strip().upper() for s in (data.get("selected") or []) if str(s).strip()]
-        except Exception:
-            pass
+    @property
+    def _storage_file(self) -> Path:
+        return self.registry.storage_file
+
+    @property
+    def robot_ip_map(self) -> Dict[str, str]:
+        return self.registry._ip_map
+
+    @property
+    def robot_port_map(self) -> Dict[str, int]:
+        return self.registry._port_map
+
+    @property
+    def _fleet_robots(self) -> List[Dict[str, Any]]:
+        return self.registry._robots
+
+    @property
+    def _fleet_selected(self) -> List[str]:
+        return self.registry._selected
+
+    @property
+    def active_robot_ip(self) -> str:
+        return self.registry.active_robot_ip
+
+    @active_robot_ip.setter
+    def active_robot_ip(self, value: str) -> None:
+        self.registry.active_robot_ip = value
 
     def get_fleet(self) -> Dict[str, Any]:
         return {
             "success": True,
-            "robots": list(self._fleet_robots),
-            "selected": list(self._fleet_selected),
+            "robots": self.registry.get_robots(),
+            "selected": self.registry.get_selected(),
             "default_port": self.default_port,
         }
 
     def save_fleet(self, robots: List[Any], selected: Optional[List[str]] = None) -> Dict[str, Any]:
-        clean_robots: List[Dict[str, Any]] = []
-        seen = set()
-        for item in robots or []:
-            if isinstance(item, dict):
-                rid = str(item.get("id", "")).strip().upper()
-                ip = str(item.get("ip", "")).strip()
-                port = int(item.get("port") or self.default_port)
-            else:
-                rid = str(item).strip().upper()
-                ip = self.robot_ip_map.get(rid, "")
-                port = self.robot_port_map.get(rid, self.default_port)
-            if not rid or rid == "ALL" or rid in seen:
-                continue
-            seen.add(rid)
-            clean_robots.append({"id": rid, "ip": ip, "port": port})
-            if ip:
-                self.robot_ip_map[rid] = ip
-                self.robot_port_map[rid] = port
-                self.active_robot_ip = ip
-
-        self._fleet_robots = clean_robots
-        self._fleet_selected = [str(s).strip().upper() for s in (selected or []) if str(s).strip()]
-        try:
-            self._storage_file.parent.mkdir(parents=True, exist_ok=True)
-            self._storage_file.write_text(
-                json.dumps({"robots": self._fleet_robots, "selected": self._fleet_selected}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
-        return {"success": True, "robots": self._fleet_robots, "selected": self._fleet_selected}
+        return self.registry.save_fleet(robots, selected, sync_studio_db=True)
 
     def set_robot_endpoint(self, target_id: str, robot_ip: str, port: Optional[int] = None) -> Dict[str, Any]:
-        tgt = (target_id or "A").strip().upper()
-        ip = (robot_ip or "").strip()
-        use_port = int(port) if port else self.default_port
-        if ip:
-            self.robot_ip_map[tgt] = ip
-            self.robot_port_map[tgt] = use_port
-            self.active_robot_ip = ip
-            existing = next((r for r in self._fleet_robots if r["id"] == tgt), None)
-            if existing is not None:
-                existing["ip"], existing["port"] = ip, use_port
-            else:
-                self._fleet_robots.append({"id": tgt, "ip": ip, "port": use_port})
-            self.save_fleet(self._fleet_robots, self._fleet_selected)
-        return {
-            "ok": bool(ip), "target_id": tgt, "robot_ip": ip,
-            "port": use_port, "map": dict(self.robot_ip_map),
-        }
+        return self.registry.upsert_endpoint(target_id, robot_ip, port, sync_studio_db=True)
 
-    def resolve_endpoint(self, target_id: str = "", explicit_ip: str = "", explicit_port: Optional[int] = None) -> tuple[str, int]:
-        tgt = (target_id or "").strip().upper()
-        ip = (explicit_ip or "").strip() or self.robot_ip_map.get(tgt, "") or self.active_robot_ip
-        if explicit_port:
-            port = int(explicit_port)
-        elif tgt and tgt in self.robot_port_map:
-            port = self.robot_port_map[tgt]
-        else:
-            matched = next((r.get("port") for r in self._fleet_robots if r.get("ip") == ip and r.get("port")), None)
-            port = int(matched) if matched else self.default_port
-        return ip, port
+    def resolve_endpoint(
+        self, target_id: str = "", explicit_ip: str = "", explicit_port: Optional[int] = None, allow_active_fallback: bool = True,
+    ) -> tuple[str, int]:
+        return self.registry.resolve_endpoint(target_id, explicit_ip, explicit_port, allow_active_fallback=allow_active_fallback)
 
     def resolve_ip(self, target_id: str = "") -> str:
         ip, _ = self.resolve_endpoint(target_id)
         return ip
+
+    def _reg_robots_map(self) -> Dict[str, tuple[str, Optional[int]]]:
+        return {r["id"]: (str(r.get("ip", "") or "").strip(), r.get("port")) for r in self.registry.get_robots()}
+
+    def _resolve_target_from_map(
+        self,
+        tgt: str,
+        tmap: Optional[Dict[str, Any]] = None,
+        fallback_ip: str = "",
+        fallback_port: Optional[int] = None,
+        reg_robots: Optional[Dict[str, tuple[str, Optional[int]]]] = None,
+    ) -> tuple[str, int]:
+        reg_map = reg_robots if reg_robots is not None else self._reg_robots_map()
+        norm = (tgt or "").strip().upper()
+        if norm in reg_map:
+            reg_ip, reg_port = reg_map[norm]
+            return self.resolve_endpoint(norm, reg_ip, reg_port, allow_active_fallback=False)
+        meta = (tmap or {}).get(norm) or {}
+        m_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
+        m_port = meta.get("port") if isinstance(meta, dict) else None
+        return self.resolve_endpoint(norm, m_ip or fallback_ip, m_port or fallback_port)
 
     def check_health(self, robot_ip: str, port: Optional[int] = None) -> Dict[str, Any]:
         ip = (robot_ip or "").strip()
@@ -182,9 +162,9 @@ class HttpLowerBridge:
             targets = [r["id"] for r in self._fleet_robots] or ["A"]
         if len(targets) <= 1 and not tmap:
             tgt = targets[0] if targets else ""
-            ip, use_port = self.resolve_endpoint(tgt, robot_ip, port)
+            ip, use_port = self._resolve_target_from_map(tgt, None, robot_ip, port)
             if not ip:
-                return {"ok": False, "success": False, "reachable": False, "http_used": True, "msg": "未配置无线 Wi-Fi IP"}
+                return {"ok": False, "success": False, "reachable": False, "http_used": True, "msg": "未配置设备地址"}
             resp = self.client.probe_motion(ip, target_id=tgt, port=use_port)
             return {
                 "ok": resp.ok, "success": resp.ok, "reachable": bool(resp.data.get("reachable", False)),
@@ -195,11 +175,14 @@ class HttpLowerBridge:
         if not targets:
             return {"ok": False, "success": False, "reachable": False, "http_used": True, "msg": "尚未添加或选择任何机器人"}
 
-        def _probe_one(tgt: str) -> Dict[str, Any]:
-            meta = tmap.get(tgt) or {}
-            m_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
-            m_port = meta.get("port") if isinstance(meta, dict) else None
-            use_ip, use_port = self.resolve_endpoint(tgt, m_ip or robot_ip, m_port or port)
+        reg_map = self._reg_robots_map()
+
+        def _probe_one(tgt: str, use_backend_only: bool = False) -> Dict[str, Any]:
+            use_ip, use_port = (
+                self.resolve_endpoint(tgt, robot_ip, port, allow_active_fallback=False)
+                if use_backend_only
+                else self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
+            )
             if not use_ip:
                 return {"target": tgt, "ok": False, "reachable": False, "msg": f"{tgt} 未配置 IP", "data": {}}
             resp = self.client.probe_motion(use_ip, target_id=tgt, port=use_port)
@@ -211,6 +194,10 @@ class HttpLowerBridge:
 
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
             results = list(pool.map(_probe_one, targets))
+        failed = [r["target"] for r in results if not r.get("ok") and r.get("status_code", 0) == 0]
+        rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
+        if rebound:
+            results = [_probe_one(r["target"], True) if r["target"] in rebound else r for r in results]
         ok_cnt = sum(1 for r in results if r.get("ok"))
         summary = "; ".join(f"{r['target']}: {r['msg']}" for r in results)
         return {
@@ -218,33 +205,59 @@ class HttpLowerBridge:
             "reachable": any(r.get("reachable") for r in results), "http_used": True,
             "ok_count": ok_cnt, "total_count": len(results), "results": results,
             "data": results[0].get("data", {}) if len(results) == 1 else {}, "msg": summary,
+            "fleet": list(self._fleet_robots), "rebound": rebound,
         }
 
     def check_fleet_health(self, robots: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         items = robots if robots is not None else self._fleet_robots
         if not items:
-            return {"success": True, "online_count": 0, "total_count": 0, "robots": {}}
+            return {"success": True, "online_count": 0, "total_count": 0, "robots": {}, "fleet": list(self._fleet_robots), "rebound": {}}
+        reg_map = self._reg_robots_map()
 
-        def _probe(item: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
+        def _pick_ip_port(item: Dict[str, Any]) -> tuple[str, str, int]:
             rid = str(item.get("id", "")).strip().upper()
-            ip, port = self.resolve_endpoint(rid, str(item.get("ip", "")), item.get("port"))
-            return rid, self.check_health(ip, port)
+            req_ip = str(item.get("ip", "")).strip()
+            ip, port = self._resolve_target_from_map(rid, None, req_ip, item.get("port"), reg_map)
+            return rid, ip, port
+
+        def _probe(item: Dict[str, Any]) -> tuple[str, Dict[str, Any], str]:
+            rid, ip, port = _pick_ip_port(item)
+            return rid, self.check_health(ip, port), str(item.get("ip", "")).strip()
 
         results: Dict[str, Dict[str, Any]] = {}
+        rebound: Dict[str, Dict[str, Any]] = {}
+        offline_ids: List[str] = []
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(items)))) as pool:
-            for rid, info in pool.map(_probe, items):
+            for rid, info, req_ip in pool.map(_probe, items):
                 results[rid] = info
-        online = sum(1 for v in results.values() if v.get("online"))
-        return {"success": True, "online_count": online, "total_count": len(items), "robots": results}
+                if not info.get("online"):
+                    offline_ids.append(rid)
+                elif req_ip and info.get("ip") and info["ip"] != req_ip:
+                    rebound[rid] = {"old_ip": req_ip, "ip": info["ip"], "port": info.get("port", self.default_port)}
 
-    def send_command(self, target: str, raw_command: str, robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
+        if offline_ids:
+            new_binds = self.auto_rebind_stale_robots(missing_ids=offline_ids)
+            if new_binds:
+                rebound.update(new_binds)
+                for rid, meta in new_binds.items():
+                    results[rid] = self.check_health(meta["ip"], meta.get("port"))
+
+        online = sum(1 for v in results.values() if v.get("online"))
+        return {
+            "success": True, "online_count": online, "total_count": len(items),
+            "robots": results, "fleet": list(self._fleet_robots), "rebound": rebound,
+        }
+
+    def send_command(
+        self, target: str, raw_command: str, robot_ip: str = "", port: Optional[int] = None, exit_nav: bool = False,
+    ) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "target": target, "msg": f"机器人 [{target}] 未配置 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "target": target, "msg": f"机器人 [{target}] 未配置设备地址"}
         parts = [p.strip() for p in (raw_command or "").split(",") if p.strip()]
         cmd = parts[0] if parts else raw_command
         params = parts[1:] if len(parts) > 1 else []
-        resp = self.client.send_command(ip, target, cmd, params, port=use_port)
+        resp = self.client.send_command(ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav))
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "endpoint": resp.endpoint, "target": target, "robot_ip": ip, "port": use_port,
@@ -258,35 +271,46 @@ class HttpLowerBridge:
         robot_ip: str = "",
         port: Optional[int] = None,
         targets_map: Optional[Dict[str, Any]] = None,
+        exit_nav: bool = False,
     ) -> Dict[str, Any]:
         targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip()]
         if not targets or targets == ["ALL"]:
             targets = [r["id"] for r in self._fleet_robots] or (["A"] if robot_ip or self.active_robot_ip else [])
         if not targets:
-            return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何 Wi-Fi 局域网机器人"}
+            return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何机器人"}
 
         tmap = targets_map or {}
+        reg_map = self._reg_robots_map()
 
-        def _send_one(tgt: str) -> Dict[str, Any]:
-            meta = tmap.get(tgt) or {}
-            ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
-            p = meta.get("port") if isinstance(meta, dict) else None
-            return self.send_command(tgt, raw_command, robot_ip=ip or robot_ip, port=p or port)
+        def _send_one(tgt: str, use_backend_only: bool = False) -> Dict[str, Any]:
+            ip, p = (
+                self.resolve_endpoint(tgt, robot_ip, port, allow_active_fallback=False)
+                if use_backend_only
+                else self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
+            )
+            if not ip:
+                return {"ok": False, "success": False, "http_used": True, "target": tgt, "robot_ip": "", "port": p, "msg": f"机器人 [{tgt}] 未配置设备地址"}
+            return self.send_command(tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav))
 
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
-            receipts = list(pool.map(_send_one, targets))
+            receipts = list(pool.map(lambda t: _send_one(t, False), targets))
+        failed = [r["target"] for r in receipts if not r.get("ok") and r.get("status_code", 0) == 0]
+        rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
+        if rebound:
+            receipts = [_send_one(r["target"], True) if r["target"] in rebound else r for r in receipts]
         ok_cnt = sum(1 for r in receipts if r.get("ok"))
         summary = "; ".join(f"{r['target']}@{r.get('robot_ip') or '?'}:{r['msg']}" for r in receipts)
         return {
             "ok": ok_cnt > 0, "success": ok_cnt > 0, "all_ok": ok_cnt == len(receipts),
             "http_used": True, "target": ",".join(targets), "command": raw_command,
             "ok_count": ok_cnt, "total_count": len(receipts), "results": receipts, "msg": summary,
+            "fleet": list(self._fleet_robots), "rebound": rebound,
         }
 
     def fetch_dance_list(self, robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "groups": [], "total_count": 0, "msg": "未配置机器人 Wi-Fi IP"}
+            return {"ok": False, "success": False, "http_used": True, "groups": [], "total_count": 0, "msg": "未配置设备地址"}
         resp = self.client.fetch_actions(ip, port=use_port)
         groups = list(resp.data.get("groups") or [])
         total = int(resp.data.get("total_count", sum(len(g.get("items", [])) for g in groups)))
@@ -302,33 +326,61 @@ class HttpLowerBridge:
         if not targets:
             return self.fetch_dance_list(robot_ip=robot_ip)
         tmap = targets_map or {}
+        reg_map = self._reg_robots_map()
         per_groups: Dict[str, List[Dict[str, Any]]] = {}
         per_counts: Dict[str, int] = {}
-        errors: List[str] = []
-        for tgt in targets:
-            meta = tmap.get(tgt) or {}
-            ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
-            p = meta.get("port") if isinstance(meta, dict) else None
-            use_ip, use_port = self.resolve_endpoint(tgt, ip or robot_ip, p)
+        errors: Dict[str, str] = {}
+        failed_targets: List[str] = []
+        rebound: Dict[str, Dict[str, Any]] = {}
+
+        def _try_target(tgt: str, prefer_backend: bool = False) -> None:
+            meta = {} if prefer_backend else (tmap.get(tgt) or {})
+            tmap_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
+            if prefer_backend:
+                use_ip, use_port = self.resolve_endpoint(tgt, robot_ip, allow_active_fallback=False)
+            else:
+                use_ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, None, reg_map)
             if not use_ip:
-                errors.append(f"{tgt} 未配置 IP")
-                continue
+                errors[tgt] = f"{tgt} 未配置 IP"
+                failed_targets.append(tgt)
+                return
             res = self.fetch_dance_list(use_ip, port=use_port)
             if res.get("ok"):
+                if not prefer_backend and tgt in reg_map and tmap_ip and use_ip != tmap_ip:
+                    rebound[tgt] = {"old_ip": tmap_ip, "ip": use_ip, "port": use_port}
                 per_groups[tgt] = res["groups"]
                 per_counts[tgt] = res["total_count"]
+                errors.pop(tgt, None)
             else:
-                errors.append(f"{tgt}@{use_ip}: {res.get('msg')}")
+                errors[tgt] = f"{tgt}@{use_ip}: {res.get('msg')}"
+                failed_targets.append(tgt)
+
+        for tgt in targets:
+            _try_target(tgt, False)
+
+        if failed_targets:
+            new_binds = self.auto_rebind_stale_robots(missing_ids=failed_targets)
+            if new_binds:
+                rebound.update(new_binds)
+                for tgt in list(failed_targets):
+                    if tgt in new_binds:
+                        _try_target(tgt, True)
+
         if not per_groups:
             return {
                 "ok": False, "success": False, "http_used": True, "groups": [],
                 "total_count": 0, "per_robot_counts": per_counts,
-                "msg": "; ".join(errors) or "未获取到任何在线机器人动作列表",
+                "msg": "; ".join(errors.values()) or "未获取到任何在线机器人动作列表",
+                "fleet": list(self._fleet_robots), "rebound": rebound,
             }
         if len(per_groups) == 1:
             only_groups = next(iter(per_groups.values()))
             total = sum(len(g.get("items", [])) for g in only_groups)
-            return {"ok": True, "success": True, "http_used": True, "groups": only_groups, "total_count": total, "per_robot_counts": per_counts, "msg": "Wi-Fi HTTP 同步成功"}
+            return {
+                "ok": True, "success": True, "http_used": True, "groups": only_groups,
+                "total_count": total, "per_robot_counts": per_counts, "msg": "同步成功",
+                "fleet": list(self._fleet_robots), "rebound": rebound,
+            }
 
         alias_sets = [{it["alias"] for g in gs for it in g.get("items", []) if it.get("alias")} for gs in per_groups.values()]
         common_aliases = set.intersection(*alias_sets) if alias_sets else set()
@@ -339,58 +391,86 @@ class HttpLowerBridge:
             if items:
                 merged.append({**g, "items": items})
         total = sum(len(g["items"]) for g in merged)
-        return {"ok": True, "success": True, "http_used": True, "groups": merged, "total_count": total, "per_robot_counts": per_counts, "msg": f"多机 HTTP 交集同步完成 ({total} 项)"}
+        return {
+            "ok": True, "success": True, "http_used": True, "groups": merged, "total_count": total,
+            "per_robot_counts": per_counts, "msg": f"多机动作同步完成 ({total} 项)",
+            "fleet": list(self._fleet_robots), "rebound": rebound,
+        }
 
-    def scan_lan_http_robots(self, subnet: str = "", port: Optional[int] = None) -> Dict[str, Any]:
-        use_port = int(port or self.default_port)
-        prefix = (subnet or "").strip()
-        if not prefix:
-            prefix = self._detect_wifi_lan_prefix()
-        if not prefix.endswith("."):
-            prefix += "."
-        candidates = [f"{prefix}{i}" for i in range(1, 255)]
-        fast = RobotHttpClient(timeout_s=0.45)
-
-        def _probe_ip(ip: str) -> Optional[Dict[str, Any]]:
+    def sync_robot_wifi_ip(self, robot_id: str = "", wifi_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
+        """将探测/配网得到的最新机载无线 IP 动态绑定至对应机器人并持久化。"""
+        clean_ip = (wifi_ip or "").strip()
+        if not clean_ip or clean_ip.startswith("127.") or is_wired_mgmt_ip(clean_ip):
+            return {"ok": False, "skipped": True, "message": "忽略空 IP 或有线管理段 IP"}
+        probe_port = int(port or self.registry.resolve_port_for_ip(clean_ip) or self.default_port)
+        rid = (robot_id or "").strip().upper()
+        if not rid or rid == "ALL":
             try:
-                with socket.create_connection((ip, use_port), timeout=0.18):
-                    pass
-            except OSError:
-                return None
-            resp = fast.health(ip, port=use_port)
-            if not resp.ok:
-                return None
-            return {
-                "ip": ip, "port": use_port,
-                "robot_id": str(resp.data.get("robot_id") or "A").upper(),
-                "authority": str(resp.data.get("authority", "FREE")),
-                "ros_master_reachable": bool(resp.data.get("ros_master_reachable", False)),
-            }
-
-        found: List[Dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=64) as pool:
-            for hit in pool.map(_probe_ip, candidates):
-                if hit is not None:
-                    found.append(hit)
-        return {"success": True, "subnet": prefix, "port": use_port, "devices": found, "count": len(found)}
+                resp = RobotHttpClient(timeout_s=1.0).health(clean_ip, port=probe_port)
+                if resp.ok and isinstance(resp.data, dict) and resp.data.get("robot_id"):
+                    cand_rid = str(resp.data.get("robot_id", "")).strip().upper()
+                    if cand_rid and cand_rid not in ("ALL", "UNCONFIGURED"):
+                        rid = cand_rid
+            except Exception:
+                pass
+        if not rid or rid in ("ALL", "UNCONFIGURED"):
+            rid = self._fleet_robots[0]["id"] if len(self._fleet_robots) == 1 else "A"
+        return self.set_robot_endpoint(rid, clean_ip, port)
 
     @staticmethod
-    def _detect_wifi_lan_prefix() -> str:
+    def _is_usable_wifi_lan_ip(ip: str, iface_name: str = "") -> bool:
+        return is_usable_wifi_lan_ip(ip, iface_name)
+
+    def _detect_wifi_lan_prefixes(self) -> List[str]:
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                local_ip = s.getsockname()[0]
-                parts = local_ip.split(".")
-                if len(parts) == 4 and not local_ip.startswith("127."):
-                    return f"{parts[0]}.{parts[1]}.{parts[2]}."
-        except OSError:
-            pass
-        return "192.168.1."
+            from backend.network_manager import network_manager
+            nics = network_manager.get_local_interfaces() or []
+        except Exception:
+            nics = []
+        return detect_wifi_lan_prefixes(nics)
+
+    @classmethod
+    def _detect_wifi_lan_prefix(cls) -> str:
+        prefixes = cls()._detect_wifi_lan_prefixes()
+        return prefixes[0] if prefixes else "192.168.1."
+
+    def _probe_wired_wifi_hint(self, port: int) -> Optional[str]:
+        """尝试从有线口获取下位机当前真实 wlan0 Wi-Fi IP。"""
+        return _shared_probe_hint(port=port, client_factory=lambda t: RobotHttpClient(timeout_s=t))
+
+    def scan_lan_http_robots(
+        self, subnet: str = "", port: Optional[int] = None, auto_sync_fleet: bool = False,
+    ) -> Dict[str, Any]:
+        return _shared_scan_lan(
+            registry=self.registry,
+            subnet=subnet,
+            port=port,
+            auto_sync_fleet=auto_sync_fleet,
+            prefixes_fn=self._detect_wifi_lan_prefixes,
+            wired_hint_fn=self._probe_wired_wifi_hint,
+            client_factory=lambda t: RobotHttpClient(timeout_s=t),
+        )
+
+    def _candidate_probe_ports(self, wanted_ids: Optional[set] = None) -> List[int]:
+        return self.registry.candidate_ports(wanted_ids)
+
+    def auto_rebind_stale_robots(
+        self, missing_ids: Optional[List[str]] = None, force: bool = False,
+    ) -> Dict[str, Dict[str, Any]]:
+        """当缓存 IP 超时不可达时，自动按有线提示 -> 局域网扫描重绑定机器人最新 Wi-Fi IP。"""
+        return _shared_auto_rebind(
+            registry=self.registry,
+            missing_ids=missing_ids,
+            force=force,
+            wired_hint_fn=self._probe_wired_wifi_hint,
+            scan_fn=lambda p: self.scan_lan_http_robots(port=p, auto_sync_fleet=False),
+            client_factory=lambda t: RobotHttpClient(timeout_s=t),
+        )
 
     def deploy_dance_zip(self, zip_path: str, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False, "msg": "未配置无线 HTTP IP"}
+            return {"ok": False, "http_used": False, "msg": "未配置设备地址"}
         p = Path(zip_path)
         if not p.exists():
             return {"ok": False, "http_used": True, "msg": f"本地文件不存在: {zip_path}"}
@@ -409,7 +489,8 @@ class HttpLowerBridge:
         if not ip:
             return {"ok": False, "http_used": False}
         resp = self.client.fetch_machine_id(ip, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "machine_id": resp.data.get("digest", ""), "data": resp.data, "msg": resp.message}
+        mid = str(resp.data.get("machine_id") or resp.data.get("digest") or "")
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "machine_id": mid, "data": resp.data, "msg": resp.message}
 
     def set_robot_id(self, robot_id: str, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
@@ -423,7 +504,7 @@ class HttpLowerBridge:
     ) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "msg": "未配置机器人 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "msg": "未配置设备地址"}
         resp = self.client.get_control_state(ip, sync=sync, port=use_port)
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "robot_ip": ip, "port": use_port, "data": resp.data, "msg": resp.message}
 
@@ -432,21 +513,21 @@ class HttpLowerBridge:
     ) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
         resp = self.client.send_posture(ip, posture, wait_ready=wait_ready, port=use_port)
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def send_velocity(self, target: str, payload: Dict[str, Any], robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
         resp = self.client.send_velocity(ip, payload, port=use_port)
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def send_dance(self, target: str, alias: str, robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
         resp = self.client.send_dance(ip, alias, port=use_port)
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
@@ -456,18 +537,19 @@ class HttpLowerBridge:
     ) -> Dict[str, Any]:
         tmap = targets_map or {}
         raw_tgt = (target or "").strip().upper()
+        reg_map = self._reg_robots_map()
         if ("," in raw_tgt) or raw_tgt == "ALL" or len(tmap) > 1:
             targets = [t.strip().upper() for t in raw_tgt.split(",") if t.strip() and t.strip().upper() != "ALL"]
             if not targets:
                 targets = list(tmap.keys()) or [r["id"] for r in self._fleet_robots] or (["A"] if robot_ip or self.active_robot_ip else [])
             if not targets:
-                return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何 Wi-Fi 局域网机器人"}
+                return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何机器人", "fleet": list(self._fleet_robots)}
 
             def _stop_one(tgt: str) -> Dict[str, Any]:
-                meta = tmap.get(tgt) or {}
-                m_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
-                m_p = meta.get("port") if isinstance(meta, dict) else None
-                res = self.send_stop(tgt, emergency=emergency, robot_ip=m_ip or robot_ip, port=m_p or port)
+                ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
+                if not ip:
+                    return {"target": tgt, "ok": False, "success": False, "http_used": True, "msg": f"机器人 [{tgt}] 未配置设备地址"}
+                res = self.send_stop(tgt, emergency=emergency, robot_ip=ip, port=use_port)
                 return {"target": tgt, **res}
 
             with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
@@ -478,15 +560,16 @@ class HttpLowerBridge:
                 "ok": ok_cnt > 0, "success": ok_cnt > 0, "all_ok": ok_cnt == len(results),
                 "http_used": True, "target": ",".join(targets), "ok_count": ok_cnt,
                 "total_count": len(results), "results": results, "msg": summary,
+                "fleet": list(self._fleet_robots),
             }
-        meta = tmap.get(raw_tgt) or {}
-        m_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
-        m_p = meta.get("port") if isinstance(meta, dict) else None
-        ip, use_port = self.resolve_endpoint(raw_tgt, m_ip or robot_ip, m_p or port)
+        ip, use_port = self._resolve_target_from_map(raw_tgt, tmap, robot_ip, port, reg_map)
         if not ip:
-            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置 Wi-Fi 局域网 IP"}
+            return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址", "fleet": list(self._fleet_robots)}
         resp = self.client.send_stop(ip, emergency=emergency, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
+        return {
+            "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
+            "data": resp.data, "msg": resp.message, "fleet": list(self._fleet_robots),
+        }
 
     def get_processes(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
@@ -534,17 +617,22 @@ class HttpLowerBridge:
         proc = self.get_processes(ip)
         docker = self.get_docker_status(ip)
         has_lic = bool(lic.get("has_license"))
+        lic_valid = bool(lic.get("license_valid"))
         ctrl_on = bool(proc.get("g1_ctrl_running"))
         lora_on = bool(proc.get("lora_recv_running"))
-        cont_on = bool((docker.get("data") or {}).get("is_container_running", True))
+        cont_on = bool((docker.get("data") or {}).get("is_container_running", False)) or (ctrl_on and lora_on)
+        udp_ok = bool((health.get("motion_udp") or {}).get("reachable"))
+        deployment_ready = bool(has_lic and lic_valid and cont_on and ctrl_on and lora_on)
         return {
             "ok": True, "connected": True, "transport": "WIFI_HTTP", "http_used": True,
             "host": ip, "port": use_port, "username": "http", "latency_ms": health.get("latency_ms", 0.0),
-            "first_time": not (has_lic and cont_on),
-            "has_license": has_lic, "license_valid": bool(lic.get("license_valid")),
+            "first_time": not deployment_ready, "deployment_ready": deployment_ready,
+            "udp_reachable": udp_ok,
+            "has_license": has_lic, "license_valid": lic_valid,
+            "machine_id": lic.get("machine_id", ""),
             "license_data": lic.get("license_data", {}),
             "is_container_running": cont_on, "is_ctrl_running": ctrl_on, "is_lora_running": lora_on,
-            "auto_detecting": False, "auto_status_msg": f"Wi-Fi HTTP 在线 ({ip}:{use_port})",
+            "auto_detecting": False, "auto_status_msg": "设备在线",
         }
 
     def get_license_status(self, robot_ip: str = "") -> Dict[str, Any]:
@@ -554,24 +642,26 @@ class HttpLowerBridge:
         resp = self.client.fetch_license_status(ip, port=use_port)
         license_data = resp.data
         has_license = bool(license_data.get("present"))
-        # W-4: license_valid 不再降级为文件存在性——取实机机器码 digest 与授权 machine_id_prefix 前缀比对
+        # W-4: license_valid 不再降级为文件存在性——取实机机器码与授权 machine_id / prefix 比对
         license_valid = False
+        actual_mid = ""
         msg = resp.message
         if has_license:
-            prefix = str(license_data.get("machine_id_prefix", "")).strip()
+            lic_mid = str(license_data.get("machine_id") or license_data.get("machine_id_prefix") or "").strip().lower()
             mid_resp = self.client.fetch_machine_id(ip, port=use_port)
-            digest = str(mid_resp.data.get("digest", "")).strip() if mid_resp.ok else ""
-            if digest and prefix and digest.lower().startswith(prefix.lower()):
+            actual_mid = str(mid_resp.data.get("machine_id") or mid_resp.data.get("digest") or "").strip().lower() if mid_resp.ok else ""
+            if actual_mid and lic_mid and (actual_mid == lic_mid or actual_mid.startswith(lic_mid) or lic_mid.startswith(actual_mid)):
                 license_valid = True
-            elif not digest:
+            elif not actual_mid:
                 msg = f"{msg}；机器码不可得，无法核验授权有效性"
-            elif not prefix:
-                msg = f"{msg}；授权文件缺少机器码前缀，无法核验授权有效性"
+            elif not lic_mid:
+                msg = f"{msg}；授权文件缺少机器码，无法核验授权有效性"
             else:
                 msg = f"{msg}；实机机器码与授权不匹配，授权未生效"
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "connected": resp.status_code > 0,
             "has_license": has_license, "license_valid": license_valid,
+            "machine_id": actual_mid,
             "license_data": license_data, "msg": msg,
         }
 

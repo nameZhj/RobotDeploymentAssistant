@@ -91,12 +91,16 @@ class RobotHttpSystemMixin:
             return RobotHttpResponse(False, 0, url, {}, f"PCD 下载失败: {ex}")
 
     def upload_slam_pcd(
-        self, robot_ip: str, pcd_path: Path, restart_localization: bool = False, port: int | None = None,
+        self, robot_ip: str, pcd_path: Path, restart_localization: bool = False, activate: bool = False, port: int | None = None,
     ) -> RobotHttpResponse:
         if not pcd_path.exists():
             return RobotHttpResponse(False, 0, "", {}, f"本地 PCD 不存在: {pcd_path}")
         raw = pcd_path.read_bytes()
-        url = f"{self._base(robot_ip, port)}/api/v1/slam/map/upload?filename={quote(pcd_path.name)}&restart_localization={'1' if restart_localization else '0'}"
+        url = (
+            f"{self._base(robot_ip, port)}/api/v1/slam/map/upload?filename={quote(pcd_path.name)}"
+            f"&restart_localization={'1' if restart_localization else '0'}"
+            f"&activate={'1' if activate else '0'}"
+        )
         req = urlrequest.Request(url, data=raw, headers={"Content-Type": "application/octet-stream"}, method="POST")
         try:
             with self._opener.open(req, timeout=max(15.0, self._timeout() * 3.0)) as resp:
@@ -106,3 +110,51 @@ class RobotHttpSystemMixin:
             return RobotHttpResponse(False, int(ex.code), url, {}, f"HTTP {ex.code}: {ex.read().decode('utf-8', errors='ignore')}")
         except Exception as ex:
             return RobotHttpResponse(False, 0, url, {}, f"PCD 上传失败: {ex}")
+
+    def activate_slam_map(
+        self, robot_ip: str, map_name: str = "", remote_path: str = "",
+        restart_localization: bool | None = None, port: int | None = None,
+    ) -> RobotHttpResponse:
+        payload: Dict[str, Any] = {"map_name": map_name, "path": remote_path}
+        if restart_localization is not None:
+            payload["restart_localization"] = bool(restart_localization)
+        return self._request_json("POST", robot_ip, "/api/v1/slam/map/activate", payload=payload, port=port)
+
+    def wifi_status(self, robot_ip: str, ifname: str = "wlan0", port: int | None = None) -> RobotHttpResponse:
+        return self._request_json("GET", robot_ip, f"/api/v1/wifi/status?ifname={quote(ifname or 'wlan0')}", port=port)
+
+    def wifi_scan(
+        self, robot_ip: str, ifname: str = "wlan0", rescan: str = "yes", port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "GET", robot_ip,
+            f"/api/v1/wifi/scan?ifname={quote(ifname or 'wlan0')}&rescan={quote(rescan or 'yes')}",
+            port=port,
+        )
+
+    def wifi_connect(
+        self, robot_ip: str, ssid: str, password: str = "", ifname: str = "wlan0",
+        ipv4: Dict[str, Any] | None = None, port: int | None = None,
+    ) -> RobotHttpResponse:
+        payload: Dict[str, Any] = {"ssid": ssid, "password": password, "ifname": ifname or "wlan0"}
+        if ipv4:
+            payload["ipv4"] = ipv4
+        return self._request_json("POST", robot_ip, "/api/v1/wifi/connect", payload=payload, port=port)
+
+    def wifi_set_ipv4(
+        self, robot_ip: str, method: str = "manual", address: str = "",
+        netmask: str = "255.255.255.0", gateway: str = "", dns: str = "",
+        ifname: str = "wlan0", port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/wifi/ipv4",
+            payload={
+                "ifname": ifname or "wlan0",
+                "method": method,
+                "address": address,
+                "netmask": netmask,
+                "gateway": gateway,
+                "dns": dns,
+            },
+            port=port,
+        )

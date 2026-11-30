@@ -40,7 +40,7 @@ class TrackEntity:
     name: str = ""
     target_id: str = ""
     robot_id: str = ""
-    robot_ip: str = "192.168.123.101"
+    robot_ip: str = ""
     robot_model: str = "G1-29DOF"
     color_hex: str = ""
     init_x: float = 0.0

@@ -12,55 +12,32 @@ from src.core.event_bus import StudioEvent, StudioEventBus, get_event_bus
 from src.core.settings import get_settings
 from src.core.undo_stack import StudioUndoStack
 from src.domain import (
-    ActionEntity,
-    InitPointConfig,
-    PcdMapEntity,
-    SceneEntity,
-    TaskEntity,
-    TimelineBlockEntity,
-    TrackEntity,
-    TrajectoryEntity,
-    TrajectoryGroupEntity,
+    ActionEntity, InitPointConfig, PcdMapEntity, SceneEntity, TaskEntity,
+    TimelineBlockEntity, TrackEntity, TrajectoryEntity, TrajectoryGroupEntity,
 )
+from src.math.map_stage_transform import MapStageTransform, resolve_active_map_transform
 from src.math.trajectory_sampler import evaluate_trajectory_pose, sample_trajectory_50fps
 from src.persistence import (
-    ActionRepository,
-    CsvPointCodec,
-    MapFragmentRepository,
-    SceneTaskRepository,
-    StudioDatabase,
-    TrajectoryRepository,
-    StudioJsonCodec,
-    get_database,
+    ActionRepository, CsvPointCodec, MapFragmentRepository, SceneTaskRepository,
+    StudioDatabase, TrajectoryRepository, StudioJsonCodec, get_database,
 )
 from src.protocol import (
-    AuthorityStateMachine,
-    HttpCallbackListener,
-    HttpTrajectoryClient,
-    RobotHttpClient,
-    RobotHttpResponse,
-    SlamMappingClient,
+    AuthorityStateMachine, HttpCallbackListener, HttpTrajectoryClient,
+    RobotHttpClient, RobotHttpResponse, SlamMappingClient,
 )
+from src.services.fleet_ip_sync import sync_studio_tracks_from_fleet
+from src.services.live_pose_store import LiveRobotPoseStore
+from src.services.studio_show_ops import launch_show_chains_http_op, pause_show_chains_http_op, resume_show_chains_http_op
 from src.services.studio_http_ops import (
-    barrier_task_chains_http_op,
-    compile_and_upload_chains_http_op,
-    dispatch_command_http_op,
-    dispatch_targets_http_op,
-    fleet_health_op,
-    start_task_chains_http_op,
-    stop_all_robots_to_origin_http_op,
-    sync_actions_from_http_op,
+    barrier_task_chains_http_op, compile_and_upload_chains_http_op, dispatch_command_http_op,
+    dispatch_targets_http_op, fleet_health_op, start_task_chains_http_op,
+    stop_all_robots_to_origin_http_op, sync_actions_from_http_op,
 )
+from src.services.timeline_reorder_ops import commit_track_layout_change_op
 from src.services.studio_state_ops import (
-    apply_settings_update_op,
-    bind_trajectory_tracks_op,
-    clamp_robot_drag_xy_op,
-    commit_block_change_op,
-    delete_track_with_undo_op,
-    load_fragment_at_op,
-    sync_actions_from_serial_op,
-    upsert_track_validated_op,
-    validate_init_points_op,
+    apply_settings_update_op, bind_trajectory_tracks_op, clamp_robot_drag_xy_op,
+    commit_block_change_op, delete_track_with_undo_op, load_fragment_at_op,
+    sync_actions_from_serial_op, upsert_track_validated_op, validate_init_points_op,
 )
 
 
@@ -102,11 +79,14 @@ class StudioStateService:
         self.sampled_trajs: Dict[int, np.ndarray] = {}
         self.collisions: List[CollisionInterval] = []
         self.active_map: Optional[PcdMapEntity] = None
+        self._map_tf_cache: Dict[str, Any] = {}
+        self.live_poses = LiveRobotPoseStore(self)
         self.playhead_s: float = 0.0
         self.reload_all()
 
     def reload_all(self) -> None:
         """Refresh in-memory scene, task, tracks, blocks, trajectory samples, and collisions."""
+        sync_studio_tracks_from_fleet(self.db)
         self.scene = self.scene_repo.get_active_scene()
         self.task = self.scene_repo.get_active_task(self.scene.id or 1)
         tid = self.task.id or 1
@@ -116,7 +96,22 @@ class StudioStateService:
         self.trajectories = {t.id: t for t in all_trajs if t.id is not None}
         self._rebuild_sampled_trajs()
         self.active_map = self.map_repo.get_map(self.scene.active_map_id) if self.scene.active_map_id else None
+        self._map_tf_cache.clear()
         self.recompute_collisions()
+
+    def get_map_stage_transform(self) -> MapStageTransform:
+        """Return cached bidirectional ROS <-> Stage transform for the active map."""
+        return resolve_active_map_transform(self.active_map, self._map_tf_cache)
+
+    def ros_pose_to_stage(self, x: float, y: float, z: float = 0.0, yaw: float = 0.0, quat: Optional[Any] = None) -> Tuple[float, float, float]:
+        """Convert real ROS map pose into calibrated stage pose."""
+        return self.get_map_stage_transform().ros_pose_to_stage(x, y, z, yaw, quat)
+
+    def stage_pose_to_ros(self, x: float, y: float, yaw: float = 0.0, target_id: Optional[str] = None, leveled_z: Optional[float] = None) -> Tuple[float, float, float]:
+        """Convert stage pose (trajectories, origin, goals, initial pose) back into ROS map frame."""
+        tf = self.get_map_stage_transform()
+        lz = float(leveled_z) if leveled_z is not None else float(self.live_poses.get_robot_leveled_z(target_id=target_id, tf=tf) or 0.0)
+        return tf.stage_pose_to_ros(x, y, yaw, leveled_z=lz)
 
     def _rebuild_sampled_trajs(self) -> None:
         self.sampled_trajs.clear()
@@ -176,7 +171,8 @@ class StudioStateService:
         return None
 
     def notify(self, message: str, tone: str = "info") -> None:
-        self.bus.publish(StudioEvent.STATUS_NOTIFICATION, {"text": message, "tone": tone})
+        from src.ui.mapping.nav_relocalize_helper import sanitize_user_notice
+        self.bus.publish(StudioEvent.STATUS_NOTIFICATION, {"text": sanitize_user_notice(message), "tone": tone})
 
     def list_groups(self) -> List[TrajectoryGroupEntity]:
         return self.traj_repo.list_groups(self.scene.id or 1)
@@ -193,10 +189,11 @@ class StudioStateService:
     def delete_track_with_undo(self, track_id: int) -> Optional[str]:
         return delete_track_with_undo_op(self, track_id)
 
-    def commit_block_change(
-        self, before: Optional[TimelineBlockEntity], after: Optional[TimelineBlockEntity], description: str
-    ) -> Optional[TimelineBlockEntity]:
+    def commit_block_change(self, before: Optional[TimelineBlockEntity], after: Optional[TimelineBlockEntity], description: str) -> Optional[TimelineBlockEntity]:
         return commit_block_change_op(self, before, after, description)
+
+    def commit_track_layout_change(self, before_blocks: List[TimelineBlockEntity], after_blocks: List[TimelineBlockEntity], description: str) -> List[TimelineBlockEntity]:
+        return commit_track_layout_change_op(self, before_blocks, after_blocks, description)
 
     def load_fragment_at(self, fragment_id: int, insert_time_s: float) -> int:
         return load_fragment_at_op(self, fragment_id, insert_time_s)
@@ -229,6 +226,15 @@ class StudioStateService:
     def start_task_chains_http(self, run_id: str = "9001") -> List[Dict[str, Any]]:
         return start_task_chains_http_op(self, run_id=run_id)
 
+    def launch_show_chains_http(self, plan_id: str = "8001", run_id: str = "9001") -> List[Dict[str, Any]]:
+        return launch_show_chains_http_op(self, plan_id=plan_id, run_id=run_id)
+
+    def pause_show_chains_http(self) -> List[Dict[str, Any]]:
+        return pause_show_chains_http_op(self)
+
+    def resume_show_chains_http(self) -> List[Dict[str, Any]]:
+        return resume_show_chains_http_op(self)
+
     def barrier_task_chains_http(self, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]:
         return barrier_task_chains_http_op(self, run_id, barrier_id)
 
@@ -241,8 +247,8 @@ class StudioStateService:
         """Blocking parallel /api/v1/health probe of all tracks (call from a background task)."""
         return fleet_health_op(self, timeout_s=timeout_s)
 
-    def stop_all_robots_and_return_origin_http(self) -> List[Dict[str, Any]]:
-        return stop_all_robots_to_origin_http_op(self)
+    def stop_all_robots_and_return_origin_http(self, return_to_origin: bool = False) -> List[Dict[str, Any]]:
+        return stop_all_robots_to_origin_http_op(self, return_to_origin=return_to_origin)
 
     def set_trajectory_visibility(self, traj_id: int, visible: bool) -> None:
         traj = self.trajectories.get(traj_id) or self.traj_repo.get_trajectory(traj_id)

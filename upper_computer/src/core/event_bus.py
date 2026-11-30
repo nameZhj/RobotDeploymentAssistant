@@ -30,7 +30,9 @@ class StudioEvent(str, Enum):
     INIT_POINTS_UPDATED = "init_points_updated"
     MAP_LOADED = "map_loaded"
     MAP_LIST_UPDATED = "map_list_updated"
+    LIVE_POSE_UPDATED = "live_pose_updated"
     ROBOT_TELEMETRY_UPDATED = "robot_telemetry_updated"
+    GLOBAL_STATUS_UPDATED = "global_status_updated"
     STATUS_NOTIFICATION = "status_notification"
     PAGE_NAVIGATION_REQUESTED = "page_navigation_requested"
 

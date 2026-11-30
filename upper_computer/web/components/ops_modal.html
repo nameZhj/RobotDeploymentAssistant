@@ -14,13 +14,20 @@
       <button class="ops-modal-close" id="btn-close-ops-modal" title="关闭运维与调试中心 (Esc)">✕</button>
     </div>
 
-    <!-- 弹窗主体：左侧菜单栏 + 右侧内容区 (保持原样式) -->
+    <!-- 弹窗主体：左侧菜单栏 + 右侧内容区 -->
     <div class="ops-modal-body">
-      <!-- 左侧菜单栏 -->
       <nav class="ops-sidebar-tabs">
-        <button class="ops-tab-btn tab-btn active" data-tab="tab-network">
+        <button class="ops-tab-btn tab-btn active" data-tab="tab-robots">
+          <span class="tab-icon">🤖</span>
+          <span>机器人管理</span>
+        </button>
+        <button class="ops-tab-btn tab-btn" data-tab="tab-network">
           <span class="tab-icon">🌐</span>
-          <span>网络与 License 管理</span>
+          <span>网络管理</span>
+        </button>
+        <button class="ops-tab-btn tab-btn" data-tab="tab-license">
+          <span class="tab-icon">🔑</span>
+          <span>License 管理</span>
         </button>
         <button class="ops-tab-btn tab-btn" data-tab="tab-image">
           <span class="tab-icon">💃</span>
@@ -40,10 +47,10 @@
         </button>
       </nav>
 
-      <!-- 右侧主体内容容器 -->
       <div class="ops-content-container">
-
+        {% include 'components/ops_tabs/tab_robots.html' %}
         {% include 'components/ops_tabs/tab_network.html' %}
+        {% include 'components/ops_tabs/tab_license.html' %}
         {% include 'components/ops_tabs/tab_precheck.html' %}
         {% include 'components/ops_tabs/tab_image.html' %}
         {% include 'components/ops_tabs/tab_logs.html' %}

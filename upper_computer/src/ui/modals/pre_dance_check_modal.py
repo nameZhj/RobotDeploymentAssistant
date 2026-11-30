@@ -8,14 +8,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidgetItem, QWidget
 
-from src.core.settings import get_settings, save_settings
+from src.network.network_constants import get_default_http_port
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.robot_http_client import RobotHttpResponse
 from src.protocol.timeline_lrmp_compiler import TimelineLrmpCompiler
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.u_buttons import UBadge, UButton
 from src.ui.design_system.u_dialog import UDialog
-from src.ui.design_system.u_inputs import UInputNumber
 from src.ui.design_system.u_panels import UTable
 
 
@@ -32,7 +32,7 @@ class PreDanceCheckModal(UDialog):
             confirm_text="关闭",
             cancel_text="",
             parent=parent,
-            help_text="校验轨道 Wi-Fi IP、碰撞净空与任务链节点完整性；支持在线检测 HTTP/ROS 状态并一键下发。",
+            help_text="检查机器人连接、安全间距与任务链完整性；支持一键检测在线状态并下发。",
         )
         self.state = state
 
@@ -40,21 +40,16 @@ class PreDanceCheckModal(UDialog):
         passed_all = all(ok for _, ok, _ in checks)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("审计结论:", self))
-        self.badge = UBadge("通过 · 允许下发" if passed_all else "存在异常/缺轨道", tone="ok" if passed_all else "danger", parent=self)
+        top.addWidget(QLabel("检查结果:", self))
+        self.badge = UBadge("通过 · 可下发" if passed_all else "存在异常/缺轨道", tone="ok" if passed_all else "danger", parent=self)
         top.addWidget(self.badge)
         top.addStretch(1)
 
-        cfg = get_settings().virtual_interfaces
-        self.port_spin = UInputNumber(float(cfg.http_default_port), 80, 65535, 1, 0, "端口", self)
-        self.port_spin.setFixedWidth(120)
-        top.addWidget(self.port_spin)
-
-        self.probe_btn = UButton("检测在线 (HTTP/ROS)", variant="default", size="sm", icon_name="refresh", parent=self)
+        self.probe_btn = UButton("检测在线状态", variant="default", size="sm", icon_name="refresh", parent=self)
         self.probe_btn.clicked.connect(self.run_online_health_check)
         top.addWidget(self.probe_btn)
 
-        self.push_btn = UButton("下发全队任务链 (HTTP)", variant="primary", size="sm", icon_name="upload", parent=self)
+        self.push_btn = UButton("下发全队任务链", variant="primary", size="sm", icon_name="upload", parent=self)
         self.push_btn.clicked.connect(self._push_cluster)
         top.addWidget(self.push_btn)
         self.body_layout.addLayout(top)
@@ -85,12 +80,12 @@ class PreDanceCheckModal(UDialog):
         action_cnt = sum(1 for b in active_nodes if b.block_type == "action")
         n_coll = len(self.state.collisions)
         rows = [
-            ("Wi-Fi IP 配置完整性", not missing_ip, "全部轨道已配置无线 IP" if not missing_ip else f"缺少 IP: {', '.join(missing_ip)}"),
+            ("设备连接配置", not missing_ip, "全部轨道已配置连接地址" if not missing_ip else f"缺少设备地址: {', '.join(missing_ip)}"),
             ("集群空间安全距离", n_coll == 0, f"检测到 {n_coll} 处碰撞风险区间" if n_coll else "全时段安全无碰撞"),
             ("任务链节点合法性", report.passed, "; ".join(report.issues) if report.issues else f"共 {len(active_nodes)} 个任务链节点校验通过"),
         ]
         if action_cnt > 0:
-            rows.append(("动作槽位提示", True, f"含 {action_cnt} 个舞蹈动作节点（下位机经本机 UDP 运控桥下发）"))
+            rows.append(("动作槽位提示", True, f"含 {action_cnt} 个舞蹈动作节点"))
         if report.warnings:
             rows.append(("编排提示", True, "; ".join(report.warnings)))
         return rows
@@ -100,7 +95,7 @@ class PreDanceCheckModal(UDialog):
         if not self.state.tracks:
             self.state.notify("暂无真实机器人轨道可检测", "warn")
             return None
-        self._persist_port()
+
         def _probe_bg() -> Dict[str, RobotHttpResponse]:
             results = self.state.fleet_health()
             pending = [
@@ -110,21 +105,29 @@ class PreDanceCheckModal(UDialog):
                 and not (isinstance(r.data.get("motion_udp"), dict) and r.data["motion_udp"].get("reachable") is True)
             ]
             if pending:
+                reg = get_fleet_registry()
+
                 def _probe_one(tr):
                     tid = tr.target_id.upper()
-                    pr = self.state.http_rpc.probe_motion(tr.robot_ip, target_id=tid)
-                    return tid, (self.state.http_rpc.health(tr.robot_ip) if pr.ok else None)
+                    ip, port = reg.resolve_endpoint(tid, tr.robot_ip, allow_active_fallback=False)
+                    if not ip:
+                        return tid, None
+                    pr = self.state.http_rpc.probe_motion(ip, target_id=tid, port=port)
+                    return tid, (self.state.http_rpc.health(ip, port=port) if pr.ok else None)
+
                 with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
                     for tid, fresh in pool.map(_probe_one, pending):
                         if fresh is not None:
                             results[tid] = fresh
             return results
+
         return run_in_background(
             _probe_bg,
             on_done=self._on_health_done,
             busy_widgets=[self.probe_btn],
-            busy_text="正在后台检测全队 HTTP / ROS / 运控 UDP 状态...",
+            busy_text="正在检测机器人在线状态...",
             notifier=self.state.notify,
+            button_labels={self.probe_btn: "检测中..."},
         )
 
     def _on_health_done(self, results: Dict[str, RobotHttpResponse]) -> int:
@@ -135,23 +138,21 @@ class PreDanceCheckModal(UDialog):
             if resp and resp.ok:
                 ok_cnt += 1
                 ros_ok = bool(resp.data.get("ros_master_reachable", False))
-                nav_ok = bool(resp.data.get("navctl_available", False))
                 udp_en = bool(resp.data.get("motion_udp_enabled", False))
                 udp_info = resp.data.get("motion_udp") if isinstance(resp.data.get("motion_udp"), dict) else {}
                 udp_reach = udp_info.get("reachable")
-                udp_txt = "可达" if udp_reach is True else ("超时/未连接" if udp_en else "未启用")
+                motion_txt = "正常" if (not udp_en or udp_reach is True) else "未响应"
                 locked = bool(resp.data.get("safety_locked", False))
                 faults = [f for f in (resp.data.get("active_faults") or []) if isinstance(f, dict)]
-                fault_txt = ", ".join(f"{f.get('level','')}:{f.get('code','')}" for f in faults) or "无"
-                mode_txt = f"{resp.data.get('motion_state') or '-'}/{resp.data.get('nav_input') or '-'}"
+                fault_txt = "有告警" if faults else "无"
                 row_ok = ros_ok and (not locked) and (not udp_en or udp_reach is True)
                 rows.append((
-                    f"在线检测 {tr.target_id} ({tr.robot_ip})",
+                    f"在线检测 {tr.name} [{tr.target_id}]",
                     row_ok,
-                    f"HTTP在线 | ROS:{'可达' if ros_ok else '不可达'} | navctl:{'可用' if nav_ok else '不可用'} | 运控UDP:{udp_txt} | 姿态:{mode_txt} | 故障:{fault_txt}",
+                    f"在线 | 定位:{'就绪' if ros_ok else '待启动'} | 运控:{motion_txt} | 告警:{fault_txt}",
                 ))
             else:
-                rows.append((f"在线检测 {tr.target_id} ({tr.robot_ip or '未设IP'})", False, resp.message if resp else "未配置 IP"))
+                rows.append((f"在线检测 {tr.name} [{tr.target_id}]", False, "未连接或离线"))
         self._fill_checks(rows)
         all_ok = all(ok for _, ok, _ in rows)
         if all_ok:
@@ -163,33 +164,27 @@ class PreDanceCheckModal(UDialog):
         else:
             self.badge.setText(f"在线 {ok_cnt}/{len(self.state.tracks)}")
             self.badge.set_tone("warn")
-        self.state.notify(f"设备在线预检完成: {ok_cnt}/{len(self.state.tracks)} 台 HTTP 可达", "ok" if ok_cnt == len(self.state.tracks) else "warn")
+        self.state.notify(f"设备在线预检完成: {ok_cnt}/{len(self.state.tracks)} 台在线", "ok" if ok_cnt == len(self.state.tracks) else "warn")
         return ok_cnt
-
-    def _persist_port(self) -> None:
-        root_cfg = get_settings()
-        root_cfg.virtual_interfaces.http_default_port = int(self.port_spin.value())
-        root_cfg.virtual_interfaces.http_upload_virtual_fallback = False
-        save_settings(root_cfg)
 
     def _push_cluster(self) -> Optional[TaskHandle]:
         if not self.state.tracks:
-            self.state.notify("暂无真实机器人轨道，无法下发 HTTP 任务链", "warn")
+            self.state.notify("暂无真实机器人轨道，无法下发任务链", "warn")
             return None
-        self._persist_port()
         return run_in_background(
             lambda: self.state.compile_and_upload_chains_http(prep=False),
             on_done=self._on_push_done,
             busy_widgets=[self.push_btn],
-            busy_text=f"正在后台向 {len(self.state.tracks)} 台机器人下发任务链 (Wi-Fi HTTP)...",
+            busy_text=f"正在向 {len(self.state.tracks)} 台机器人下发任务链...",
             notifier=self.state.notify,
+            button_labels={self.push_btn: "下发中..."},
         )
 
     def _on_push_done(self, results: List[Dict[str, Any]]) -> None:
         self.table.setRowCount(len(results))
         for r, rec in enumerate(results):
-            self.table.setItem(r, 0, QTableWidgetItem(f"{rec['target_id']} ({rec['robot_ip']})"))
-            self.table.setItem(r, 1, QTableWidgetItem("成功 [Wi-Fi HTTP]" if rec["upload_ok"] else "失败 [Wi-Fi HTTP]"))
-            self.table.setItem(r, 2, QTableWidgetItem(str(rec["message"])))
+            self.table.setItem(r, 0, QTableWidgetItem(f"机器人 {rec['target_id']}"))
+            self.table.setItem(r, 1, QTableWidgetItem("成功" if rec["upload_ok"] else "失败"))
+            self.table.setItem(r, 2, QTableWidgetItem("任务链已接收" if rec["upload_ok"] else "发送失败，请检查网络连接"))
         ok_cnt = sum(1 for r in results if r["upload_ok"])
-        self.state.notify(f"Wi-Fi HTTP 任务链下发完成：{ok_cnt}/{len(results)} 台成功", "ok" if ok_cnt == len(results) else "warn")
+        self.state.notify(f"任务链下发完成：{ok_cnt}/{len(results)} 台成功", "ok" if ok_cnt == len(results) else "warn")

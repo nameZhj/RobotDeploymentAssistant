@@ -23,7 +23,7 @@ from src.viewport3d.robot_render_style import (
     collect_robot_label, draw_ground_positioning_ring, draw_robot_id_labels,
     draw_stage_grid, robot_link_material, robot_link_style,
 )
-from src.viewport3d.stage_scene_layers import draw_live_nav_3d, draw_trajectories, load_calibrated_map_cloud
+from src.viewport3d.stage_scene_layers import collect_viewport_robots, draw_live_nav_3d, draw_trajectories, load_calibrated_map_cloud
 from src.viewport3d.stl_vbo_cache import PointCloudVbo, StlGpuVboPool, StlVboCache
 
 try:
@@ -56,6 +56,8 @@ class StageViewport3D(QOpenGLWidget):
         self._pcd_rgb: Optional[np.ndarray] = None
         self._live_pose: Optional[Tuple[float, float, float]] = None
         self._live_path: list = []
+        self.live_only_mode: bool = False
+        self.show_trajectories: bool = True
         self._cloud_vbo = PointCloudVbo()
         self._id_labels: List[Tuple] = []
         self._gl_cleanup_connected: bool = False
@@ -206,8 +208,10 @@ class StageViewport3D(QOpenGLWidget):
 
         draw_stage_grid(GL, float(self.state.scene.stage_width or 12.0), float(self.state.scene.stage_height or 8.0))
         self._draw_point_cloud()
-        draw_trajectories(GL, self.state, _hex_rgb)
-        draw_live_nav_3d(GL, self._live_pose, self._live_path)
+        if self.show_trajectories:
+            draw_trajectories(GL, self.state, _hex_rgb)
+        live_ring = None if (self.live_only_mode and self._motion_ctrl.live_poses) else self._live_pose
+        draw_live_nav_3d(GL, live_ring, self._live_path)
         self._draw_robots(view_mat, (ex, ey), dpr)
         self._shader.end(GL)
         if hasattr(GL, "glBindBuffer"):
@@ -231,20 +235,7 @@ class StageViewport3D(QOpenGLWidget):
         t, now_mono = self.state.playhead_s, time.monotonic()
         self._id_labels = []
         colliding_names: Set[str] = {n for c in self.state.collisions if c.start_time <= t <= c.end_time for n in (c.track_a, c.track_b)}
-        solved = []
-        for track in self.state.tracks:
-            tid = track.target_id.upper()
-            live_p = self._motion_ctrl.live_poses.get(tid)
-            live_st = self._motion_ctrl.live_states.get(tid, {})
-            if live_p is not None:
-                x, y, yaw = live_p
-                rz, joints, rquat, tag = self._motion_ctrl.resolve_live_motion(tid, now_mono)
-                is_fault = bool(live_st.get("fault")) or track.name in colliding_names
-            else:
-                x, y, yaw = self.state.evaluate_robot_pose(track, t)
-                rz, joints, rquat, tag = self._motion_ctrl.resolve_timeline_motion(self.state, track, t)
-                is_fault = track.name in colliding_names
-            solved.append((track.target_id, x, y, yaw, _hex_rgb(track.color_hex), is_fault, tag, self._kinematics.solve_fk(x, y, yaw, rz, joints, rquat)))
+        solved = collect_viewport_robots(self.state, self._motion_ctrl, self._kinematics, _hex_rgb, now_mono, colliding_names, self.live_only_mode)
 
         use_shader = self._shader.begin(GL, view_mat)
         if not use_shader:

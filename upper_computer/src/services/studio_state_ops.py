@@ -9,10 +9,12 @@ import math
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from src.core.event_bus import StudioEvent
+from src.core.paths import get_paths
 from src.core.settings import get_settings, save_settings
 from src.core.undo_stack import CallableUndoCommand
 from src.domain.timeline_entities import TimelineBlockEntity
 from src.domain.track_entities import TrackEntity
+from src.network.robot_fleet_registry import get_fleet_registry
 
 if TYPE_CHECKING:
     from src.services.studio_state_service import StudioStateService
@@ -22,7 +24,7 @@ def upsert_track_validated_op(svc: StudioStateService, track: TrackEntity) -> Tr
     """Validate uniqueness of track_no, target_id, and physical non-collision radius before saving."""
     tid_norm = track.target_id.strip().upper()
     if not tid_norm:
-        raise ValueError("LRMP 目标符不能为空")
+        raise ValueError("机器人编号不能为空")
     track.target_id = tid_norm
     min_dist = float(get_settings().stage_defaults.safety_distance_m)
     for existing in svc.tracks:
@@ -31,14 +33,28 @@ def upsert_track_validated_op(svc: StudioStateService, track: TrackEntity) -> Tr
         if existing.track_no == track.track_no:
             raise ValueError(f"轨道序号 {track.track_no} 已被 {existing.name} 占用")
         if existing.target_id.upper() == tid_norm:
-            raise ValueError(f"LRMP 目标符 [{tid_norm}] 已被 {existing.name} 占用")
+            raise ValueError(f"机器人编号 [{tid_norm}] 已被 {existing.name} 占用")
         dist = math.hypot(track.init_x - existing.init_x, track.init_y - existing.init_y)
         if dist < min_dist - 1e-6:
-            raise ValueError(
-                f"初始位置 ({track.init_x:.2f}, {track.init_y:.2f}) 与 [{existing.name}] 发生体积碰撞 "
-                f"(距离 {dist:.2f}m < 安全阈值 {min_dist:.2f}m)"
-            )
+            raise ValueError(f"初始位置 ({track.init_x:.2f}, {track.init_y:.2f}) 与 [{existing.name}] 发生体积碰撞 (距离 {dist:.2f}m < 安全阈值 {min_dist:.2f}m)")
+    old_tid = ""
+    if track.id is not None:
+        with svc.db.session() as conn:
+            prev_row = conn.execute("SELECT target_id FROM tracks WHERE id=?", (track.id,)).fetchone()
+            old_tid = str(prev_row["target_id"] or "").strip().upper() if prev_row else ""
     saved = svc.scene_repo.upsert_track(track)
+    try:
+        if svc.db.db_path.resolve() == get_paths().db_path.resolve():
+            reg = get_fleet_registry()
+            if old_tid and old_tid != saved.target_id:
+                carried_port = reg.get_port_map().get(old_tid) or next((r.get("port") for r in reg.get_robots() if r.get("id") == old_tid and r.get("port")), None)
+                reg.remove_endpoint(old_tid, sync_studio_db=False)
+                if saved.robot_ip:
+                    reg.upsert_endpoint(saved.target_id, saved.robot_ip, port=carried_port, sync_studio_db=False)
+            elif saved.robot_ip or saved.target_id in reg.get_ip_map():
+                reg.upsert_endpoint(saved.target_id, saved.robot_ip, sync_studio_db=False)
+    except OSError:
+        pass
     svc.reload_all()
     svc.bus.publish(StudioEvent.TRACKS_UPDATED, saved.id)
     return saved
@@ -52,12 +68,13 @@ def delete_track_with_undo_op(svc: StudioStateService, track_id: int) -> Optiona
     snap_track = copy.deepcopy(target)
     snap_blocks = [copy.deepcopy(b) for b in svc.blocks if b.track_id == track_id]
     holder = {"cur_track_id": track_id}
+    from src.services.fleet_ip_sync import sync_fleet_track_deletion
 
     def _redo() -> None:
         svc.scene_repo.delete_track(holder["cur_track_id"])
+        sync_fleet_track_deletion(svc, snap_track, False)
         svc.reload_all()
-        svc.bus.publish(StudioEvent.TRACKS_UPDATED, None)
-        svc.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
+        svc.bus.publish(StudioEvent.TRACKS_UPDATED, None); svc.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
 
     def _undo() -> None:
         restored = copy.deepcopy(snap_track)
@@ -66,12 +83,11 @@ def delete_track_with_undo_op(svc: StudioStateService, track_id: int) -> Optiona
         holder["cur_track_id"] = new_tr.id or 0
         for blk in snap_blocks:
             rb = copy.deepcopy(blk)
-            rb.id = None
-            rb.track_id = holder["cur_track_id"]
+            rb.id, rb.track_id = None, holder["cur_track_id"]
             svc.scene_repo.upsert_block(rb)
+        sync_fleet_track_deletion(svc, snap_track, True)
         svc.reload_all()
-        svc.bus.publish(StudioEvent.TRACKS_UPDATED, new_tr.id)
-        svc.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
+        svc.bus.publish(StudioEvent.TRACKS_UPDATED, new_tr.id); svc.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
 
     svc.undo_stack.push(CallableUndoCommand(f"删除轨道 {snap_track.name}", _redo, _undo), execute_redo=True)
     return snap_track.name
@@ -116,18 +132,20 @@ def commit_block_change_op(
 
 def load_fragment_at_op(svc: StudioStateService, fragment_id: int, insert_time_s: float) -> int:
     """Instantiate saved TimelineFragmentEntity blocks onto matching tracks starting at insert_time_s."""
+    from src.persistence.studio_json_codec import unpack_fragment_items
     frags = svc.map_repo.list_fragments(svc.scene.id or 1)
     frag = next((f for f in frags if f.id == fragment_id), None)
     if frag is None:
         return 0
-    raw_items = list(frag.payload.get("trackState", []))
+    raw_items = unpack_fragment_items(frag.payload)
     by_no = {t.track_no: t for t in svc.tracks}
+    by_tid = {t.target_id.upper(): t for t in svc.tracks if t.target_id}
     inserted = 0
     created_ids: list[int] = []
     snapshots: list[TimelineBlockEntity] = []
     for item in raw_items:
         rno = int(item.get("robotId", 1))
-        tr = by_no.get(rno) or (svc.tracks[0] if svc.tracks else None)
+        tr = by_tid.get(str(item.get("targetId", "")).upper()) or by_no.get(rno) or (svc.tracks[0] if svc.tracks else None)
         if tr is None:
             continue
         btype = str(item.get("type", "action"))

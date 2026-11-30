@@ -5,6 +5,8 @@ import threading
 import logging
 from typing import Callable, Optional, Tuple, Dict, Any
 
+from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
+
 try:
     import paramiko
 except ImportError:
@@ -18,7 +20,7 @@ class SSHManager:
     """SSH & SFTP 管理类，负责与宇树机器人进行通信与文件传输"""
 
     def __init__(self):
-        self.host = "192.168.123.164"
+        self.host = WIRED_DEFAULT_ROBOT_IP
         self.port = 22
         # W-7: 不再内置默认凭据 unitree/123，凭据必须由用户显式提供（/api/connect 或凭据存储）
         self.username = ""
@@ -41,17 +43,34 @@ class SSHManager:
             "error_msg": "",
         }
 
-    def set_credentials(self, host: str = "192.168.123.164", port: int = 22, username: str = "", password: str = ""):
-        self.host = host.strip()
-        self.port = int(port)
-        self.username = username.strip()
+    def set_credentials(self, host: str = WIRED_DEFAULT_ROBOT_IP, port: int = 22, username: str = "", password: str = ""):
+        new_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
+        new_port = int(port or 22)
+        new_user = (username or "").strip()
+        changed = (new_host != self.host) or (new_port != self.port) or (new_user != self.username) or (password != self.password)
+        self.host = new_host
+        self.port = new_port
+        self.username = new_user
         self.password = password
+        if changed and (self._is_connected or self.client is not None):
+            self.disconnect()
 
     def connect(self, timeout: float = 4.0) -> Tuple[bool, str]:
         """建立 SSH 连接"""
         with self._lock:
             if self._is_connected and self.client:
-                return True, "已连接"
+                try:
+                    transport = self.client.get_transport()
+                    if transport and transport.is_active():
+                        return True, "已连接"
+                except Exception:
+                    pass
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                self.client = None
+                self._is_connected = False
 
             if paramiko is None:
                 return False, "Python 环境缺少 paramiko 库，请安装 paramiko"

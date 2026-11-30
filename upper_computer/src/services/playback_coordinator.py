@@ -78,7 +78,7 @@ class PlaybackCoordinator(QObject):
         self.stoppedToOrigin.emit()
         self.state.bus.publish(StudioEvent.PLAYBACK_STATE_CHANGED, False)
         self.state.bus.publish(StudioEvent.PLAYHEAD_MOVED, 0.0)
-        self.state.notify("已停止播放并复位到初始原点，回原点指令后台下发中", "info")
+        self.state.notify("已停止播放并下发原地驻停指令", "info")
 
     def replay(self) -> None:
         self.seek(0.0)

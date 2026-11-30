@@ -39,7 +39,7 @@ class VirtualInterfaceSettings:
     http_upload_timeout_s: float = 5.0
     http_default_port: int = 8090
     slam_stream_virtual_fallback: bool = False
-    slam_stream_default_port: int = 8091
+    slam_stream_default_port: int = 8090
 
 
 @dataclass

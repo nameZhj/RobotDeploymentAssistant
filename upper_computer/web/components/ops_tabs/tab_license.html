@@ -1,4 +1,71 @@
-<!-- ================================================================= -->
-<!-- 机器码与 License 模块已完整合并至 components/ops_tabs/tab_network.html (网络与 License 管理) -->
-<!-- 本文件作为模块化架构保留存量，提供向后兼容性与测试基线保护 -->
-<!-- ================================================================= -->
+      <!-- ======================================= -->
+      <!-- TAB: License 授权管理（独立面板） -->
+      <!-- ======================================= -->
+      <section class="tab-content-panel" id="tab-license">
+        <div class="ops-license-layout">
+          <div class="ops-col-caption"><span>🔑</span>硬件机器码与 License 授权管理</div>
+
+          <div class="ops-license-top-grid">
+            <!-- 卡片 1: 64 位硬件机器码 -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">
+                  <span>🔑 硬件机器码 (Machine ID)</span>
+                </div>
+                <div class="ops-btn-group">
+                  <button type="button" class="btn btn-primary btn-xs" onclick="TabLicense.copyMachineId()" title="复制机器码，用于申请 License">
+                    📋 复制
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="TabLicense.fetchMachineId()" title="重新从机器人读取机器码">
+                    🔄 重新读取
+                  </button>
+                </div>
+              </div>
+              <div id="tp-machine-id-val" class="ops-mono-value">
+                尚未读取，请点击重新读取
+              </div>
+              <div class="ops-empty-hint" style="margin-top: 8px;">
+                自动读取机器人授权信息，请保持目标机器人在线。
+              </div>
+            </div>
+
+            <!-- 卡片 2: License 授权文件导入与部署 -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">
+                  <span>📄 License 授权导入与部署</span>
+                </div>
+                <span class="card-badge">license.json</span>
+              </div>
+
+              <div class="dropzone ops-license-dropzone" id="tp-license-dropzone">
+                <div class="dropzone-icon">📥</div>
+                <div class="dropzone-text">
+                  <div class="dropzone-title">点击选择或将 license.json 拖拽至此处</div>
+                  <div id="tp-license-filename" class="dropzone-filename">未选择文件</div>
+                </div>
+                <input type="file" id="tp-license-file-input" style="display: none;" accept=".json">
+              </div>
+
+              <button type="button" class="btn btn-success btn-sm" id="tp-deploy-btn" disabled>
+                🚀 部署 License 至机器人
+              </button>
+            </div>
+          </div>
+
+          <!-- 卡片 3: 授权解析与校验结果面板 -->
+          <div class="card ops-license-result-card">
+            <div class="card-header">
+              <div class="card-title">
+                <span>📋 授权校验与机载服务生效状态</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="TabLicense.clearResult()" title="重置结果显示">
+                🗑️ 清空
+              </button>
+            </div>
+            <div id="tp-license-result" class="ops-license-result-body">
+              <div class="ops-empty-hint">选择或拖入 <code>license.json</code> 后，此处将展示授权客户、有效期、动作清单与下发校验结果。</div>
+            </div>
+          </div>
+        </div>
+      </section>

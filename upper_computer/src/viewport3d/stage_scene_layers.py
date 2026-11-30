@@ -1,18 +1,19 @@
 # @file: src/viewport3d/stage_scene_layers.py
-# @brief: Static environment layers for StageViewport3D: calibrated PCD loading, spline trajectories, and nav overlay.
-# @exports: load_calibrated_map_cloud, draw_trajectories, draw_live_nav_3d
+# @brief: Static environment layers for StageViewport3D: calibrated PCD loading, spline trajectories, live/choreo robot collection, and nav overlay.
+# @exports: load_calibrated_map_cloud, draw_trajectories, draw_live_nav_3d, collect_viewport_robots
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Set, Tuple
 import numpy as np
 
+from src.math.map_stage_transform import resolve_active_map_transform
 from src.viewport3d.robot_render_style import draw_ground_positioning_ring
 
 
 def load_calibrated_map_cloud(active_map) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """Load calibrated PCD points_xyz and colors_rgb from an active map entity."""
+    """Load leveled & calibrated PCD points_xyz and colors_rgb from an active map entity."""
     if active_map is None or not active_map.file_path:
         return None, None
     p = Path(active_map.file_path)
@@ -20,12 +21,8 @@ def load_calibrated_map_cloud(active_map) -> Tuple[Optional[np.ndarray], Optiona
         return None, None
     from src.persistence.pcd_parser import load_pcd
     cloud = load_pcd(p, max_points=60000)
-    pts = cloud.points_xyz
-    if len(pts) > 0 and isinstance(active_map.calib_matrix, dict) and "rot_2x2" in active_map.calib_matrix and "trans_2" in active_map.calib_matrix:
-        rot = np.asarray(active_map.calib_matrix["rot_2x2"], dtype=np.float64).reshape(2, 2)
-        trans = np.asarray(active_map.calib_matrix["trans_2"], dtype=np.float64).reshape(2)
-        pts = pts.copy()
-        pts[:, :2] = ((rot @ pts[:, :2].astype(np.float64).T).T + trans).astype(np.float32)
+    tf = resolve_active_map_transform(active_map)
+    pts = tf.transform_leveled_points_2d(tf.level_tf.transform_points(cloud.points_xyz))
     return pts, cloud.colors_rgb
 
 
@@ -64,3 +61,48 @@ def draw_live_nav_3d(gl, live_pose: Optional[Tuple[float, float, float]], live_p
         gl.glEnd()
     if live_pose is not None:
         draw_ground_positioning_ring(gl, live_pose[0], live_pose[1], live_pose[2], 0.42, (0.06, 0.72, 0.51), False)
+
+
+def collect_viewport_robots(
+    state,
+    motion_ctrl,
+    kinematics,
+    hex_to_rgb: Callable[[str], Tuple[float, float, float]],
+    now_mono: float,
+    colliding_names: Set[str],
+    live_only_mode: bool,
+):
+    """Build FK render entries for either live-only real operation or choreography timeline playback."""
+    t = state.playhead_s
+    by_tid: Dict[str, object] = {tr.target_id.upper(): tr for tr in state.tracks}
+    solved = []
+    if live_only_mode:
+        for tid, live_p in motion_ctrl.live_poses.items():
+            tr = by_tid.get(tid)
+            live_st = motion_ctrl.live_states.get(tid, {})
+            rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
+            col_hex = getattr(tr, "color_hex", "#38BDF8") if tr else "#38BDF8"
+            is_fault = bool(live_st.get("fault"))
+            solved.append((tid, live_p[0], live_p[1], live_p[2], hex_to_rgb(col_hex), is_fault, tag, kinematics.solve_fk(live_p[0], live_p[1], live_p[2], rz, joints, rquat)))
+        return solved
+    for track in state.tracks:
+        tid = track.target_id.upper()
+        live_p = motion_ctrl.live_poses.get(tid)
+        live_st = motion_ctrl.live_states.get(tid, {})
+        if live_p is not None:
+            x, y, yaw = live_p
+            rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
+            is_fault = bool(live_st.get("fault")) or track.name in colliding_names
+        else:
+            x, y, yaw = state.evaluate_robot_pose(track, t)
+            rz, joints, rquat, tag = motion_ctrl.resolve_timeline_motion(state, track, t)
+            is_fault = track.name in colliding_names
+        solved.append((track.target_id, x, y, yaw, hex_to_rgb(track.color_hex), is_fault, tag, kinematics.solve_fk(x, y, yaw, rz, joints, rquat)))
+    seen = {tr.target_id.upper() for tr in state.tracks}
+    for tid, live_p in motion_ctrl.live_poses.items():
+        if tid in seen:
+            continue
+        live_st = motion_ctrl.live_states.get(tid, {})
+        rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
+        solved.append((tid, live_p[0], live_p[1], live_p[2], hex_to_rgb("#38BDF8"), bool(live_st.get("fault")), tag, kinematics.solve_fk(live_p[0], live_p[1], live_p[2], rz, joints, rquat)))
+    return solved
