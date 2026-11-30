@@ -48,6 +48,7 @@ class NavLiveStreamWorker(QObject):
         self._target_cloud_seq: int = 0
         self._force_cloud_fetch: bool = False
         self._cloud_enabled: bool = False
+        self._cloud_gen: int = 0
 
         # Coalescing mailbox so 20-30Hz ROS bursts never flood the Qt event queue or leak memory
         self._mail_lock = threading.Lock()
@@ -189,7 +190,12 @@ class NavLiveStreamWorker(QObject):
             except Exception as ex:
                 if not self._is_current(gen):
                     break
-                self.streamStatusChanged.emit(False, "未连接到机器人")
+                fb = self._http.fetch_slam_live_state(ip, port=reg_port)
+                if self._is_current(gen) and fb.ok and isinstance(fb.data, dict):
+                    self.streamStatusChanged.emit(True, "已连接")
+                    self._enqueue_ui(state=fb.data)
+                else:
+                    self.streamStatusChanged.emit(False, "未连接到机器人")
                 self._stop_ev.wait(1.2)
             finally:
                 if self._active_sock is sock:
@@ -203,6 +209,7 @@ class NavLiveStreamWorker(QObject):
     def set_cloud_enabled(self, enabled: bool) -> None:
         """Enable live point cloud polling strictly during active mapping sessions."""
         self._cloud_enabled = bool(enabled)
+        self._cloud_gen += 1
         if self._cloud_enabled:
             self.reset_cloud_cursor()
         else:
@@ -214,6 +221,7 @@ class NavLiveStreamWorker(QObject):
 
     def reset_cloud_cursor(self) -> None:
         """Reset cloud sequence tracking when starting a fresh mapping or localization session."""
+        self._cloud_gen += 1
         self._last_cloud_seq = 0
         self._target_cloud_seq = 0
         self._force_cloud_fetch = True
@@ -230,9 +238,10 @@ class NavLiveStreamWorker(QObject):
             if not self._force_cloud_fetch and self._target_cloud_seq <= self._last_cloud_seq:
                 continue
             self._force_cloud_fetch = False
+            cgen = self._cloud_gen
             reg_port = get_fleet_registry().resolve_port_for_ip(self._robot_ip) or get_default_http_port()
             resp = self._http.fetch_slam_live_cloud(self._robot_ip, since_seq=self._last_cloud_seq, port=reg_port)
-            if resp.status_code == 200 and resp.raw_bytes and len(resp.raw_bytes) >= 12 and self._cloud_enabled:
+            if cgen == self._cloud_gen and self._is_current(gen) and resp.status_code == 200 and resp.raw_bytes and len(resp.raw_bytes) >= 12 and self._cloud_enabled:
                 usable = len(resp.raw_bytes) - (len(resp.raw_bytes) % 12)
                 pts = np.frombuffer(resp.raw_bytes[:usable], dtype=np.float32).reshape(-1, 3).copy()
                 seq = int(resp.data.get("cloud_seq", self._target_cloud_seq))

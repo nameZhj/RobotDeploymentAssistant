@@ -36,10 +36,12 @@ sub_topics = {}
 
 ODOM_PREFS = ["/Odometry_loc", "/Odometry", "/aft_mapped_to_init", "/odom"]
 AMCL_PREFS = ["/amcl_pose", "/localization_pose"]
-CLOUD_PREFS = ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Laser_map", "/cloud_registered_body", "/velodyne_points", "/livox/lidar"]
+CLOUD_PREFS = ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Laser_map"]
 SCAN_PREFS = ["/cad_scan", "/scan"]
 PATH_PREFS = ["/global_planner/path", "/path_1", "/path"]
 STATUS_PREFS = ["/local_nav_status", "/nav_status"]
+pub_err_cnt = [0]
+init_run_id = [""]
 
 
 def _emit_state():
@@ -47,28 +49,21 @@ def _emit_state():
         sys.stdout.write("S:" + json.dumps(state, separators=(",", ":")) + "\n")
         sys.stdout.flush()
 
-
 def _quat_yaw(qx, qy, qz, qw):
     return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
 
-
 def _compose_tf(p1, q1, p2, q2):
-    x1, y1, z1, w1 = q1
-    x2, y2, z2, w2 = q2
-    vx, vy, vz = p2
+    x1, y1, z1, w1 = q1; x2, y2, z2, w2 = q2; vx, vy, vz = p2
     tx, ty, tz = 2.0 * (y1 * vz - z1 * vy), 2.0 * (z1 * vx - x1 * vz), 2.0 * (x1 * vy - y1 * vx)
     cx, cy, cz = y1 * tz - z1 * ty, z1 * tx - x1 * tz, x1 * ty - y1 * tx
     nq = (w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2, w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2, w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2)
     return (p1[0] + vx + w1 * tx + cx, p1[1] + vy + w1 * ty + cy, p1[2] + vz + w1 * tz + cz), nq
 
-
 def _set_pose(px, py, pz, qx, qy, qz, qw, src=""):
     yaw = _quat_yaw(qx, qy, qz, qw)
     state["pose"] = {"x": round(px, 4), "y": round(py, 4), "z": round(pz, 4), "yaw": round(yaw, 4), "q": [round(qx, 5), round(qy, 5), round(qz, 5), round(qw, 5)]}
-    if src:
-        state["pose_source"] = src
-    last_pose_ts[0] = time.monotonic()
-    ev.set()
+    if src: state["pose_source"] = src
+    last_pose_ts[0] = time.monotonic(); ev.set()
 
 
 def _update_pose_from_msg(msg):
@@ -98,36 +93,18 @@ def _update_pose_from_msg(msg):
     _set_pose(p.x, p.y, p.z, q.x, q.y, q.z, q.w, "odom_raw")
 
 
-def on_odom(msg):
-    _update_pose_from_msg(msg)
-
-
-def on_pose_cov(msg):
-    _update_pose_from_msg(msg)
-
-
-def on_conf(msg):
-    state["localization_confidence"] = round(float(msg.data), 4)
-    ev.set()
-
-
-def on_delay(msg):
-    state["localization_delay_ms"] = round(float(msg.data), 2)
-    ev.set()
-
-
+def on_odom(msg): _update_pose_from_msg(msg)
+def on_pose_cov(msg): _update_pose_from_msg(msg)
+def on_conf(msg): state["localization_confidence"] = round(float(msg.data), 4); ev.set()
+def on_delay(msg): state["localization_delay_ms"] = round(float(msg.data), 2); ev.set()
 def on_status(msg):
     val = getattr(msg, "data", None)
     if val is None and hasattr(msg, "status_list") and msg.status_list:
         val = getattr(msg.status_list[-1], "text", "") or getattr(msg.status_list[-1], "status", "")
-    state["local_nav_status"] = str(val if val is not None else msg)
-    ev.set()
-
-
+    state["local_nav_status"] = str(val if val is not None else msg); ev.set()
 def on_path(msg):
     step = max(1, len(msg.poses) // 120)
-    state["global_path"] = [[round(ps.pose.position.x, 3), round(ps.pose.position.y, 3)] for ps in msg.poses[::step]]
-    ev.set()
+    state["global_path"] = [[round(ps.pose.position.x, 3), round(ps.pose.position.y, 3)] for ps in msg.poses[::step]]; ev.set()
 
 
 def on_scan(msg):
@@ -206,7 +183,7 @@ def on_cloud(msg):
     ev.set()
 
 
-def _pick_pub(pub_map, msg_type, prefs):
+def _pick_pub(pub_map, msg_type, prefs, allow_fallback=True):
     for p in prefs:
         if p in pub_map and (not pub_map[p] or pub_map[p] == msg_type):
             return p
@@ -214,42 +191,55 @@ def _pick_pub(pub_map, msg_type, prefs):
         for tname in sorted(pub_map.keys()):
             if tname.startswith(p) and (not pub_map[tname] or pub_map[tname] == msg_type):
                 return tname
-    for tname, ttype in pub_map.items():
-        if ttype == msg_type:
-            return tname
+    if allow_fallback:
+        for tname, ttype in pub_map.items():
+            if ttype == msg_type:
+                return tname
     return ""
 
 
 def _set_sub(key, topic, msg_cls, cb, qsize=1):
     if not topic or sub_topics.get(key) == topic:
         return
+    if key == "cloud" and mapping_mode and sub_topics.get("cloud"):
+        with cloud_lock:
+            accum_voxels.clear()
+            voxel_size[0] = 0.08
+            state["cloud_seq"], state["point_count"] = 0, 0
     old = subs.pop(key, None)
     if old is not None:
-        try:
-            old.unregister()
-        except Exception:
-            pass
+        try: old.unregister()
+        except Exception: pass
     subs[key] = rospy.Subscriber(topic, msg_cls, cb, queue_size=qsize)
     sub_topics[key] = topic
 
 
 def _refresh_subscriptions(initial=False):
-    pub_map = {}
     try:
         pub_map = {name: ttype for name, ttype in rospy.get_published_topics()}
+        pub_err_cnt[0] = 0
     except Exception:
-        pub_map = {}
+        pub_map, pub_err_cnt[0] = {}, pub_err_cnt[0] + 1
+        if pub_err_cnt[0] >= 3:
+            rospy.signal_shutdown("rosmaster_unreachable"); return
+    try:
+        cur_rid = str(rospy.get_param("/run_id", "") or "")
+        if init_run_id[0] and cur_rid and cur_rid != init_run_id[0]:
+            rospy.signal_shutdown("rosmaster_restarted"); return
+        if not init_run_id[0] and cur_rid:
+            init_run_id[0] = cur_rid
+    except Exception:
+        pass
     odom_t = _pick_pub(pub_map, "nav_msgs/Odometry", ODOM_PREFS) or (cfg.get("odom") if initial else "")
-    cloud_t = _pick_pub(pub_map, "sensor_msgs/PointCloud2", CLOUD_PREFS) or (cfg.get("cloud") if initial else "")
+    cfg_cl = str(cfg.get("cloud") or "")
+    cloud_t = _pick_pub(pub_map, "sensor_msgs/PointCloud2", CLOUD_PREFS, False) or (cfg_cl if (initial and any(cfg_cl.startswith(p) for p in CLOUD_PREFS)) else "")
     scan_t = _pick_pub(pub_map, "sensor_msgs/LaserScan", SCAN_PREFS) or (cfg.get("scan") if initial else "")
     path_t = _pick_pub(pub_map, "nav_msgs/Path", PATH_PREFS) or (cfg.get("path") if initial else "")
     _set_sub("odom", odom_t, Odometry, on_odom, 2)
     if not odom_t or odom_t not in pub_map:
         amcl_t = _pick_pub(pub_map, "geometry_msgs/PoseWithCovarianceStamped", AMCL_PREFS)
-        if amcl_t:
-            _set_sub("amcl_pose", amcl_t, PoseWithCovarianceStamped, on_pose_cov, 2)
-    if mapping_mode:
-        _set_sub("cloud", cloud_t, PointCloud2, on_cloud, 1)
+        if amcl_t: _set_sub("amcl_pose", amcl_t, PoseWithCovarianceStamped, on_pose_cov, 2)
+    if mapping_mode: _set_sub("cloud", cloud_t, PointCloud2, on_cloud, 1)
     _set_sub("scan", scan_t, LaserScan, on_scan, 1)
     _set_sub("path", path_t, Path, on_path, 1)
     if initial:
@@ -258,11 +248,12 @@ def _refresh_subscriptions(initial=False):
     status_t = next((p for p in STATUS_PREFS if p in pub_map), "") or (cfg.get("status") if initial else "")
     if status_t and sub_topics.get("status") != status_t:
         cls, _, _ = rostopic.get_topic_class(status_t, blocking=False)
-        if cls is not None:
-            _set_sub("status", status_t, cls, on_status, 2)
+        if cls is not None: _set_sub("status", status_t, cls, on_status, 2)
 
 
 rospy.init_node("vsis_http_slam_tap", anonymous=True, disable_signals=True)
+try: init_run_id[0] = str(rospy.get_param("/run_id", "") or "")
+except Exception: pass
 tf_listener = _tf_mod.TransformListener() if _tf_mod is not None else None
 _refresh_subscriptions(initial=True)
 last_discover_ts = time.monotonic()

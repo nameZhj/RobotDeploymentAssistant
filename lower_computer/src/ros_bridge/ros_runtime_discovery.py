@@ -155,7 +155,7 @@ class RosRuntimeDiscovery:
         ep.all_topics = topics
         ep.subscribed_topics = subscribed
         ep.odom_topic = self._pick_topic(topics, "nav_msgs/Odometry", ["/Odometry_loc", "/Odometry", "/aft_mapped_to_init", "/odom"], ep.odom_topic, published)
-        ep.cloud_topic = self._pick_topic(topics, "sensor_msgs/PointCloud2", ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Laser_map", "/cloud_registered_body", "/velodyne_points", "/livox/lidar"], ep.cloud_topic, published)
+        ep.cloud_topic = self._pick_topic(topics, "sensor_msgs/PointCloud2", ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Laser_map"], "/cloud_registered", published, allow_type_fallback=False)
         ep.cmd_vel_topic = self._pick_cmd_vel(topics, subscribed, ep.cmd_vel_topic)
         ep.global_path_topic = self._pick_topic(topics, "nav_msgs/Path", ["/global_planner/path", "/path_1", "/path"], ep.global_path_topic, published)
         ep.scan_topic = self._pick_topic(topics, "sensor_msgs/LaserScan", ["/cad_scan", "/scan"], ep.scan_topic, published)

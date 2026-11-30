@@ -81,7 +81,6 @@ class ChoreographyPage(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
-        self.preview_panel.stop_live_localization(clear_overlay=False)
 
     def _wire_modals(self) -> None:
         hdr = self.task_editor.header

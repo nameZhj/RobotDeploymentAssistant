@@ -57,6 +57,7 @@ class StageViewport3D(QOpenGLWidget):
         self._live_pose: Optional[Tuple[float, float, float]] = None
         self._live_path: list = []
         self.live_only_mode: bool = False
+        self.suppress_active_map_sync: bool = False
         self.show_trajectories: bool = True
         self._cloud_vbo = PointCloudVbo()
         self._id_labels: List[Tuple] = []
@@ -68,7 +69,7 @@ class StageViewport3D(QOpenGLWidget):
         self.setMinimumSize(240, 180)
         for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):
             state.bus.subscribe(ev, lambda _p: self.update())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self.sync_active_map_cloud())
+        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.suppress_active_map_sync else self.sync_active_map_cloud())
         self.sync_active_map_cloud()
 
     @property

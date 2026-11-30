@@ -19,6 +19,12 @@ from src.api.slam_routes import _sync_tap_from_cli_if_idle, ensure_live_tap_asyn
 _STREAM_CHUNK = 1024 * 1024
 
 
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+
 class LowerComputerHttpServer:
     """Embeds a standard ThreadingHTTPServer exposing LowerComputerContext REST endpoints."""
 
@@ -151,7 +157,7 @@ class LowerComputerHttpServer:
                             last_seq = cur_seq
                             self.wfile.write(f"data: {json.dumps(state, ensure_ascii=False)}\n\n".encode("utf-8"))
                         else:
-                            if not ctx.slam_tap.is_streaming() and ctx.ros_bridge.is_ros_master_reachable():
+                            if (not ctx.slam_tap.is_streaming() or ctx.slam_tap.is_stale()) and ctx.ros_bridge.is_ros_master_reachable():
                                 ensure_live_tap_async(ctx)
                                 threading.Thread(target=_sync_tap_from_cli_if_idle, args=(ctx,), daemon=True, name="SseIdleSync").start()
                             self.wfile.write(b": keepalive\n\n")
@@ -177,7 +183,7 @@ class LowerComputerHttpServer:
             def do_DELETE(self) -> None:  # noqa: N802
                 self._send(405, {"ok": False, "message": "Method Not Allowed"}, "application/json")
 
-        self._httpd = ThreadingHTTPServer((self.host, self.port), _Handler)
+        self._httpd = _ReusableThreadingHTTPServer((self.host, self.port), _Handler)
         if blocking:
             self._httpd.serve_forever()
             return self.bound_port

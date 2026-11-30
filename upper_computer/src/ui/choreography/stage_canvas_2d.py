@@ -57,6 +57,7 @@ class StageCanvas2D(QWidget):
         self._drag_robot_idx: Optional[int] = None; self._drag_robot_origin: Optional[Tuple[float, float]] = None
         self._drag_robot_offset: Tuple[float, float] = (0.0, 0.0); self._panning: bool = False
         self.highlighted_track_id: Optional[int] = None; self.live_only_mode: bool = False; self.map_calib_interactive: bool = False
+        self.suppress_active_map_sync: bool = False
         self._calib_drag: str = ""
         self._calib_last_w: Optional[Tuple[float, float]] = None
         self._live_robot_poses: Dict[str, Tuple[float, float, float]] = {}
@@ -137,6 +138,8 @@ class StageCanvas2D(QWidget):
         m = self.state.active_map; self.set_occupancy_grid(m.grid_png_path, m.origin_x, m.origin_y, m.resolution) if (m and m.grid_png_path) else self.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
 
     def _on_map_loaded(self, _payload) -> None:
+        if self.suppress_active_map_sync:
+            return
         self._sync_active_map(); self.update()
 
     def _origin_px(self) -> QPointF:

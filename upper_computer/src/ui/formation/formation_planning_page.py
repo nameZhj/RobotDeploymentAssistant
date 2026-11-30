@@ -58,6 +58,10 @@ class FormationPlanningPage(QWidget):
         self.sync_from_tracks()
         self.generate_targets()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.canvas.update()
+
     def sync_from_tracks(self) -> None:
         self.canvas.sources = [(t.init_x, t.init_y) for t in self.state.tracks]
         if not self.canvas.sources:

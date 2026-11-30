@@ -52,10 +52,10 @@ class MappingSessionManager:
             return False
 
     def _wait_nav_stack_ready(
-        self, deadline: float, seed_pose: Optional[Tuple[float, float, float]],
+        self, deadline: float, seed_pose: Optional[Tuple[float, float, float]], force_restart_tap: bool = False,
     ) -> Tuple[bool, bool, bool]:
         ctx = self.ctx
-        if not ctx.slam_tap.is_streaming():
+        if force_restart_tap or not ctx.slam_tap.is_streaming() or ctx.slam_tap.mapping_mode or ctx.slam_tap.is_stale():
             ctx.slam_tap.start(mapping_mode=False)
         pose_t0, next_disc_ts, seed_count = time.monotonic(), 0.0, 0
         has_pose = nav_web_ready = planner_ready = False
@@ -138,7 +138,7 @@ class MappingSessionManager:
                 ctx.discovery.discover_topics()
                 if not self._is_nav_web_ready():
                     self._wait_nav_stack_ready(time.monotonic() + min(10.0, float(wait_timeout_s)), self._last_ros_pose)
-                elif not ctx.slam_tap.is_streaming():
+                elif not ctx.slam_tap.is_streaming() or ctx.slam_tap.mapping_mode or ctx.slam_tap.is_stale():
                     ctx.slam_tap.start(mapping_mode=False)
                 if ctx.safety.get_nav_mode() in ("", "stopped"):
                     ctx.safety.set_nav_mode("localization")
@@ -151,7 +151,8 @@ class MappingSessionManager:
                 err_resp, _ = self.prepare_posture_for_nav("localization")
                 if err_resp is not None:
                     return False, str(err_resp[1].get("message") or err_resp[1].get("reason") or "定位前姿态准备失败")
-            res = ctx.navctl.execute("restart localization")
+            ctx.slam_tap.stop(clear_pose=True)
+            res = ctx.navctl.execute("restart localization", timeout_s=45.0)
             reset_inproc_publishers()
             if not res.ok:
                 return False, res.reason or res.stderr or "自动启动定位导航失败"
@@ -162,7 +163,7 @@ class MappingSessionManager:
                 time.sleep(0.25)
             ctx.safety.set_nav_mode("localization")
             ctx.discovery.discover_topics(force=True)
-            nav_web_ok, planner_ok, has_pose = self._wait_nav_stack_ready(deadline, self._last_ros_pose)
+            nav_web_ok, planner_ok, has_pose = self._wait_nav_stack_ready(deadline, self._last_ros_pose, force_restart_tap=True)
             ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
             log_agent_event("AUTO_LOCALIZATION_READY", "auto-started localization and confirmed nav stack", ok=True, elapsed_s=round(time.monotonic() - t0, 2), planner_ok=planner_ok, nav_web_ok=nav_web_ok, has_pose=has_pose)
             return True, ""
@@ -184,8 +185,9 @@ class MappingSessionManager:
                 return err_resp
 
         unlink_shared_primary_pcds(self._pcd_search_dirs())
+        ctx.slam_tap.stop(clear_pose=True)
         ctx.safety.set_nav_mode("mapping")
-        res = ctx.navctl.execute("restart mapping")
+        res = ctx.navctl.execute("restart mapping", timeout_s=45.0)
         reset_inproc_publishers()
         if res.ok:
             ctx.safety.set_nav_mode("mapping")
@@ -212,7 +214,7 @@ class MappingSessionManager:
         """Stop motion, stop SLAM tap, and explicitly exit navigation mode without saving map."""
         ctx = self.ctx
         stop_diag = self._stop_motion_best_effort()
-        ctx.slam_tap.stop()
+        ctx.slam_tap.stop(clear_pose=True)
         res = ctx.navctl.execute("stop")
         reset_inproc_publishers()
         ctx.safety.set_nav_mode("stopped")
@@ -230,7 +232,7 @@ class MappingSessionManager:
         ctx = self.ctx
         raw_name = str(data.get("map_name", "") or "slam_scan").strip()
         stop_diag = self._stop_motion_best_effort()
-        ctx.slam_tap.stop()
+        ctx.slam_tap.stop(clear_pose=True)
         dirs = self._pcd_search_dirs()
         before_snap, started_wall = snapshot_primary_pcds(dirs), time.time()
 

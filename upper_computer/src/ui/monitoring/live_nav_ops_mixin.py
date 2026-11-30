@@ -20,11 +20,9 @@ class LiveNavOpsMixin:
 
     def _init_live_nav_ops(self) -> None:
         self._last_nav_alert_key: str = ""
-        self.live_worker.liveStateReceived.connect(self._on_live_nav_state)
-        self.live_worker.streamStatusChanged.connect(self._on_live_stream_status)
-        self.live_worker.set_cloud_enabled(False)
         self.refresh_nav_targets()
         self._refresh_map_level_tf()
+        self._sync_live_nav_overlay_from_store()
 
     def _refresh_map_level_tf(self) -> None:
         self.state.get_map_stage_transform()
@@ -57,8 +55,7 @@ class LiveNavOpsMixin:
         return self._active_nav_target_and_ip()[1]
 
     def sync_live_nav_stream(self) -> None:
-        ip = self._active_nav_target_ip()
-        self.live_worker.start_stream(ip) if ip else self.live_worker.stop_stream()
+        self._sync_live_nav_overlay_from_store()
 
     def _ensure_live_localization_bg(self) -> None:
         if not self.isVisible():
@@ -198,27 +195,19 @@ class LiveNavOpsMixin:
             self.map2d.update()
         self.state.notify("机器人已前往目标位置" if res.ok else "发送目标位置失败，请检查网络连接", "ok" if res.ok else "warn")
 
-    def _on_live_stream_status(self, ok: bool, _msg: str) -> None:
-        tid, ip = self._active_nav_target_and_ip()
-        if ip:
-            has_pose = bool(ok and self.state.live_poses.get_stage_pose(tid) is not None)
-            self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": bool(ok), "has_pose": has_pose, "locating": bool(ok and not has_pose)})
-
-    def _on_live_nav_state(self, state: Dict[str, Any]) -> None:
-        tf = self.state.get_map_stage_transform()
-        tid, ip = self._active_nav_target_and_ip()
-        self.state.live_poses.update_from_sse(tid, ip, state)
-        gpath = [tf.ros_xy_to_stage(float(pt[0]), float(pt[1])) for pt in (state.get("global_path") or []) if len(pt) >= 2]
+    def _sync_live_nav_overlay_from_store(self) -> None:
+        tid, _ = self._active_nav_target_and_ip()
+        ov = self.state.live_poses.get_stage_nav_overlay(tid, tf=self.state.get_map_stage_transform())
+        gpath = ov["global_path"]
         self.map2d._live_nav.pose = None
         self.map2d._live_nav.global_path = gpath
-        self.map2d._live_nav.scan_xy = [tf.ros_xy_to_stage(float(pt[0]), float(pt[1])) for pt in (state.get("scan_xy") or []) if len(pt) >= 2]
+        self.map2d._live_nav.scan_xy = ov["scan_xy"]
         self.viewport._live_pose = None
         self.viewport._live_path = gpath
-        rs = state.get("robot_state") if isinstance(state.get("robot_state"), dict) else {}
+        rs = ov["robot_state"] if isinstance(ov["robot_state"], dict) else {}
         _tone, _badge_txt, clear_goal, alert_msg = evaluate_nav_alert(rs)
         if clear_goal:
             self.map2d._live_nav.active_goal = None
-        self._sync_live_3d_poses()
         (self.viewport if self.stage_stack.currentIndex() == 0 else self.map2d).update()
         if alert_msg and alert_msg != self._last_nav_alert_key:
             self._last_nav_alert_key = alert_msg

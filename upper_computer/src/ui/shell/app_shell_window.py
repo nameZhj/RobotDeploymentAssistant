@@ -23,6 +23,7 @@ from src.ui.common.async_task import run_in_background
 from src.ui.design_system.tokens import C_TEXT_2
 from src.ui.design_system.u_dialog import show_alert_dialog
 from src.ui.design_system.ugc_v3_qss import build_ugc_v3_stylesheet
+from src.ui.shell.fleet_live_pose_coordinator import FleetLivePoseCoordinator
 from src.ui.shell.global_status_monitor import GlobalStatusMonitor
 from src.ui.shell.shortcut_manager import ShortcutManager
 from src.ui.shell.u_statusbar import UStatusBar
@@ -91,6 +92,7 @@ class StudioAppShell(QMainWindow):
         self.stack = QStackedWidget(central)
         self.statusbar = UStatusBar(version=cfg.version, parent=central)
         self.status_monitor = GlobalStatusMonitor(self.state, self.statusbar, self)
+        self.live_pose_coordinator = FleetLivePoseCoordinator(self.state, self)
 
         root_layout.addWidget(self.titlebar)
         root_layout.addWidget(self.stack, 1)
@@ -101,6 +103,7 @@ class StudioAppShell(QMainWindow):
         self._wire_signals()
         self._bind_shortcuts()
         self.switch_page(initial_page)
+        self.live_pose_coordinator.start()
         self._refresh_statusbar()
 
     def _init_default_pages(self) -> None:
@@ -182,6 +185,7 @@ class StudioAppShell(QMainWindow):
         self.state.bus.set_dispatcher(self._bus_bridge.submit)
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
+        self.live_pose_coordinator.start()
         if not self.state.callback_listener.is_running:
             try:
                 self.state.callback_listener.start()
@@ -256,6 +260,7 @@ class StudioAppShell(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.status_monitor.stop()
+        self.live_pose_coordinator.stop()
         self.playback.pause()
         # R-8：退订壳层全局总线订阅，避免窗口销毁后旧死回调残留中断其余监听者（复用路径由 rearm_event_flow 重挂）
         for sub in self._bus_subscriptions:
