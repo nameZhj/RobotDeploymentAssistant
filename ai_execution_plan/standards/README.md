@@ -2,7 +2,7 @@
 
 > 何时阅读：任意 AI 会话首次介入本仓库时第一步阅读。
 > 前置文档：无（本文件为规范总入口与路由表）。
-> 要点速览：1) 本规范体系与具体 AI 工具/模型无关；2) 严格遵循 README → 01 → 02 → 专题文档 的渐进阅读顺序；3) 规范冲突时以本 `standards/` 目录为最高工程基准。
+> 要点速览：1) 本规范体系与具体 AI 工具/模型无关；2) 严格遵循 README → 01 → 02 → 专题文档 的渐进阅读顺序；3) 规范冲突时以本 `standards/` 目录为最高工程基准；4) 机器人内部非本仓库文件绝对只读红线见 [06 §0](06_PROTOCOL_AND_REALITY_RULES.md#0-机器人内部环境只读保护铁律绝对红线任何时候强制遵守)。
 
 ---
 
@@ -25,6 +25,7 @@
 | **改桌面 UI** | `upper_computer/src/ui/`、`src/viewport3d/` | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[02](02_RETRIEVAL_AND_READING.md)、[03](03_PYTHON_CODING_RULES.md)、[04](04_DESKTOP_UI_UX_RULES.md)、[07](07_TESTING_AND_VERIFICATION.md) |
 | **改 Web 控制台** | `upper_computer/web/`、`upper_computer/app.py` | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[02](02_RETRIEVAL_AND_READING.md)、[05](05_WEB_CONSOLE_RULES.md)、[07](07_TESTING_AND_VERIFICATION.md) |
 | **改协议或下位机接口** | `lower_computer/`、`upper_computer/src/protocol/` | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[02](02_RETRIEVAL_AND_READING.md)、[03](03_PYTHON_CODING_RULES.md)、[06](06_PROTOCOL_AND_REALITY_RULES.md)、[07](07_TESTING_AND_VERIFICATION.md)、[主协议 §4](../00_MASTER_PROTOCOL_AND_SKILL.md) |
+| **实机联调 / 下位机部署 / SSH 排查** | 真机 `unitree@192.168.123.164`、`/home/ubuntu/vsis_mimic_deploy`、`/opt/vsis_nav` | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[06（含 §0 铁律）](06_PROTOCOL_AND_REALITY_RULES.md#0-机器人内部环境只读保护铁律绝对红线任何时候强制遵守)、[08](08_WORKFLOW_AND_DONE_CRITERIA.md)、[G1机器人容器工程文件说明.docx](../G1机器人容器工程文件说明.docx) |
 | **改算法或数学** | `upper_computer/src/algorithms/`、`src/math/` | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[02](02_RETRIEVAL_AND_READING.md)、[03](03_PYTHON_CODING_RULES.md)、[07](07_TESTING_AND_VERIFICATION.md) |
 | **只修 bug** | 局部故障定位与最小修复 | [01](01_REPO_MAP_AND_ENTRYPOINTS.md)、[02](02_RETRIEVAL_AND_READING.md) + 对应端规范（[03](03_PYTHON_CODING_RULES.md)/[04](04_DESKTOP_UI_UX_RULES.md)/[05](05_WEB_CONSOLE_RULES.md)/[06](06_PROTOCOL_AND_REALITY_RULES.md)）+ [07](07_TESTING_AND_VERIFICATION.md) |
 | **新增功能** | 端到端新特性与闭环接入 | 全套 [01](01_REPO_MAP_AND_ENTRYPOINTS.md)–[08](08_WORKFLOW_AND_DONE_CRITERIA.md)（按 [08](08_WORKFLOW_AND_DONE_CRITERIA.md) 验收 L1–L8 闭环） |
@@ -63,6 +64,7 @@
 - [SKILL.md](../../upper_computer/.agent_workspace/skills/robot-deployment-assistant/SKILL.md)：算法公式、UniUni v3 视觉令牌与历史基线说明。
 - `upper_computer/docs/LRMP V1.0-R3 精简指令规范(1).md` & `upper_computer/群控商业化补充说明.md`：LRMP 帧协议与群控商业化权威参考。
 - `lower_computer/下位机ros信息`：下位机实机 ROS 1.17.4 话题、服务与 `/opt/vsis_nav/navctl` 命令参考。
+- [G1机器人容器工程文件说明.docx](../G1机器人容器工程文件说明.docx)：2026-11-25 现场核对的 G1 容器与导航 770 条文件清单（机器人内部只读环境基准，关联 [06 §0](06_PROTOCOL_AND_REALITY_RULES.md#0-机器人内部环境只读保护铁律绝对红线任何时候强制遵守)）。
 
 ## 自检清单
 

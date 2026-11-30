@@ -1,16 +1,37 @@
 # @file: src/commands/lora_serial_daemon.py
 # @brief: Onboard LoRa serial listener receiving TARGET|WIFI_* provisioning frames and replying with WIFI_ACK JSON.
-# @exports: LoraSerialWifiDaemon
+# @exports: discover_lora_serial_port, LoraSerialWifiDaemon
 
 from __future__ import annotations
 
+from pathlib import Path
 import json
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional
 
 from src.commands.lora_wifi_agent import LoraWifiAgent
 from src.config.robot_config_reader import RobotConfigReader
+
+
+def discover_lora_serial_port() -> str:
+    """Auto-discover onboard CH340/CH341 or USB serial LoRa device path without hardcoding."""
+    patterns = ("ttyCH341USB*", "ttyUSB*", "ttyACM*")
+    dev_dir = Path("/dev")
+    if dev_dir.exists():
+        for pat in patterns:
+            matches = sorted(dev_dir.glob(pat))
+            if matches:
+                return str(matches[0])
+    try:
+        import serial.tools.list_ports as list_ports  # type: ignore[import-untyped]
+        for p in list_ports.comports():
+            desc = f"{p.device} {p.description or ''} {p.hwid or ''}".upper()
+            if "CH34" in desc or "USB" in desc:
+                return str(p.device)
+    except Exception:
+        pass
+    return ""
 
 
 class LoraSerialWifiDaemon:
@@ -20,13 +41,13 @@ class LoraSerialWifiDaemon:
         self,
         wifi_agent: LoraWifiAgent,
         config_reader: RobotConfigReader,
-        serial_port: str = "/dev/ttyCH341USB0",
+        serial_port: str = "auto",
         baudrate: int = 9600,
         serial_factory: Optional[Callable[[str, int], Any]] = None,
     ) -> None:
         self.wifi_agent = wifi_agent
         self.config_reader = config_reader
-        self.serial_port = serial_port
+        self.serial_port = (serial_port or "auto").strip()
         self.baudrate = baudrate
         self._serial_factory = serial_factory
         self._stop_event = threading.Event()
@@ -47,7 +68,7 @@ class LoraSerialWifiDaemon:
         my_id = str(self.config_reader.read_robot_id().get("robot_id", "A")).upper()
         if tgt not in ("ALL", my_id):
             return None
-        parts = [p.strip() for p in body.split(",") if p.strip()]
+        parts: List[str] = [p.strip() for p in body.split(",")]
         if not parts or not parts[0].upper().startswith("WIFI_"):
             return None
         cmd, params = parts[0].upper(), parts[1:]
@@ -58,6 +79,11 @@ class LoraSerialWifiDaemon:
     def start(self) -> bool:
         if self.is_running:
             return True
+        if self.serial_port.lower() == "auto":
+            detected = discover_lora_serial_port()
+            if not detected:
+                return False
+            self.serial_port = detected
         ser = self._open_serial()
         if ser is None:
             return False

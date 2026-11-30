@@ -12,6 +12,10 @@
     </div>
 
     <div class="wizard-modal-body">
+      <div id="wizard-already-ready-banner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; color: #a7f3d0; font-size: 0.84rem;">
+        <span>✅ 检测到机器人已完成部署（容器、运控、通信与 License 授权均已就绪，可正常发送指令与获取舞蹈），无需重复执行一键部署。</span>
+        <button type="button" class="btn btn-success btn-xs" onclick="Wizard.closeModal()" style="white-space: nowrap; font-weight: 700;">直接返回群控控制台</button>
+      </div>
       <!-- 步骤指示条 -->
       <div class="wizard-steps">
         <div class="step-node active" data-step="1">
@@ -84,9 +88,9 @@
                   电脑以太网卡 (网线直连口)
                 </label>
                 <div style="display: flex; gap: 6px;">
-                  <button class="btn btn-secondary btn-xs" id="btn-refresh-nics" onclick="Wizard.refreshInterfaces()"
+                  <button class="btn btn-secondary btn-xs" id="btn-refresh-nics"
                     title="刷新网卡列表" style="white-space: nowrap;">🔄 刷新</button>
-                  <button class="btn btn-secondary btn-xs" id="btn-config-nic-dhcp" onclick="Wizard.restoreNicDhcp()"
+                  <button class="btn btn-secondary btn-xs" id="btn-config-nic-dhcp"
                     title="将选中的以太网卡恢复为自动获取 IP" style="white-space: nowrap;">恢复 DHCP</button>
                 </div>
               </div>
@@ -99,11 +103,18 @@
                 <span>ℹ️ 正在读取网卡 IP 状态...</span>
               </div>
 
-              <!-- 合并后的核心主按钮 -->
-              <button class="btn btn-primary" id="btn-wizard-auto-connect" onclick="Wizard.oneClickDirectConnect()"
-                style="width: 100%; padding: 9px 14px; font-size: 0.9rem; font-weight: 700; background: linear-gradient(135deg, #0284c7, #2563eb); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); border: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; white-space: nowrap;">
-                ⚡ 设为同网段并连接
-              </button>
+              <!-- 显式点击才设置本机以太网卡为 192.168.123.200，绝不静默修改 -->
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <button type="button" class="btn btn-secondary" id="btn-wizard-set-nic-static" onclick="Wizard.setSelectedNicStatic()"
+                  style="padding: 8px 10px; font-size: 0.78rem; font-weight: 700; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.55); color: #fcd34d; border-radius: 6px; white-space: nowrap;"
+                  title="仅修改本机选中的有线以太网卡为 192.168.123.200">
+                  ⚡ 一键将本机有线口设为 192.168.123.200
+                </button>
+                <button class="btn btn-primary" id="btn-wizard-auto-connect" onclick="Wizard.oneClickDirectConnect()"
+                  style="padding: 8px 12px; font-size: 0.84rem; font-weight: 700; background: linear-gradient(135deg, #0284c7, #2563eb); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); border: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; white-space: nowrap;">
+                  🔌 探测并连接机器人
+                </button>
+              </div>
             </div>
             <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.06); margin: 10px 0;">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
@@ -141,7 +152,7 @@
               <span>🛠️ 环境预检</span>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-              <button class="btn btn-secondary btn-sm" id="btn-run-precheck" onclick="Wizard.runPrecheck(false)" style="white-space: nowrap;">
+              <button class="btn btn-secondary btn-sm" id="btn-run-precheck" style="white-space: nowrap;">
                 🔄 重新检测
               </button>
               <button class="btn btn-primary btn-sm" id="btn-wizard-fix-ch341" onclick="Wizard.runFixCh341()"
@@ -400,7 +411,7 @@
             <div>
               <button class="btn btn-success" id="btn-deploy-license"
                 style="width: 100%; padding: 8px 14px; font-weight: 700; font-size: 0.84rem;"
-                onclick="Wizard.deployLicense()" disabled>
+                disabled>
                 🚀 部署 License 至机器人
               </button>
             </div>

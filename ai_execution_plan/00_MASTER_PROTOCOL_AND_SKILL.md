@@ -24,6 +24,8 @@
 3. **真实性铁律（零假数据 / 零 Demo 回调）**：
    - 下位机所有接口必须反映真实的 ROS 1.17.4 (`roscore`, `/opt/vsis_nav/navctl`, `rostopic`, `rosservice`, `rospy`) 与真实机载配置 (`lora_recv_group.yaml`, `lora_robot_id.txt`) 状态。
    - 当宿主机未启动 ROS Master 或 `navctl` 不存在时，必须真实返回 `ros_available: false` 与 HTTP `503 Service Unavailable`，**严禁伪造成功回调或虚假坐标**。
+4. **机器人内部只读与接口隔离铁律（绝对红线，任何时候强制遵守）**：
+   - 严禁修改机器人内部任何非本仓库（`RobotDeploymentAssistant`）代码与文件（包括 [G1机器人容器工程文件说明.docx](G1机器人容器工程文件说明.docx) 登记的 `/home/ubuntu/vsis_mimic_deploy` 与 `/opt/vsis_nav`）；除向独立目录部署本仓库 `lower_computer/` 外，任何对机器人内部的变动与指令均必须通过接口或协议命令完成，严禁经 SSH 直接改动机内文件。详规与现场 SSH 边界见 [standards/06_PROTOCOL_AND_REALITY_RULES.md §0](standards/06_PROTOCOL_AND_REALITY_RULES.md#0-机器人内部环境只读保护铁律绝对红线任何时候强制遵守)。
 
 ---
 
@@ -65,4 +67,4 @@
 | 15 | `POST /api/v1/navigation/initialpose` \| `/relocalize` | 发送 `/initialpose` 与自动优先重定位 | `200` / `400` / `503` | `mode ("auto"\|"manual"), x, y, yaw` | `ok, converged, strategy_used, confidence, needs_manual` |
 | 16 | `POST /api/v1/navigation/cancel` \| `GET /diagnostics` \| `GET/POST /teb_params` | 取消导航、图诊断与 TEB 参数读写 | `200` / `400` / `503` | `params` | 503 时含 `ros_available: false` |
 | 17 | `GET /api/v1/slam/stream` \| `live_state` \| `live_cloud` \| `map.pcd` \| `discovery` \| `maps` \| `POST /map/upload` \| `GET /scan` | SSE 实时流、二进制点云、PCD 上传下载与 ROS 自省 | `200` / `400` / `404` / `503` | `since_seq`, `filename`, `?path=` | `text/event-stream`, `Float32 XYZ` + `X-Cloud-Seq`, `.pcd` |
-| 18 | `GET /api/v1/system/*` \| `POST /api/v1/actions/register` \| `POST /api/v1/dance/deploy` \| `GET/POST /api/v1/license/*` \| `POST /api/v1/lora_wifi/command` | 预检、机器码 (`machine_id`)、进程/Docker/日志、ID 配置、授权与动作部署 | `200` / `400` / `404` / `503` | 视端点而定 | 真实宿主机系统与配置状态 |
+| 18 | `GET /api/v1/system/*` \| `POST /api/v1/actions/register` \| `POST /api/v1/dance/deploy` \| `GET/POST /api/v1/license/*` \| `GET/POST /api/v1/wifi/*` \| `POST /api/v1/lora_wifi/command` | 预检、机器码 (`machine_id`)、进程/Docker/日志、ID 配置、授权、Wi-Fi 配网与动作部署 | `200` / `400` / `403` / `404` / `503` | 视端点而定（`wifi/*`：`ifname`, `ssid`, `ipv4`） | 真实宿主机系统、无线网卡与配置状态 |

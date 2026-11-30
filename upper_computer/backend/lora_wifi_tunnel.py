@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,19 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
+from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
+
 LORA_SSH_ALGORITHMS = (
     "KexAlgorithms=curve25519-sha256",
     "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256",
     "Ciphers=chacha20-poly1305@openssh.com,aes128-ctr",
     "MACs=hmac-sha2-256-etm@openssh.com",
 )
+
+
+def encode_b64_param(text: str) -> str:
+    """Encode Wi-Fi SSID/password into URL-safe Base64 without padding so commas cannot break LoRa frames."""
+    return base64.urlsafe_b64encode((text or "").encode("utf-8")).decode("ascii").rstrip("=")
 
 
 class LoraWifiTunnel:
@@ -30,7 +38,7 @@ class LoraWifiTunnel:
         serial_port: str = "COM13",
         baudrate: int = 9600,
         target_id: str = "A",
-        target_ip: str = "192.168.123.164",
+        target_ip: str = WIRED_DEFAULT_ROBOT_IP,
         target_port: int = 22,
         ssh_user: str = "unitree",
         rto: float = 1.8,
@@ -114,7 +122,9 @@ class LoraWifiTunnel:
                 sm = serial_manager
             except Exception:
                 sm = None
-        clean_params = [str(p).strip() for p in params if str(p).strip()]
+        clean_params = [str(p).strip() for p in params]
+        while clean_params and clean_params[-1] == "":
+            clean_params.pop()
         cmd_body = f"{command.strip().upper()}" + (f",{','.join(clean_params)}" if clean_params else "")
         frame_str = f"{self.target_id}|{cmd_body}"
         self.tx_history.append(frame_str)
@@ -127,6 +137,22 @@ class LoraWifiTunnel:
                 res = sm.send_command(self.target_id, cmd_body)
                 return {"sent_over_serial": bool(res.get("success")), "frame": frame_str, "serial_result": res}
         return {"sent_over_serial": False, "frame": frame_str}
+
+    def ping_lora_wifi(
+        self, serial_mgr: Optional[Any] = None, ifname: str = "wlan0", timeout_s: float = 1.6
+    ) -> Dict[str, Any]:
+        """Lightweight LoRa WIFI_PING probe checking whether onboard LoraSerialWifiDaemon is alive."""
+        return self.emit_and_wait_lora_ack("WIFI_PING", ifname, serial_mgr=serial_mgr, timeout_s=timeout_s)
+
+    def emit_wifi_connect_b64(
+        self, ssid: str, password: str = "", ifname: str = "wlan0",
+        serial_mgr: Optional[Any] = None, timeout_s: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Transmit `TARGET|WIFI_CONNECT_B64,<ssid_b64>,<pwd_b64>,<ifname>` over LoRa serial."""
+        return self.emit_and_wait_lora_ack(
+            "WIFI_CONNECT_B64", encode_b64_param(ssid), encode_b64_param(password), ifname,
+            serial_mgr=serial_mgr, timeout_s=timeout_s,
+        )
 
     def emit_and_wait_lora_ack(
         self, command: str, *params: str, serial_mgr: Optional[Any] = None, timeout_s: float = 6.0

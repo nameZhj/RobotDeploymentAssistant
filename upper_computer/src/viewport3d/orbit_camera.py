@@ -28,9 +28,9 @@ class OrbitCamera:
         scale = self.distance * 0.0018
         rad = math.radians(self.yaw_deg)
         right_x, right_y = -math.sin(rad), math.cos(rad)
-        fwd_x, fwd_y = math.cos(rad), math.sin(rad)
-        self.target_x -= (right_x * dx - fwd_x * dy) * scale
-        self.target_y -= (right_y * dx - fwd_y * dy) * scale
+        up_x, up_y = -math.cos(rad), -math.sin(rad)
+        self.target_x += (-right_x * dx + up_x * dy) * scale
+        self.target_y += (-right_y * dx + up_y * dy) * scale
 
     def zoom(self, wheel_delta: float) -> None:
         factor = 0.90 if wheel_delta > 0 else 1.11

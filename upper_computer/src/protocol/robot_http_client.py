@@ -9,7 +9,9 @@ from typing import Any, Dict, List, Optional
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+from src.core.diag_logger import log_diag_event
 from src.core.settings import get_settings
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.robot_http_system_mixin import RobotHttpResponse, RobotHttpSystemMixin
 
 
@@ -21,9 +23,10 @@ class RobotHttpClient(RobotHttpSystemMixin):
         self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
 
     def _base(self, robot_ip: str, port: Optional[int] = None) -> str:
-        cfg = get_settings().virtual_interfaces
-        use_port = port or cfg.http_default_port
-        return f"http://{robot_ip.strip()}:{use_port}"
+        use_port = port or get_fleet_registry().resolve_port_for_ip(robot_ip)
+        if not use_port:
+            use_port = get_settings().virtual_interfaces.http_default_port
+        return f"http://{robot_ip.strip()}:{int(use_port)}"
 
     def _timeout(self) -> float:
         if self._timeout_override is not None:
@@ -54,8 +57,12 @@ class RobotHttpClient(RobotHttpSystemMixin):
             except Exception:
                 parsed = {"raw": body.decode("utf-8", errors="ignore")}
             msg = str(parsed.get("message") or parsed.get("reason") or f"HTTP {ex.code}")
+            if path.startswith("/api/v1/control/") or path.startswith("/api/v1/navigation/"):
+                log_diag_event("HTTP_ERR", f"{method.upper()} {path} -> HTTP {ex.code}: {msg}", ok=False, ip=robot_ip)
             return RobotHttpResponse(False, int(ex.code), url, parsed, msg)
         except Exception as ex:
+            if path.startswith("/api/v1/control/") or path.startswith("/api/v1/navigation/"):
+                log_diag_event("HTTP_ERR", f"{method.upper()} {path} -> {ex}", ok=False, ip=robot_ip)
             return RobotHttpResponse(False, 0, url, {}, f"HTTP 连接失败 ({url}): {ex}")
 
     def health(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
@@ -94,6 +101,22 @@ class RobotHttpClient(RobotHttpSystemMixin):
     ) -> RobotHttpResponse:
         return self._request_json("POST", robot_ip, "/api/v1/task_chain/start", payload={"run_id": run_id, "callback_url": callback_url}, port=port)
 
+    def launch_task_chain(
+        self, robot_ip: str, target_id: str, payload: Dict[str, Any], run_id: str,
+        callback_url: str = "", auto_barrier: bool = True, port: Optional[int] = None,
+    ) -> RobotHttpResponse:
+        body = {**payload, "run_id": run_id, "callback_url": callback_url, "auto_barrier": bool(auto_barrier)}
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/task_chain/launch", payload=body, port=port,
+            extra_headers={"X-LRMP-Target": target_id}, timeout_override=max(self._timeout(), 30.0),
+        )
+
+    def pause_task_chain(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json("POST", robot_ip, "/api/v1/task_chain/pause", payload={}, port=port)
+
+    def resume_task_chain(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json("POST", robot_ip, "/api/v1/task_chain/resume", payload={}, port=port, timeout_override=max(self._timeout(), 15.0))
+
     def barrier_task_chain(
         self, robot_ip: str, run_id: str, barrier_id: str = "1", release_ms: int = 0, port: Optional[int] = None,
     ) -> RobotHttpResponse:
@@ -103,22 +126,25 @@ class RobotHttpClient(RobotHttpSystemMixin):
         )
 
     def stop_and_return_origin(
-        self, robot_ip: str, origin_pose: Dict[str, float], callback_url: str = "", port: Optional[int] = None,
+        self, robot_ip: str, origin_pose: Optional[Dict[str, float]] = None, callback_url: str = "", port: Optional[int] = None, return_to_origin: bool = False,
     ) -> RobotHttpResponse:
         return self._request_json(
             "POST", robot_ip, "/api/v1/task_chain/stop",
-            payload={"return_to_origin": True, "origin_pose": origin_pose, "callback_url": callback_url}, port=port,
+            payload={"return_to_origin": bool(return_to_origin), "origin_pose": origin_pose or {}, "callback_url": callback_url}, port=port,
         )
 
     def register_callback_url(self, robot_ip: str, callback_url: str, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("POST", robot_ip, "/api/v1/control/callback", payload={"callback_url": callback_url}, port=port)
 
     def send_command(
-        self, robot_ip: str, target_id: str, command: str, params: Optional[List[str]] = None, port: Optional[int] = None,
+        self, robot_ip: str, target_id: str, command: str, params: Optional[List[str]] = None,
+        port: Optional[int] = None, exit_nav: bool = False,
     ) -> RobotHttpResponse:
+        body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or []}
+        if exit_nav:
+            body["exit_nav"] = True
         return self._request_json(
-            "POST", robot_ip, "/api/v1/control/command",
-            payload={"target_id": target_id, "command": command, "params": params or []}, port=port,
+            "POST", robot_ip, "/api/v1/control/command", payload=body, port=port,
         )
 
     def get_control_state(self, robot_ip: str, sync: bool = False, port: Optional[int] = None) -> RobotHttpResponse:
@@ -132,28 +158,48 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def send_posture(
         self, robot_ip: str, posture: str, wait_ready: bool = False, port: Optional[int] = None,
     ) -> RobotHttpResponse:
-        timeout = max(self._timeout(), 7.5) if wait_ready else None
+        timeout = max(self._timeout(), 12.0) if wait_ready else None
         return self._request_json(
             "POST", robot_ip, "/api/v1/control/posture",
             payload={"posture": posture, "wait_ready": bool(wait_ready)}, port=port, timeout_override=timeout,
+        )
+
+    def ensure_gait(
+        self, robot_ip: str, allow_stand_from_passive: bool = True, port: Optional[int] = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/ensure_gait",
+            payload={"allow_stand_from_passive": bool(allow_stand_from_passive)},
+            port=port,
+            timeout_override=max(self._timeout(), 20.0),
         )
 
     def send_velocity(self, robot_ip: str, payload: Dict[str, Any], port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("POST", robot_ip, "/api/v1/control/velocity", payload=payload, port=port)
 
     def send_dance(self, robot_ip: str, alias: str, port: Optional[int] = None) -> RobotHttpResponse:
-        return self._request_json("POST", robot_ip, "/api/v1/control/dance", payload={"alias": alias}, port=port)
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/dance", payload={"alias": alias},
+            port=port, timeout_override=max(self._timeout(), 15.0),
+        )
 
     def send_stop(self, robot_ip: str, emergency: bool = False, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("POST", robot_ip, "/api/v1/control/stop", payload={"emergency": emergency}, port=port)
 
-    def navctl(self, robot_ip: str, action: str, port: Optional[int] = None) -> RobotHttpResponse:
-        return self._request_json("POST", robot_ip, "/api/v1/navigation/navctl", payload={"action": action}, port=port)
+    def navctl(
+        self, robot_ip: str, action: str, prepare_posture: bool = True, port: Optional[int] = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/navigation/navctl",
+            payload={"action": action, "prepare_posture": bool(prepare_posture)},
+            port=port,
+            timeout_override=max(self._timeout(), 35.0),
+        )
 
     def send_nav_goal(self, robot_ip: str, x: float, y: float, yaw: float = 0.0, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json(
             "POST", robot_ip, "/api/v1/navigation/goal",
-            payload={"x": x, "y": y, "yaw": yaw, "frame_id": "map"}, port=port, timeout_override=max(self._timeout(), 8.0),
+            payload={"x": x, "y": y, "yaw": yaw, "frame_id": "map"}, port=port, timeout_override=max(self._timeout(), 20.0),
         )
 
     def set_initial_pose(self, robot_ip: str, x: float, y: float, yaw: float = 0.0, port: Optional[int] = None) -> RobotHttpResponse:
@@ -180,6 +226,27 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def cancel_navigation(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("POST", robot_ip, "/api/v1/navigation/cancel", payload={}, port=port)
 
+    def start_mapping_session(
+        self, robot_ip: str, map_name: str = "", prepare_posture: bool = True, port: Optional[int] = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/mapping/start",
+            payload={"map_name": map_name, "prepare_posture": bool(prepare_posture)},
+            port=port, timeout_override=max(self._timeout(), 35.0),
+        )
+
+    def cancel_mapping_session(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/mapping/cancel", payload={}, port=port,
+            timeout_override=max(self._timeout(), 15.0),
+        )
+
+    def save_mapping_session(self, robot_ip: str, map_name: str = "", port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/mapping/save", payload={"map_name": map_name},
+            port=port, timeout_override=max(self._timeout(), 35.0),
+        )
+
     def fetch_ros_diagnostics(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("GET", robot_ip, "/api/v1/navigation/diagnostics", port=port)
 
@@ -201,11 +268,21 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def slam_stream_url(self, robot_ip: str, port: Optional[int] = None) -> str:
         return f"{self._base(robot_ip, port)}/api/v1/slam/stream"
 
+    def ensure_localization(
+        self, robot_ip: str, prepare_posture: bool = False, allow_interrupt_mapping: bool = False,
+        wait_timeout_s: float = 12.0, port: Optional[int] = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/navigation/ensure_localization",
+            payload={"prepare_posture": bool(prepare_posture), "allow_interrupt_mapping": bool(allow_interrupt_mapping), "wait_timeout_s": float(wait_timeout_s)},
+            port=port, timeout_override=max(self._timeout(), float(wait_timeout_s) + 18.0),
+        )
+
     def list_remote_maps(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("GET", robot_ip, "/api/v1/slam/maps", port=port)
 
     def fetch_slam_live_cloud(
-        self, robot_ip: str, since_seq: int = 0, max_points: int = 30000, port: Optional[int] = None,
+        self, robot_ip: str, since_seq: int = 0, max_points: int = 120000, port: Optional[int] = None,
     ) -> RobotHttpResponse:
         url = f"{self._base(robot_ip, port)}/api/v1/slam/live_cloud?since_seq={since_seq}&max_points={max_points}"
         try:

@@ -14,7 +14,9 @@ from PySide6.QtWidgets import QWidget
 from src.core.event_bus import StudioEvent
 from src.domain.track_entities import pick_track_color
 from src.services.studio_state_service import StudioStateService
-from src.ui.choreography.stage_painters import paint_grid_and_stage, paint_occupancy_map, screen_to_world, world_to_screen
+from src.ui.choreography.stage_painters import (
+    paint_grid_and_stage, paint_occupancy_map, robot_marker_radius_px, screen_to_world, world_to_screen,
+)
 from src.ui.design_system.tokens import C_ACCENT, C_OK, C_WARN
 
 Point2D = Tuple[float, float]
@@ -46,7 +48,8 @@ class FormationPlannerCanvas(QWidget):
     def _sync_active_map(self) -> None:
         m = self.state.active_map
         p = Path(m.grid_png_path) if m and m.grid_png_path else None
-        self._grid_img = QImage(str(p)) if p and p.exists() else None
+        img = QImage.fromData(p.read_bytes()) if p and p.exists() else None
+        self._grid_img = img if (img is not None and not img.isNull()) else (QImage(str(p)) if p and p.exists() else None)
         self._grid_meta = (m.origin_x, m.origin_y, max(0.005, m.resolution)) if m else (0.0, 0.0, 0.05)
 
     def _origin_px(self) -> QPointF:
@@ -82,13 +85,14 @@ class FormationPlannerCanvas(QWidget):
                         world_to_screen(tx, ty, origin, self.ppm),
                     )
 
-        # Draw source robots (green circles)
+        # Draw source robots (green circles scaled to G1 real width)
+        rad_px = robot_marker_radius_px(self.ppm)
         for i, (sx, sy) in enumerate(self.sources):
             sc = world_to_screen(sx, sy, origin, self.ppm)
             p.setBrush(QColor(C_OK))
-            p.setPen(QPen(QColor("#ffffff"), 1.3))
-            p.drawEllipse(sc, 7.0, 7.0)
-            p.drawText(int(sc.x() + 9), int(sc.y() - 4), f"S{i + 1}")
+            p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.4, rad_px * 0.16))))
+            p.drawEllipse(sc, rad_px, rad_px)
+            p.drawText(int(sc.x() + rad_px + 3), int(sc.y() - 4), f"S{i + 1}")
 
         # Draw target slots (accent diamonds, draggable)
         for j, (tx, ty) in enumerate(self.targets):

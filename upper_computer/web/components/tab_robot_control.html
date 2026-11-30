@@ -14,12 +14,6 @@
           <span class="pulse-dot"></span>
           <span id="ctrl-selected-summary">已选: 无</span>
         </div>
-        <button class="btn btn-secondary btn-sm" id="btn-probe-motion-action" title="探测运控 UDP 连通性并同步状态">
-          <span>📡</span> 探测运控
-        </button>
-        <button class="btn btn-secondary btn-sm" id="btn-scan-http-robots" title="扫描局域网在线机器人">
-          <span>🔍</span> 扫描局域网
-        </button>
         <button class="btn btn-secondary btn-sm" id="btn-select-all-action" title="全选 (Ctrl+A)">
           <span>👑</span> 全选
         </button>
@@ -31,8 +25,8 @@
           <div class="help-tooltip-bubble">
             <div class="help-bubble-header">💡 操作指南</div>
             <div class="help-bubble-item">
-              <span class="help-item-title">🌐 群控通信</span>
-              <span class="help-item-desc">添加机器人 ID 与 Wi-Fi IP 后均通过 HTTP 直连通信（仅 Wi-Fi 配网走 LoRa）</span>
+              <span class="help-item-title">🌐 设备管理</span>
+              <span class="help-item-desc">添加并选择机器人即可直接控制；如需调整设备连接设置，请进入设置中的「运维与调试中心」。</span>
             </div>
             <div class="help-bubble-item">
               <span class="help-item-title">🎯 目标编队</span>
@@ -40,11 +34,11 @@
             </div>
             <div class="help-bubble-item">
               <span class="help-item-title">🦾 姿态控制</span>
-              <span class="help-item-desc">1 站立 (STAND) / 2 步态 (GAIT) / 0 趴下 (PASSIVE) / X 急停 (STOP)</span>
+              <span class="help-item-desc">1 解锁站立 / 2 激活步态 / 0 趴下卸力 / 空格 急停并恢复站立</span>
             </div>
             <div class="help-bubble-item">
               <span class="help-item-title">🕹️ 移动转向</span>
-              <span class="help-item-desc">W/A/S/D 移动，Q/E 原地转向（按住连续发送 5Hz）</span>
+              <span class="help-item-desc">W/A/S/D 移动，Q/E 原地转向（按住连续移动）</span>
             </div>
           </div>
         </div>
@@ -64,35 +58,35 @@
       <!-- 基础姿态 -->
       <div class="ctrl-card">
         <div class="card-header-compact">
-          <h3><span class="icon">🦾</span> 基础姿态 (Posture)</h3>
+          <h3><span class="icon">🦾</span> 基础姿态</h3>
         </div>
         <div class="posture-grid">
           <button class="btn-cmd btn-posture" data-key="1" data-cmd="STAND">
             <span class="key-badge">1</span>
             <div class="cmd-info">
-              <span class="cmd-title">解锁站立 (STAND)</span>
-              <span class="cmd-sub">FixStand 模式</span>
+              <span class="cmd-title">解锁站立</span>
+              <span class="cmd-sub">退出导航并站立</span>
             </div>
           </button>
           <button class="btn-cmd btn-posture" data-key="2" data-cmd="GAIT">
             <span class="key-badge">2</span>
             <div class="cmd-info">
-              <span class="cmd-title">激活步态 (GAIT)</span>
-              <span class="cmd-sub">RL_MJAMP 步态</span>
+              <span class="cmd-title">激活步态</span>
+              <span class="cmd-sub">退出导航进入遥控</span>
             </div>
           </button>
           <button class="btn-cmd btn-posture" data-key="0" data-cmd="PASSIVE">
             <span class="key-badge">0</span>
             <div class="cmd-info">
-              <span class="cmd-title">趴下卸力 (PASSIVE)</span>
+              <span class="cmd-title">趴下卸力</span>
               <span class="cmd-sub">阻尼保护</span>
             </div>
           </button>
-          <button class="btn-cmd btn-posture btn-stop" data-key="X" data-cmd="STOP">
-            <span class="key-badge">X</span>
+          <button class="btn-cmd btn-posture btn-stop" data-key="Space" data-cmd="STOP">
+            <span class="key-badge">空格</span>
             <div class="cmd-info">
-              <span class="cmd-title">停止/急停 (STOP)</span>
-              <span class="cmd-sub">立即停止移动</span>
+              <span class="cmd-title">停止 / 急停</span>
+              <span class="cmd-sub">急停并恢复站立</span>
             </div>
           </button>
         </div>
@@ -114,9 +108,9 @@
             <span class="dpad-icon">◀</span>
             <span class="dpad-key">A</span>
           </button>
-          <button class="btn-cmd btn-dpad dpad-center" data-key="X" data-cmd="STOP" title="停止/急停 (X)">
+          <button class="btn-cmd btn-dpad dpad-center" data-key="Space" data-cmd="STOP" title="急停并恢复站立 (空格)">
             <span class="dpad-icon">■</span>
-            <span class="dpad-key">X</span>
+            <span class="dpad-key">Space</span>
           </button>
           <button class="btn-cmd btn-dpad dpad-right" data-key="D" data-cmd="MOVE_RIGHT,2" title="向右平移 (D)">
             <span class="dpad-icon">▶</span>
@@ -144,7 +138,7 @@
         <div class="custom-cmd-section">
           <div class="custom-cmd-input-group">
             <span class="target-prefix" id="ctrl-active-target-prefix">ALL|</span>
-            <input type="text" id="ctrl-custom-cmd-input" placeholder="输入自定义指令 (如 DANCE,G1_TIKTOK)..."
+            <input type="text" id="ctrl-custom-cmd-input" placeholder="输入自定义指令..."
               autocomplete="off">
             <button class="btn btn-primary btn-sm" id="ctrl-send-custom-btn">发送</button>
           </div>
@@ -152,7 +146,7 @@
       </div>
     </div>
 
-    <!-- 右侧: 舞蹈与特技动作 + 发送日志监视器 -->
+    <!-- 右侧: 机载动作 + 日志监视器 -->
     <div class="workspace-right">
       <div class="ctrl-card dance-terminal-panel">
         <div class="card-header-compact">
@@ -177,12 +171,12 @@
         </div>
 
 
-        <!-- 发送日志监视器 (充满剩余空间) -->
+        <!-- 日志监视器 (充满剩余空间) -->
         <div class="terminal-section">
           <div class="terminal-header">
             <div class="terminal-title">
               <span class="terminal-icon">📟</span>
-              <span>发送日志监视器</span>
+              <span>日志监视器</span>
             </div>
             <button class="btn-terminal-clear" id="ctrl-clear-log-btn" title="清空日志">清空</button>
           </div>

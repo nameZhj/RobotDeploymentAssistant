@@ -8,7 +8,8 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-WIRED_MGMT_SUBNET = "192.168.123.0/24"
+from src.network.network_constants import WIRED_MGMT_SUBNET
+
 DEFAULT_WIFI_IFNAME = "wlan0"
 
 PROBE_SCRIPT = r"""#!/bin/sh
@@ -228,6 +229,7 @@ def build_scan_cmd(ifname: str = DEFAULT_WIFI_IFNAME, rescan: str = "auto") -> s
     q_if = shlex.quote(ifname or DEFAULT_WIFI_IFNAME)
     return (
         "export LC_ALL=C TERM=dumb PAGER= && "
+        "(nmcli radio wifi on >/dev/null 2>&1 || true) && "
         f"nmcli --mode tabular --colors no --terse --escape yes "
         f"--fields IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY "
         f"device wifi list ifname {q_if} --rescan {mode}"
@@ -241,6 +243,7 @@ def build_connect_cmd(ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_
     return (
         "export LC_ALL=C TERM=dumb PAGER=\n"
         f"ifname={q_if}\n"
+        "nmcli radio wifi on >/dev/null 2>&1 || true\n"
         f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true\n"
         f"nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_part} ifname {q_if}\n"
         "nmcli_rc=$?\n"

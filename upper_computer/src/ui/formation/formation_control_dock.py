@@ -38,12 +38,12 @@ class FormationControlDock(UPanel):
 
         self.kind_sel = USelect(
             [
-                ("方阵 (Grid)", "grid"),
-                ("横排 (Line)", "line"),
-                ("圆形 (Circle)", "circle"),
-                ("楔形 (Wedge)", "wedge"),
-                ("错列 (Staggered)", "staggered"),
-                ("字符点阵 (Text)", "text"),
+                ("方阵", "grid"),
+                ("横排", "line"),
+                ("圆形", "circle"),
+                ("楔形", "wedge"),
+                ("错列", "staggered"),
+                ("字符点阵", "text"),
             ],
             self.body_widget,
         )
@@ -63,7 +63,7 @@ class FormationControlDock(UPanel):
         form.addRow("矩阵列数", self.cols_spin)
         form.addRow("整体朝向", self.rot_spin)
         form.addRow("避障半径", self.safety_spin)
-        form.addRow("导航限速(TEB)", self.speed_spin)
+        form.addRow("移动限速", self.speed_spin)
         form.addRow("输出组名", self.group_name_edit)
         self.body_layout.addLayout(form)
 
@@ -79,7 +79,7 @@ class FormationControlDock(UPanel):
         solve_b.clicked.connect(self.solveClicked.emit)
         self.body_layout.addWidget(solve_b)
 
-        teb_b = UButton("同步限速到机载 TEB 导航", variant="default", size="xs", icon_name="sliders", parent=self.body_widget)
+        teb_b = UButton("同步限速到机器人", variant="default", size="xs", icon_name="sliders", parent=self.body_widget)
         teb_b.clicked.connect(lambda: self.syncTebSpeedRequested.emit(self.speed_spin.value()))
         self.body_layout.addWidget(teb_b)
 

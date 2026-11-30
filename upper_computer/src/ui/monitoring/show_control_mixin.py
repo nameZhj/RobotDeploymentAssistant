@@ -1,36 +1,58 @@
 # @file: src/ui/monitoring/show_control_mixin.py
-# @brief: Background-task show control (fleet health, PREP/BARRIER/PLAY/STOP/EMERGENCY) mixed into PerformanceMonitorPage.
+# @brief: Streamlined 3-button show control (Start/Stop, Pause/Resume, Emergency, Health) mixed into PerformanceMonitorPage.
 # @exports: ShowControlMixin
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.event_bus import StudioEvent
 from src.protocol.robot_http_client import RobotHttpResponse
 from src.protocol.timeline_lrmp_compiler import TimelineLrmpCompiler
 from src.ui.common.async_task import TaskHandle, run_in_background
 
 
 class ShowControlMixin:
-    """Wi-Fi HTTP show-control actions executed as background tasks.
+    """One-click Start/Stop, Pause/Resume, Emergency Stop, and Fleet Status checks over Wi-Fi HTTP."""
 
-    The host (PerformanceMonitorPage) must provide ``state``, ``playback``, ``log_box``,
-    ``phase_badge``, ``ping_b``, ``prep_b``, ``bar_b``, ``play_b``, ``emg_b``,
-    ``_refresh_table()`` and ``_sync_live_3d_poses()``.
-    """
+    def _sync_show_buttons(self, state: str) -> None:
+        self._show_state = state
+        if state == "running":
+            self.play_stop_b.setText("停止演出")
+            self.play_stop_b.set_variant("default")
+            self.play_stop_b.setEnabled(True)
+            self.pause_resume_b.setText("暂停")
+            self.pause_resume_b.set_variant("default")
+            self.pause_resume_b.setEnabled(True)
+        elif state == "paused":
+            self.play_stop_b.setText("停止演出")
+            self.play_stop_b.set_variant("default")
+            self.play_stop_b.setEnabled(True)
+            self.pause_resume_b.setText("继续")
+            self.pause_resume_b.set_variant("primary")
+            self.pause_resume_b.setEnabled(True)
+        else:
+            self._show_state = "idle"
+            self.play_stop_b.setText("开始演出")
+            self.play_stop_b.set_variant("primary")
+            self.play_stop_b.setEnabled(True)
+            self.pause_resume_b.setText("暂停")
+            self.pause_resume_b.set_variant("default")
+            self.pause_resume_b.setEnabled(False)
 
     # ------------------------------------------------------------------ fleet health
     def refresh_fleet_health(self) -> Optional[TaskHandle]:
-        """Probe /api/v1/health on every configured track in the background (parallel, 1.2s timeout each)."""
+        """Probe /api/v1/health on every configured track in parallel."""
         if not self.state.tracks:
-            self.log_box.appendPlainText("[HEALTH] 暂无机器人轨道，无需体检")
+            self.log_box.appendPlainText("[状态] 暂无机器人轨道")
             return None
         return run_in_background(
             self.state.fleet_health,
             on_done=self._on_fleet_health,
             busy_widgets=[self.ping_b],
-            busy_text="正在后台体检全队 Wi-Fi HTTP / ROS 状态...",
+            busy_text="正在刷新设备在线状态...",
             notifier=self.state.notify,
+            button_labels={self.ping_b: "刷新中..."},
         )
 
     def _on_fleet_health(self, results: Dict[str, RobotHttpResponse]) -> None:
@@ -39,152 +61,181 @@ class ShowControlMixin:
             tid = tr.target_id.upper()
             resp = results.get(tid)
             if resp is None:
-                self._health_cache[tid] = "未设IP"
+                self._health_cache[tid] = "未配置"
             elif resp.ok:
                 ok_cnt += 1
-                ros_tag = "ROS在线" if resp.data.get("ros_master_reachable") else "ROS离线"
-                udp_info = resp.data.get("motion_udp") if isinstance(resp.data.get("motion_udp"), dict) else {}
-                udp_tag = "·UDP可达" if udp_info.get("reachable") is True else ("·UDP超时" if resp.data.get("motion_udp_enabled") else "")
-                mode_tag = f"·{resp.data.get('motion_state') or '-'}"
+                ros_tag = "已定位" if resp.data.get("ros_master_reachable") else "待定位"
                 faults = [f for f in (resp.data.get("active_faults") or []) if isinstance(f, dict)]
-                fault_tag = f"·锁:{resp.data.get('lock_reason') or 'FAULT'}" if resp.data.get("safety_locked") else (f"·告警:{faults[0].get('code','')}" if faults else "")
-                self._health_cache[tid] = f"HTTP·{ros_tag}{udp_tag}{mode_tag}{fault_tag}"
+                if resp.data.get("safety_locked"):
+                    self._health_cache[tid] = "安全锁定"
+                elif faults:
+                    self._health_cache[tid] = "设备告警"
+                else:
+                    self._health_cache[tid] = f"在线 · {ros_tag}"
             else:
                 self._health_cache[tid] = "离线"
-        self.log_box.appendPlainText(f"[HEALTH] 机群在线体检完成: {ok_cnt}/{len(self.state.tracks)} 台可达")
+            if tr.robot_ip:
+                self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {
+                    "ip": tr.robot_ip.strip(),
+                    "online": bool(resp is not None and resp.ok),
+                    "ros_available": bool(resp is not None and resp.ok and resp.data.get("ros_master_reachable")),
+                    "robot_state": (resp.data if resp is not None and resp.ok and isinstance(resp.data, dict) else {}),
+                })
+        self.log_box.appendPlainText(f"[状态] 机群检测完成: {ok_cnt}/{len(self.state.tracks)} 台在线")
         self._refresh_table()
 
-    # ------------------------------------------------------------------ generic target commands
-    def _emit_to_targets(self, cmd: str, *params: str) -> Optional[TaskHandle]:
-        if not self.state.tracks:
-            self.log_box.appendPlainText(f"[SKIP] 无真实机器人轨道，未发送 {cmd}")
-            return None
-        pending: List[Tuple[str, str, List[str]]] = []
-        deny_lines: List[str] = []
-        for tr in self.state.tracks:
-            chk = self.state.arbiter.can_execute(tr.target_id, cmd)
-            if chk.allowed:
-                pending.append((tr.target_id, cmd, list(params)))
-            else:
-                deny_lines.append(f"[DENY] {tr.target_id}|{cmd}: {chk.reason}")
-        if not pending:
-            self.log_box.appendPlainText("\n".join(deny_lines))
-            return None
-        return run_in_background(
-            lambda: self.state.dispatch_targets_http(pending),
-            on_done=lambda res: self._on_targets_result(cmd, deny_lines, res),
-            busy_widgets=[self.emg_b],
-            busy_text=f"正在后台向 {len(pending)} 台机器人下发 {cmd} 指令...",
-            notifier=self.state.notify,
-        )
+    # ------------------------------------------------------------------ show actions
+    def _on_toggle_start_stop(self) -> Optional[TaskHandle]:
+        return self._cmd_start_show() if self._show_state == "idle" else self._cmd_stop_show()
 
-    def _on_targets_result(self, cmd: str, deny_lines: List[str], results: List[Dict[str, Any]]) -> None:
-        lines = list(deny_lines)
-        for r in results:
-            tid = str(r.get("target_id", ""))
-            self.state.arbiter.apply_command(tid, cmd)
-            mode = (r.get("data") or {}).get("execution_mode", "")
-            tag = " [RESERVED_SLOT]" if mode == "RESERVED_SLOT" else ""
-            lines.append(f"[HTTP-TX {tid}@{r.get('robot_ip')}] {cmd}{tag} -> {r.get('message', '')}")
-        self.log_box.appendPlainText("\n".join(lines))
-        self._refresh_table()
+    def _on_toggle_pause_resume(self) -> Optional[TaskHandle]:
+        if self._show_state == "running":
+            return self._cmd_pause_show()
+        if self._show_state == "paused":
+            return self._cmd_resume_show()
+        return None
 
-    # ------------------------------------------------------------------ show control
-    def _cmd_prep(self) -> Optional[TaskHandle]:
+    def _cmd_start_show(self) -> Optional[TaskHandle]:
         if not self.state.tracks:
             self.state.notify("暂无真实机器人轨道，请先添加机器人", "warn")
             return None
         plan = TimelineLrmpCompiler.compile_plan(self.state.tracks, self.state.blocks)
         self._active_run_id = plan.run_id
         for tr in self.state.tracks:
-            self.state.arbiter.apply_command(tr.target_id, "PREP")
-        self.phase_badge.setText("阶段: PREP 后台下发了任务链...")
+            res = self.state.arbiter.apply_command(tr.target_id, "PREP")
+            if not res.allowed:
+                self.state.notify(res.reason, "warn")
+                self.log_box.appendPlainText(f"[DENY] {res.reason}")
+                return None
+        self._has_action_nodes = any(b.block_type == "action" and not b.is_ignored for b in self.state.blocks)
+        self.phase_badge.setText("启动中...")
         self.phase_badge.set_tone("accent")
         return run_in_background(
-            lambda: self.state.compile_and_upload_chains_http(plan_id=plan.plan_id, run_id=plan.run_id, prep=True),
-            on_done=self._on_prep_done,
-            busy_widgets=[self.prep_b, self.bar_b, self.play_b],
-            busy_text=f"正在后台编译并向 {len(self.state.tracks)} 台机器人下发任务链 (PREP)...",
+            lambda: self.state.launch_show_chains_http(plan_id=plan.plan_id, run_id=plan.run_id),
+            on_done=self._on_launch_done,
+            on_error=lambda err: (self._sync_show_buttons("idle"), self.phase_badge.setText("启动失败"), self.state.notify("启动演出失败，请检查机器人连接", "warn")),
+            busy_widgets=[self.play_stop_b, self.pause_resume_b],
+            busy_text="正在准备并启动演出...",
             notifier=self.state.notify,
+            button_labels={self.play_stop_b: "启动中..."},
         )
 
-    def _on_prep_done(self, res_list: List[Dict[str, Any]]) -> None:
+    def _on_launch_done(self, res_list: List[Dict[str, Any]]) -> None:
         for r in res_list:
-            self.log_box.appendPlainText(f"[HTTP-PREP {r['target_id']}@{r['robot_ip']}] {r['message']}")
-            if not (r.get("upload_ok") and r.get("prep_ok")) and int(r.get("status_code", 0) or 0) >= 400:
+            self.log_box.appendPlainText(f"[HTTP-LAUNCH {r['target_id']}@{r['robot_ip']}] {r['message']}")
+            if not r.get("ok"):
                 tid = str(r.get("target_id", ""))
                 if tid:
                     self.state.arbiter.apply_command(tid, "STOP")
-        ok_cnt = sum(1 for r in res_list if r.get("upload_ok") and r.get("prep_ok"))
-        self.phase_badge.setText(f"阶段: CHOREO 就绪 (PREP {ok_cnt}/{len(res_list)})")
-        self.phase_badge.set_tone("ok" if res_list and ok_cnt == len(res_list) else ("accent" if ok_cnt > 0 else "warn"))
-        self._refresh_table()
-
-    def _cmd_barrier(self) -> Optional[TaskHandle]:
-        if not self.state.tracks:
-            return None
-        run_id = self._active_run_id
-        self.phase_badge.setText("阶段: BARRIER 后台放行中...")
-        return run_in_background(
-            lambda: self.state.barrier_task_chains_http(run_id, barrier_id="1"),
-            on_done=self._on_barrier_done,
-            busy_widgets=[self.bar_b],
-            busy_text="正在后台向全队放行 BARRIER 同步点...",
-            notifier=self.state.notify,
-        )
-
-    def _on_barrier_done(self, results: List[Dict[str, Any]]) -> None:
-        for r in results:
-            self.log_box.appendPlainText(f"[HTTP-BARRIER {r['target_id']}@{r['robot_ip']}] {r['message']}")
-        ok_cnt = sum(1 for r in results if r.get("ok"))
-        total = max(len(results), len(self.state.tracks))
-        self.phase_badge.setText(f"阶段: BARRIER 同步 ({ok_cnt}/{total})")
-        self.phase_badge.set_tone("ok" if ok_cnt > 0 else "warn")
-
-    def _cmd_play(self) -> Optional[TaskHandle]:
-        if not self.state.tracks:
-            self.state.notify("暂无真实机器人轨道，请先添加机器人", "warn")
-            return None
-        plan = TimelineLrmpCompiler.compile_plan(self.state.tracks, self.state.blocks)
-        run_id = self._active_run_id or plan.run_id
-        for tr in self.state.tracks:
-            chk = self.state.arbiter.can_execute(tr.target_id, "PLAY")
-            if not chk.allowed:
-                self.log_box.appendPlainText(f"[DENY] {chk.reason}")
-                return None
-        self._has_action_nodes = any(b.block_type == "action" and not b.is_ignored for b in self.state.blocks)
-        self.phase_badge.setText("阶段: PLAY 后台启动中...")
-        return run_in_background(
-            lambda: self.state.start_task_chains_http(run_id=run_id),
-            on_done=self._on_play_done,
-            busy_widgets=[self.play_b, self.prep_b, self.bar_b],
-            busy_text="正在后台启动机群任务链 (PLAY)...",
-            notifier=self.state.notify,
-        )
-
-    def _on_play_done(self, res_list: List[Dict[str, Any]]) -> None:
-        for r in res_list:
-            self.log_box.appendPlainText(f"[HTTP-PLAY {r['target_id']}@{r['robot_ip']}] {r['message']}")
-        if getattr(self, "_has_action_nodes", False):
-            self.log_box.appendPlainText("[NOTE] 任务链含舞蹈动作节点：下位机经本机 UDP 运控桥执行并等待 DANCE_DONE 回包")
+        ok_cnt = sum(1 for r in res_list if r.get("ok"))
         self.playback.pause()
         self._sync_live_3d_poses()
-        ok_cnt = sum(1 for r in res_list if r.get("ok"))
-        self.phase_badge.setText(f"阶段: PLAY 执行中 ({ok_cnt}/{len(res_list)})")
-        self.phase_badge.set_tone("ok" if ok_cnt > 0 else "warn")
+        if ok_cnt > 0:
+            self._sync_show_buttons("running")
+            self.phase_badge.setText(f"演出中 ({ok_cnt}/{len(res_list)})")
+            self.phase_badge.set_tone("ok")
+        else:
+            self._sync_show_buttons("idle")
+            err_msg = next((str(r.get("message") or "") for r in res_list if r.get("message")), "")
+            self.phase_badge.setText("启动失败")
+            self.phase_badge.set_tone("warn")
+            self.state.notify(err_msg or "启动演出失败，请检查机器人连接", "warn")
         self._refresh_table()
 
-    def _cmd_stop(self) -> None:
-        self.playback.stop_and_return_origin()
+    def _cmd_pause_show(self) -> Optional[TaskHandle]:
+        if not self.state.tracks:
+            return None
+        return run_in_background(
+            self.state.pause_show_chains_http,
+            on_done=self._on_pause_done,
+            on_error=lambda err: (self._sync_show_buttons("running"), self.state.notify(f"暂停失败: {err.splitlines()[0]}", "warn")),
+            busy_widgets=[self.pause_resume_b],
+            busy_text="正在暂停演出...",
+            notifier=self.state.notify,
+            button_labels={self.pause_resume_b: "暂停中..."},
+        )
+
+    def _on_pause_done(self, results: List[Dict[str, Any]]) -> None:
+        for r in results:
+            self.log_box.appendPlainText(f"[HTTP-PAUSE {r['target_id']}@{r['robot_ip']}] {r['message']}")
+        ok_cnt = sum(1 for r in results if r.get("ok"))
+        if ok_cnt > 0:
+            self._sync_show_buttons("paused")
+            self.phase_badge.setText("已暂停")
+            self.phase_badge.set_tone("warn")
+        else:
+            self._sync_show_buttons("running")
+        self._refresh_table()
+
+    def _cmd_resume_show(self) -> Optional[TaskHandle]:
+        if not self.state.tracks:
+            return None
+        return run_in_background(
+            self.state.resume_show_chains_http,
+            on_done=self._on_resume_done,
+            on_error=lambda err: (self._sync_show_buttons("paused"), self.state.notify(f"继续失败: {err.splitlines()[0]}", "warn")),
+            busy_widgets=[self.pause_resume_b],
+            busy_text="正在继续演出...",
+            notifier=self.state.notify,
+            button_labels={self.pause_resume_b: "继续中..."},
+        )
+
+    def _on_resume_done(self, results: List[Dict[str, Any]]) -> None:
+        for r in results:
+            self.log_box.appendPlainText(f"[HTTP-RESUME {r['target_id']}@{r['robot_ip']}] {r['message']}")
+        ok_cnt = sum(1 for r in results if r.get("ok"))
+        if ok_cnt > 0:
+            self._sync_show_buttons("running")
+            self.phase_badge.setText("演出中")
+            self.phase_badge.set_tone("ok")
+        else:
+            self._sync_show_buttons("paused")
+        self._refresh_table()
+
+    def _cmd_stop_show(self) -> Optional[TaskHandle]:
+        self.playback.pause()
         for tr in self.state.tracks:
             self.state.arbiter.apply_command(tr.target_id, "STOP")
-        self.log_box.appendPlainText("[HTTP-STOP] 已停止本地播放，停止并回原点指令正在后台下发")
-        self.phase_badge.setText("阶段: STOP 回原点中")
+        self.phase_badge.setText("正在停止...")
+        self.phase_badge.set_tone("neutral")
+        return run_in_background(
+            lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False),
+            on_done=self._on_stop_done,
+            on_error=lambda _err: self._on_stop_done([]),
+            busy_widgets=[self.play_stop_b, self.pause_resume_b],
+            busy_text="正在停止演出...",
+            notifier=self.state.notify,
+            button_labels={self.play_stop_b: "停止中..."},
+        )
+
+    def _on_stop_done(self, results: List[Dict[str, Any]]) -> None:
+        for r in results:
+            self.log_box.appendPlainText(f"[HTTP-STOP {r['target_id']}@{r['robot_ip']}] {r['message']}")
+        self._sync_show_buttons("idle")
+        self.phase_badge.setText("已停止")
         self.phase_badge.set_tone("neutral")
         self._refresh_table()
 
     def _cmd_emergency(self) -> Optional[TaskHandle]:
         self.playback.pause()
-        self.phase_badge.setText("阶段: EMERGENCY 急停指令后台下发中!")
+        self._sync_show_buttons("idle")
+        self.phase_badge.setText("已急停")
         self.phase_badge.set_tone("danger")
-        return self._emit_to_targets("EMERGENCY")
+        if not self.state.tracks:
+            return None
+        pending: List[Tuple[str, str, List[str]]] = [(tr.target_id, "EMERGENCY", []) for tr in self.state.tracks]
+        return run_in_background(
+            lambda: self.state.dispatch_targets_http(pending),
+            on_done=self._on_emergency_done,
+            busy_widgets=[self.emg_b],
+            busy_text=f"正在向 {len(pending)} 台机器人发送急停...",
+            notifier=self.state.notify,
+            button_labels={self.emg_b: "急停中..."},
+        )
+
+    def _on_emergency_done(self, results: List[Dict[str, Any]]) -> None:
+        for r in results:
+            tid = str(r.get("target_id", ""))
+            self.state.arbiter.apply_command(tid, "EMERGENCY")
+            self.log_box.appendPlainText(f"[急停 {tid}@{r.get('robot_ip')}] -> {r.get('message', '')}")
+        self._refresh_table()

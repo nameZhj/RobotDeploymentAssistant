@@ -20,6 +20,14 @@ from backend.log_diagnostics import log_diagnostics
 from backend.serial_manager import serial_manager
 from backend.g1_wifi_service import g1_wifi_service
 from backend.http_lower_bridge import http_lower_bridge
+from src.network.network_constants import (
+    WIRED_DEFAULT_ROBOT_IP,
+    WIRED_MGMT_PREFIX,
+    WIRED_PC_GATEWAY,
+    WIRED_PC_STATIC_IP,
+    get_default_http_port,
+    is_wired_mgmt_ip,
+)
 
 
 # 禁用 Werkzeug 频繁的 HTTP Access 请求日志输出，避免控制台刷屏
@@ -33,6 +41,13 @@ def get_base_dir():
     if getattr(sys, 'frozen', False):
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def _get_temp_uploads_dir() -> str:
+    if getattr(sys, 'frozen', False):
+        from src.core.paths import get_paths
+        return str(get_paths().runtime_dir / "temp_uploads")
+    return os.path.join(os.path.dirname(__file__), "temp_uploads")
 
 BASE_DIR = get_base_dir()
 WEB_DIR = os.path.join(BASE_DIR, "web")
@@ -161,7 +176,7 @@ def get_status():
         "ssh_connected": ssh_conn,
         "transport": "WIFI_HTTP",
         "host": http_ip or (ssh_manager.host if ssh_conn else ""),
-        "port": http_lower_bridge.default_port if http_ip else (ssh_manager.port if ssh_conn else 8090),
+        "port": http_lower_bridge.default_port if http_ip else (ssh_manager.port if ssh_conn else get_default_http_port()),
         "username": ssh_manager.username if ssh_conn else "http",
         "latency_ms": latency,
         "auto_detecting": network_manager.auto_detecting,
@@ -173,7 +188,7 @@ def get_status():
 @app.route("/api/connect", methods=["POST"])
 def connect_robot():
     data = request.json or {}
-    host = data.get("host", "192.168.123.164")
+    host = data.get("host", WIRED_DEFAULT_ROBOT_IP)
     port = int(data.get("port", 22))
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
@@ -211,7 +226,7 @@ def startup_check():
             return jsonify(http_res)
 
     if not ssh_manager.is_connected():
-        network_manager.auto_detect_and_connect(force_configure_nic=True, timeout=2.0)
+        network_manager.auto_detect_and_connect(force_configure_nic=False, timeout=2.0)
 
     status_res = license_service.check_remote_license_status()
     latency = ssh_manager.test_latency() if ssh_manager.is_connected() else -1.0
@@ -237,9 +252,9 @@ def get_interfaces():
 def configure_nic():
     data = request.json or {}
     nic_name = data.get("nic_name", "")
-    ip = data.get("ip", "192.168.123.200")
+    ip = data.get("ip", WIRED_PC_STATIC_IP)
     netmask = data.get("netmask", "255.255.255.0")
-    gateway = data.get("gateway", "192.168.123.1")
+    gateway = data.get("gateway", WIRED_PC_GATEWAY)
     if not nic_name:
         return jsonify({"success": False, "msg": "未指定网卡名称"})
 
@@ -293,9 +308,34 @@ def toggle_auto_network():
 @app.route("/api/network/scan", methods=["POST"])
 def scan_network():
     data = request.json or {}
-    subnet = data.get("subnet", "192.168.123.")
+    subnet = data.get("subnet", WIRED_MGMT_PREFIX)
     devices = network_manager.scan_network(target_subnet=subnet)
     return jsonify({"success": True, "devices": devices, "count": len(devices)})
+
+
+def _sync_wifi_ip_to_fleet(res: dict) -> dict:
+    """将探测/连接/修改后的最新机载无线 IP 自动同步至群控端点与持久化机队。"""
+    if not isinstance(res, dict) or not res.get("ok"):
+        return res
+    state = res.get("state") or res.get("wifi_state") or {}
+    wifi_ip = str(state.get("ip_address", "")).strip()
+    if wifi_ip and not is_wired_mgmt_ip(wifi_ip):
+        http_lower_bridge.sync_robot_wifi_ip(wifi_ip=wifi_ip)
+        res["synced_fleet"] = http_lower_bridge.get_fleet().get("robots", [])
+    return res
+
+
+@app.route("/api/wifi/transport_status", methods=["GET"])
+def get_wifi_transport_status():
+    ifname = request.args.get("ifname", "wlan0")
+    res = _sync_wifi_ip_to_fleet(g1_wifi_service.detect_transport(ifname=ifname))
+    return jsonify({"success": bool(res.get("ok")), "msg": res.get("message", ""), **res})
+
+
+def _wifi_json_response(res: dict):
+    res = _sync_wifi_ip_to_fleet(res)
+    status = 403 if res.get("error_code") == "WIRED_INTERFACE_PROTECTED" else 200
+    return jsonify({"success": bool(res.get("ok")), "msg": res.get("message", ""), **res}), status
 
 
 @app.route("/api/wifi/lora_config", methods=["POST"])
@@ -315,7 +355,7 @@ def configure_lora_wifi_tunnel():
 def probe_robot_wifi():
     data = request.json or {}
     res = g1_wifi_service.probe_network(ifname=data.get("ifname", "wlan0"))
-    return jsonify({"success": bool(res.get("ok")), **res})
+    return _wifi_json_response(res)
 
 
 @app.route("/api/wifi/scan", methods=["POST"])
@@ -325,7 +365,7 @@ def scan_robot_wifi():
         ifname=data.get("ifname", "wlan0"),
         rescan=data.get("rescan", "yes"),
     )
-    return jsonify({"success": bool(res.get("ok")), **res})
+    return _wifi_json_response(res)
 
 
 @app.route("/api/wifi/connect", methods=["POST"])
@@ -335,8 +375,9 @@ def connect_robot_wifi():
         ssid=data.get("ssid", ""),
         password=data.get("password", ""),
         ifname=data.get("ifname", "wlan0"),
+        ipv4=data.get("ipv4"),
     )
-    return jsonify({"success": bool(res.get("ok")), **res})
+    return _wifi_json_response(res)
 
 
 @app.route("/api/wifi/ipv4", methods=["POST"])
@@ -350,7 +391,7 @@ def configure_robot_wifi_ipv4():
         gateway=data.get("gateway", ""),
         dns=data.get("dns", ""),
     )
-    return jsonify({"success": bool(res.get("ok")), **res})
+    return _wifi_json_response(res)
 
 
 # ==========================================
@@ -457,7 +498,7 @@ def upload_image():
     if not local_path and "file" in request.files:
         f = request.files["file"]
         if f and f.filename:
-            upload_temp_dir = os.path.join(os.path.dirname(__file__), "temp_uploads")
+            upload_temp_dir = _get_temp_uploads_dir()
             os.makedirs(upload_temp_dir, exist_ok=True)
             local_path = os.path.join(upload_temp_dir, f.filename)
             f.save(local_path)
@@ -857,7 +898,7 @@ def update_dance():
     upload_file = request.files.get("zip_file") or request.files.get("file") or request.files.get("vsis_file")
     folder_files = request.files.getlist("files")
 
-    temp_dir = os.path.join(os.path.dirname(__file__), "temp_uploads")
+    temp_dir = _get_temp_uploads_dir()
     os.makedirs(temp_dir, exist_ok=True)
 
     if upload_file and upload_file.filename:
@@ -1170,9 +1211,10 @@ def send_http_cmd():
     robot_ip = str(data.get("robot_ip", "")).strip()
     port = data.get("port")
     targets_map = data.get("targets_map") if isinstance(data.get("targets_map"), dict) else None
+    exit_nav = bool(data.get("exit_nav", False))
     if not command:
         return jsonify({"success": False, "ok": False, "msg": "指令不能为空"})
-    return jsonify(http_lower_bridge.send_command_multi(target, command, robot_ip=robot_ip, port=port, targets_map=targets_map))
+    return jsonify(http_lower_bridge.send_command_multi(target, command, robot_ip=robot_ip, port=port, targets_map=targets_map, exit_nav=exit_nav))
 
 
 @app.route("/api/http/state", methods=["GET"])
@@ -1297,6 +1339,14 @@ def get_http_dance_list():
     return jsonify(res)
 
 
+@app.route("/api/http/teleop_config", methods=["GET"])
+def get_http_teleop_config():
+    """返回主页与遥控建图共用的 G1 双轨 5Hz 键盘映射配置"""
+    from src.protocol.teleop_control import get_teleop_config_dict
+
+    return jsonify({"success": True, **get_teleop_config_dict()})
+
+
 @app.route("/api/serial/dance_list", methods=["GET", "POST"])
 def get_serial_dance_list():
     """兼容旧路径：优先 Wi-Fi HTTP，保留单元测试兼容"""
@@ -1391,7 +1441,7 @@ def stream_events(task_id):
 @app.route("/api/system/open-studio", methods=["POST"])
 def open_studio_route():
     try:
-        from main import launch_studio_window
+        from src.services.studio_launcher import launch_studio_window
         payload = request.get_json(silent=True) or {}
         initial_page = str(payload.get("page", "choreography"))
         success, msg = launch_studio_window(initial_page=initial_page)

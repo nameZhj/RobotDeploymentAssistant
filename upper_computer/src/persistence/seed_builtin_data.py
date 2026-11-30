@@ -7,7 +7,9 @@ from __future__ import annotations
 from datetime import datetime
 import json
 
+from src.core.paths import get_paths
 from src.domain.track_entities import default_target_alias, pick_track_color
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.persistence.db_engine import StudioDatabase
 
 
@@ -60,6 +62,14 @@ def seed_demo_swarm_preset(db: StudioDatabase) -> int:
         task_id = int(task["id"])
         existing = conn.execute("SELECT track_no FROM tracks WHERE task_id=?", (task_id,)).fetchall()
         used_nos = {int(r["track_no"]) for r in existing}
+        fleet_map: dict = {}
+        try:
+            if db.db_path.resolve() == get_paths().db_path.resolve():
+                reg = get_fleet_registry()
+                reg.reload()
+                fleet_map = reg.get_ip_map()
+        except Exception:
+            fleet_map = {}
         init_points = []
         added = 0
         for idx in range(1, 5):
@@ -76,7 +86,7 @@ def seed_demo_swarm_preset(db: StudioDatabase) -> int:
                    VALUES (?, ?, ?, ?, ?, ?, 'G1-29DOF', ?, ?, ?, ?, 0, 0)""",
                 (
                     task_id, idx, f"G1-{idx:02d}", alias, f"g1_{idx:02d}",
-                    f"192.168.123.{100 + idx}", pick_track_color(idx), x, y, yaw,
+                    fleet_map.get(alias, ""), pick_track_color(idx), x, y, yaw,
                 ),
             )
             added += 1

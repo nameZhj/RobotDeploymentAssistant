@@ -45,7 +45,7 @@ class TimelineHeader(QFrame):
             ("任务", "default", "folder", "切换或新建编排任务", self.switchTaskClicked),
             ("站位", "default", "target", "配置机器人初始原点站位", self.initPointsClicked),
             ("预检", "default", "check", "演出前安全与在线设备预检", self.preCheckClicked),
-            ("下发", "default", "upload", "通过 Wi-Fi HTTP 下发任务链", self.httpDeployClicked),
+            ("下发", "default", "upload", "发送任务链到机器人", self.httpDeployClicked),
         )
         self._play_btn: UButton | None = None
         for text, var, icon, tip, sig in specs:
@@ -56,11 +56,11 @@ class TimelineHeader(QFrame):
                 self._play_btn = b
             hl.addWidget(b)
 
-        more_btn = UButton("更多", variant="ghost", size="xs", tooltip="任务片段与工程 JSON 工具", parent=self)
+        more_btn = UButton("更多", variant="ghost", size="xs", tooltip="任务片段与工程导出工具", parent=self)
         more_btn.setFixedHeight(H_BTN_XS)
         more_menu = QMenu(more_btn)
         more_menu.addAction("任务片段管理", self.saveFragmentClicked.emit)
-        more_menu.addAction("查看 / 导出 JSON", self.jsonViewClicked.emit)
+        more_menu.addAction("查看 / 导出工程文件", self.jsonViewClicked.emit)
         more_btn.setMenu(more_menu)
         hl.addWidget(more_btn)
 

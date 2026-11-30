@@ -30,9 +30,9 @@ def dispatch_reserved_slot(
     cmd: str, args: List[str], auth: str, reg: Dict[str, Any], active_motion: Dict[str, Any],
     dds_hook: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]],
     motion_udp: Any, ros_bridge: Any, send_udp: Callable[[str], Any], fail_mode: Callable[[Any], str],
-    result_cls: Any,
+    result_cls: Any, stop_nav_hook: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> Any:
-    """Resolve dance alias against onboard registry and dispatch to DDS hook, UDP bridge, or reserved slot."""
+    """Resolve dance alias, automatically stop active navigation before dance, and dispatch to DDS/UDP/reserved slot."""
     if cmd == "DANCE":
         if not args:
             return result_cls(False, cmd, args, "REJECTED", auth, "DANCE 指令缺少动作别名参数")
@@ -42,20 +42,40 @@ def dispatch_reserved_slot(
         canonical = entry["alias"] if entry else req_alias.upper()
         if reg["available"] and entry is None:
             return result_cls(False, cmd, args, "REJECTED", auth, f"动作 '{req_alias}' 未在机载 dance_map 中注册")
+
+        nav_cleanup: Dict[str, Any] = {}
+        if stop_nav_hook is not None:
+            try:
+                nav_cleanup = dict(stop_nav_hook() or {})
+            except Exception as ex:
+                nav_cleanup = {"ok": False, "error": str(ex)}
+
         if dds_hook is not None:
             active_motion["active_dance"] = canonical
-            return result_cls(True, cmd, [canonical], "REAL", auth, f"已通过 DDS 钩子执行舞蹈 {canonical}", dds_hook(cmd, [canonical, *args[1:]], entry or {"alias": canonical}))
+            res_dds = dict(dds_hook(cmd, [canonical, *args[1:]], entry or {"alias": canonical}) or {})
+            if nav_cleanup:
+                res_dds["nav_cleanup"] = nav_cleanup
+            return result_cls(True, cmd, [canonical], "REAL", auth, f"已通过 DDS 钩子执行舞蹈 {canonical}", res_dds)
         if motion_udp is not None:
-            ros_bridge.cancel_planning()
-            ros_bridge.stop_cmd_vel()
+            if stop_nav_hook is None:
+                mode_now = str(getattr(getattr(motion_udp, "tracker", None), "mode", "") or "").upper()
+                if mode_now != "PASSIVE":
+                    ros_bridge.cancel_planning()
+                    ros_bridge.stop_cmd_vel()
             udp_res = send_udp(f"DANCE,{canonical}")
             mode = "REAL" if udp_res.ok else fail_mode(udp_res)
             if udp_res.ok:
                 active_motion["state"] = "DANCE"
                 active_motion["active_dance"] = canonical
-            return result_cls(udp_res.ok, cmd, [canonical], mode, auth, f"已通过 UDP 下发舞蹈 {canonical}" if udp_res.ok else udp_res.message, {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "udp": udp_res.to_dict()})
+            details = {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "udp": udp_res.to_dict()}
+            if nav_cleanup:
+                details["nav_cleanup"] = nav_cleanup
+            return result_cls(udp_res.ok, cmd, [canonical], mode, auth, f"已通过 UDP 下发舞蹈 {canonical}" if udp_res.ok else udp_res.message, details)
         active_motion["active_dance"] = canonical
-        return result_cls(True, cmd, [canonical], "RESERVED_SLOT", auth, f"舞蹈 [{canonical}] 已通过白名单校验（等待运控挂载）", {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "slot_status": "RESERVED"})
+        details = {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "slot_status": "RESERVED"}
+        if nav_cleanup:
+            details["nav_cleanup"] = nav_cleanup
+        return result_cls(True, cmd, [canonical], "RESERVED_SLOT", auth, f"舞蹈 [{canonical}] 已通过白名单校验（等待运控挂载）", details)
     if dds_hook is not None:
         return result_cls(True, cmd, args, "REAL", auth, f"已通过 DDS 钩子执行 {cmd}", dds_hook(cmd, args, {}))
     return result_cls(True, cmd, args, "RESERVED_SLOT", auth, f"高级指令 {cmd} 已进入预留执行槽位", {"params": args, "slot_status": "RESERVED"})

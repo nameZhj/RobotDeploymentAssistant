@@ -1,6 +1,6 @@
 # @file: src/commands/g1_udp_protocol.py
 # @brief: Wire packet builder, 8-type G1 UDP reply parser, and thread-safe G1 robot state/fault/nav tracker.
-# @exports: FaultRecord, ParsedUdpReply, G1RobotStateTracker, build_motion_udp_packet, parse_udp_reply_line
+# @exports: FaultRecord, ParsedUdpReply, G1RobotStateTracker, TRANSIENT_COMM_FAULTS, build_motion_udp_packet, parse_udp_reply_line
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 _TARGET_RE = re.compile(r"[A-Z0-9_-]+(?:,[A-Z0-9_-]+)*")
 _LOCKING_MODES = frozenset({"ESTOP", "FAULT", "MANUAL_OVERRIDE"})
 _BLOCKING_LEVELS = frozenset({"ERROR", "FATAL"})
+TRANSIENT_COMM_FAULTS = frozenset({"DDS_DISCONNECTED"})
+_HEALTHY_MODES = frozenset({"PASSIVE", "STAND", "STANDING", "GAIT", "NAV_ACTIVE", "DANCE", "DANCING"})
 
 
 def build_motion_udp_packet(target: str, command: str) -> bytes:
@@ -163,9 +165,9 @@ class G1RobotStateTracker:
     def is_nav_ready(self) -> bool:
         with self._lock:
             locked, _ = self._compute_lock_unlocked()
-            if locked or self.mode != "GAIT":
+            if locked or self.mode not in ("GAIT", "NAV_ACTIVE"):
                 return False
-            return (not self.has_nav_input) or (self.nav_input in ("READY", "ACTIVE"))
+            return (not self.has_nav_input) or (self.nav_input in ("READY", "ACTIVE", "TIMEOUT"))
 
     def set_error(self, msg: str) -> None:
         with self._lock:
@@ -214,16 +216,22 @@ class G1RobotStateTracker:
                 self.last_error = f"{rep.command}: {rep.reason}" if rep.command else rep.raw_payload
                 return "ERR", {"command": rep.command, "reason": rep.reason}
             if rep.kind == "STATE":
+                prev = (self.mode, self.active_dance, self.nav_input, self._compute_lock_unlocked()[0])
                 self.mode = rep.mode
                 self.active_dance = rep.active_dance
+                if self.mode in _HEALTHY_MODES:
+                    for code in tuple(self.active_faults):
+                        if code in TRANSIENT_COMM_FAULTS:
+                            self.active_faults.pop(code, None)
                 if rep.has_nav_input:
                     self.nav_input = rep.nav_input
                     self.has_nav_input = True
                 self.state_seq += 1
                 locked, lock_reason = self._compute_lock_unlocked()
+                changed = (self.mode, self.active_dance, self.nav_input, locked) != prev
                 return "STATE", {
                     "state": self.mode, "active_dance": self.active_dance,
-                    "nav_input": self.nav_input, "safety_locked": locked, "lock_reason": lock_reason,
+                    "nav_input": self.nav_input, "safety_locked": locked, "lock_reason": lock_reason, "changed": changed,
                 }
             if rep.kind == "DANCE_START":
                 self.active_dance = rep.alias
@@ -243,10 +251,11 @@ class G1RobotStateTracker:
                     "ok": ok, "state": self.mode,
                 }
             if rep.kind == "NAV_STATUS":
+                changed = rep.nav_status != self.nav_status or rep.reason != self.nav_reason
                 self.nav_status = rep.nav_status
                 self.nav_reason = rep.reason
                 self.nav_seq += 1
-                return "NAV_STATUS", {"status": rep.nav_status, "reason": rep.reason, "nav_seq": self.nav_seq}
+                return "NAV_STATUS", {"status": rep.nav_status, "reason": rep.reason, "nav_seq": self.nav_seq, "changed": changed}
             if rep.kind == "FAULT":
                 if rep.level == "CLEAR":
                     if rep.code in ("", "ALL"):

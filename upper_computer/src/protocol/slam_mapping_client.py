@@ -1,5 +1,5 @@
 # @file: src/protocol/slam_mapping_client.py
-# @brief: Authentic ROS/Wi-Fi HTTP teleop SLAM mapping client without synthetic point cloud or fake map fallbacks.
+# @brief: Thin upper-computer teleop SLAM client delegating lifecycle to lower computer and sharing homepage teleop commands.
 # @exports: MappingSessionState, SlamMappingClient
 
 from __future__ import annotations
@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 import numpy as np
 
+from src.core.diag_logger import log_diag_event
 from src.core.paths import get_paths
 from src.protocol.authority_state_machine import AuthorityStateMachine
 from src.protocol.lrmp_codec import LrmpCodec
 from src.protocol.robot_http_client import RobotHttpClient
+from src.protocol.teleop_control import map_velocity_to_g1_command, parse_teleop_command
 
 
 @dataclass
@@ -32,7 +34,7 @@ class MappingSessionState:
 
 
 class SlamMappingClient:
-    """Manages real robot teleop SLAM mapping, velocity hold, and remote .pcd retrieval over Wi-Fi HTTP."""
+    """Thin SLAM teleop client: delegates posture/nav lifecycle to lower computer and reuses homepage commands."""
 
     def __init__(
         self,
@@ -45,8 +47,8 @@ class SlamMappingClient:
         self._http = http_client or RobotHttpClient(timeout_s=2.5)
         self.state = MappingSessionState()
 
-    def start_mapping(self, target_id: str, robot_ip: str) -> Tuple[bool, str]:
-        """Acquire MANUAL control authority and launch real onboard ROS mapping via navctl + GAIT."""
+    def start_mapping(self, target_id: str, robot_ip: str, map_name: str = "") -> Tuple[bool, str]:
+        """Acquire MANUAL authority and ask lower computer to prepare posture and start mapping."""
         ip = (robot_ip or "").strip()
         if not ip:
             return False, "尚未配置机器人 Wi-Fi 局域网 IP，无法启动真实建图"
@@ -54,21 +56,22 @@ class SlamMappingClient:
         if not res.allowed:
             return False, res.reason
 
-        nav_res = self._http.navctl(ip, "restart mapping")
-        if not nav_res.ok:
-            nav_res = self._http.navctl(ip, "start mapping")
-        if not nav_res.ok:
+        resp = self._http.start_mapping_session(ip, map_name=map_name, prepare_posture=True)
+        if resp.status_code == 404:
+            resp = self._http.navctl(ip, "restart mapping", prepare_posture=True)
+        if not resp.ok:
             self.arbiter.apply_command(target_id, "RELEASE")
-            return False, f"启动建图失败 ({nav_res.message})"
+            log_diag_event("MAPPING_START", f"mapping/start failed: {resp.message}", ok=False, target=target_id, ip=ip, status=resp.status_code)
+            return False, f"启动建图失败 ({resp.message})"
 
-        st_res = self._http.send_posture(ip, "STAND", wait_ready=True)
-        if not st_res.ok:
-            self.arbiter.apply_command(target_id, "RELEASE")
-            return False, f"建图站立预备失败 ({st_res.message})"
-        gt_res = self._http.send_posture(ip, "GAIT", wait_ready=True)
-        if not gt_res.ok:
-            self.arbiter.apply_command(target_id, "RELEASE")
-            return False, f"切换建图步态 GAIT 失败 ({gt_res.message})"
+        post = resp.data.get("post_state") if isinstance(resp.data, dict) else {}
+        if isinstance(post, dict):
+            post_mode = str(post.get("mode") or post.get("state") or "").upper()
+            if post_mode in ("PASSIVE", "ESTOP", "FAULT") or bool(post.get("safety_locked", False)):
+                self.arbiter.apply_command(target_id, "RELEASE")
+                log_diag_event("MAPPING_POST_DROP", f"robot entered {post_mode} after mapping start", ok=False, target=target_id, ip=ip, post=post)
+                return False, f"建图启动后机器人进入异常/卸力态 ({post_mode})，请检查下位机诊断日志"
+
         disc = self._http.fetch_nav_discovery(ip)
         snap = self._http.fetch_slam_live_state(ip)
         p = snap.data.get("pose") if snap.ok else None
@@ -84,29 +87,57 @@ class SlamMappingClient:
             last_frame_sent=f"{target_id.upper()}|GAIT",
             discovered_topics=dict(disc.data.get("endpoints") or {}) if disc.ok else {},
         )
+        log_diag_event("MAPPING_START", "teleop mapping started cleanly", ok=True, target=target_id, ip=ip)
         return True, f"已进入真实 ROS 遥控建图 ({self.state.target_id} @ {ip})"
 
-    def send_teleop_move(self, vx: float, vy: float, vyaw: float, duration_s: float = 0.6) -> Tuple[bool, str]:
-        """Dispatch real HTTP velocity hold command to lower computer."""
+    def send_teleop_command(self, command_str: str) -> Tuple[bool, str]:
+        """Send a homepage-style command string (e.g. 'FORWARD,2', 'TURN_LEFT,1', 'STAND', 'GAIT', 'PASSIVE')."""
         if not self.state.active:
             return False, "请先点击「启动建图」"
-        check = self.arbiter.apply_command(self.state.target_id, "MOVE")
+        cmd, params = parse_teleop_command(command_str)
+        if cmd == "STOP":
+            return self.send_teleop_stop(emergency=False)
+        check = self.arbiter.apply_command(self.state.target_id, "MOVE" if params else cmd)
         if not check.allowed:
             return False, check.reason
 
-        resp = self._http.send_velocity(
-            self.state.robot_ip,
-            {"vx": round(float(vx), 3), "vy": round(float(vy), 3), "vyaw": round(float(vyaw), 3), "duration": round(float(duration_s), 2)},
-        )
+        resp = self._http.send_command(self.state.robot_ip, self.state.target_id, cmd, params)
         if not resp.ok:
-            return False, f"遥控速度下发失败: {resp.message}"
-        frame = LrmpCodec.encode_move(
-            self.state.target_id, max(-1.0, min(1.0, vx)), max(-1.0, min(1.0, vy)), max(-1.0, min(1.0, vyaw)), duration_s
-        )
+            return False, f"遥控指令 {command_str} 下发失败: {resp.message}"
+        raw = f"{self.state.target_id}|{','.join([cmd, *params])}"
         if self._frame_sender is not None:
+            self._frame_sender((raw + "\n").encode("utf-8"))
+        self.state.last_frame_sent = raw
+        return True, raw
+
+    def send_teleop_stop(self, emergency: bool = False) -> Tuple[bool, str]:
+        """Mirror Web Console STOP behavior: soft /stop on key release; Spacebar sends STOP then STAND."""
+        if not self.state.active:
+            return False, "请先点击「启动建图」"
+        stop_res = self._http.send_stop(self.state.robot_ip, emergency=emergency)
+        if not emergency:
+            self.state.last_frame_sent = f"{self.state.target_id}|STOP"
+            return bool(stop_res.ok), stop_res.message or ("STOP 已下发" if stop_res.ok else "STOP 失败")
+        if not stop_res.ok and stop_res.status_code == 0:
+            return False, f"急停 STOP 失败: {stop_res.message}"
+        stand_res = self._http.send_command(self.state.robot_ip, self.state.target_id, "STAND", [])
+        self.state.last_frame_sent = f"{self.state.target_id}|STOP->STAND"
+        ok = bool(stop_res.ok and stand_res.ok)
+        return ok, stand_res.message or stop_res.message or ("急停 STOP->STAND 已下发" if ok else "急停失败")
+
+    def send_teleop_move(self, vx: float, vy: float, vyaw: float, duration_s: float = 0.6) -> Tuple[bool, str]:
+        """Map button velocity vector to canonical G1 homepage movement command."""
+        _ = duration_s
+        cmd_str = map_velocity_to_g1_command(vx, vy, vyaw)
+        ok, msg = self.send_teleop_command(cmd_str)
+        if ok:
+            return True, msg
+        if self._frame_sender is not None and not self.state.robot_ip:
+            frame = LrmpCodec.encode_move(
+                self.state.target_id, max(-1.0, min(1.0, vx)), max(-1.0, min(1.0, vy)), max(-1.0, min(1.0, vyaw)), 0.6
+            )
             self._frame_sender(frame)
-        self.state.last_frame_sent = frame.decode("utf-8").strip()
-        return True, self.state.last_frame_sent
+        return False, msg
 
     def fetch_live_cloud(self, since_seq: int = 0) -> Tuple[Optional[np.ndarray], int]:
         """Fetch latest real Float32 XYZ point cloud from lower computer when updated."""
@@ -123,30 +154,51 @@ class SlamMappingClient:
         return None, since_seq
 
     def save_live_map(self, map_name: str = "", finish_mapping: bool = True, remote_path: str = "") -> Path:
-        """Finalize mapping if active and download the real onboard .pcd map over HTTP; raise on failure."""
+        """Finalize mapping, exit navigation mode via lower computer, and download the .pcd file."""
         if not self.state.robot_ip:
             raise RuntimeError("未配置机器人 Wi-Fi IP，无法拉取机载真实 .pcd 地图")
-        if finish_mapping and self.state.active and not remote_path:
-            fin = self._http.navctl(self.state.robot_ip, "finish-mapping")
-            if not fin.ok:
-                raise RuntimeError(f"结束建图并落盘地图失败: {fin.message}")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         clean_name = (map_name or f"slam_{self.state.target_id}_{stamp}").replace(".pcd", "")
+        saved_remote = remote_path
+        if finish_mapping and not remote_path:
+            save_res = self._http.save_mapping_session(self.state.robot_ip, map_name=clean_name)
+            if save_res.status_code == 404:
+                fin = self._http.navctl(self.state.robot_ip, "finish-mapping")
+                if not fin.ok:
+                    raise RuntimeError(f"结束建图并落盘地图失败: {fin.message}")
+                self._http.navctl(self.state.robot_ip, "stop", prepare_posture=False)
+            elif not save_res.ok:
+                raise RuntimeError(f"保存建图并退出导航失败: {save_res.message}")
+            else:
+                saved_remote = str(save_res.data.get("saved_path") or "")
+                remote_name = str(save_res.data.get("map_name") or "").strip()
+                if remote_name:
+                    clean_name = remote_name.replace(".pcd", "")
+            self.arbiter.apply_command(self.state.target_id, "RELEASE")
+            self.state.active = False
         out_path = get_paths().maps_dir / f"{clean_name}.pcd"
-        dl = self._http.download_slam_pcd(self.state.robot_ip, out_path, remote_path=remote_path)
+        dl = self._http.download_slam_pcd(self.state.robot_ip, out_path, remote_path=saved_remote)
         if not dl.ok:
             raise RuntimeError(f"下载机载真实 .pcd 失败: {dl.message}")
-        return out_path
-
-    def stop_mapping(self) -> Tuple[bool, str]:
-        """Emit HTTP STOP and RELEASE commands to safely hand back MANUAL control authority."""
-        if not self.state.active:
-            return True, "当前无进行中的建图会话"
-        stop_res = self._http.send_stop(self.state.robot_ip, emergency=False)
-        rel_res = self._http.send_posture(self.state.robot_ip, "RELEASE")
         self.arbiter.apply_command(self.state.target_id, "RELEASE")
         self.state.active = False
-        self.state.last_frame_sent = f"{self.state.target_id}|RELEASE"
-        if not stop_res.ok or not rel_res.ok:
-            return False, f"停止/释放部分异常: {stop_res.message or rel_res.message}"
-        return True, f"已结束遥控建图并释放 {self.state.target_id} 控制权"
+        log_diag_event("MAPPING_SAVE", f"saved {out_path.name} and exited nav", ok=True, ip=self.state.robot_ip)
+        return out_path
+
+    def cancel_mapping(self) -> Tuple[bool, str]:
+        """Cancel active mapping without saving and exit navigation mode."""
+        if not self.state.robot_ip:
+            self.state.active = False
+            return True, "当前无进行中的建图会话"
+        res = self._http.cancel_mapping_session(self.state.robot_ip)
+        if res.status_code == 404:
+            self._http.send_stop(self.state.robot_ip, emergency=False)
+            res = self._http.navctl(self.state.robot_ip, "stop", prepare_posture=False)
+        self.arbiter.apply_command(self.state.target_id, "RELEASE")
+        self.state.active = False
+        log_diag_event("MAPPING_CANCEL", res.message or "mapping cancelled", ok=bool(res.ok), ip=self.state.robot_ip)
+        return bool(res.ok), res.message or ("已取消建图并退出导航模式" if res.ok else "取消建图失败")
+
+    def stop_mapping(self) -> Tuple[bool, str]:
+        """Backward-compatible alias delegating to cancel_mapping."""
+        return self.cancel_mapping()

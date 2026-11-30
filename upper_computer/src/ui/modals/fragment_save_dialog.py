@@ -71,7 +71,8 @@ class FragmentSaveDialog(UDialog):
         self._frags = self.state.map_repo.list_fragments(self.state.scene.id or 1)
         self.table.setRowCount(len(self._frags))
         for r, f in enumerate(self._frags):
-            cnt = len(f.payload.get("trackState", []))
+            from src.persistence.studio_json_codec import unpack_fragment_items
+            cnt = len(unpack_fragment_items(f.payload))
             self.table.setItem(r, 0, QTableWidgetItem(f"#{f.slot_no}"))
             self.table.setItem(r, 1, QTableWidgetItem(f.name))
             self.table.setItem(r, 2, QTableWidgetItem("任务链片段"))

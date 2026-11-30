@@ -7,10 +7,12 @@ from __future__ import annotations
 import logging
 import time
 import traceback
-from typing import Any, Callable, Dict, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QRunnable, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QWidget
+
+from src.ui.common.busy_progress_dialog import BusyProgressDialog
 
 logger = logging.getLogger("Studio.BackgroundTasks")
 
@@ -77,13 +79,47 @@ class BackgroundTaskRunner(QObject):
         self._completed.connect(self._on_completed)
         self._pool = QThreadPool.globalInstance()
         self._handles: Dict[int, TaskHandle] = {}
-        self._callbacks: Dict[int, Tuple[Optional[CallbackFn], Optional[CallbackFn], Tuple[Tuple[QWidget, bool], ...]]] = {}
+        self._callbacks: Dict[
+            int, Tuple[Optional[CallbackFn], Optional[CallbackFn], Tuple[Tuple[QWidget, bool, Optional[str]], ...]]
+        ] = {}
         self._next_id = 0
         self._pending = 0
+        self._modal_timers: Dict[int, QTimer] = {}
+        self._modal_tasks: Dict[int, Tuple[str, float]] = {}
+        self._modal_shown_ids: Set[int] = set()
+        self._progress_dialog: Optional[BusyProgressDialog] = None
 
     @property
     def pending(self) -> int:
         return self._pending
+
+    @property
+    def progress_dialog(self) -> Optional[BusyProgressDialog]:
+        return self._progress_dialog
+
+    def _show_progress_for(self, task_id: int) -> None:
+        tm = self._modal_timers.pop(task_id, None)
+        if tm is not None:
+            tm.deleteLater()
+        if task_id not in self._handles or task_id not in self._modal_tasks:
+            return
+        msg, started_mono = self._modal_tasks[task_id]
+        self._modal_shown_ids.add(task_id)
+        if self._progress_dialog is None:
+            self._progress_dialog = BusyProgressDialog()
+        self._progress_dialog.show_for_task(msg, started_mono)
+
+    def cleanup_modal(self) -> None:
+        for tm in list(self._modal_timers.values()):
+            tm.stop()
+            tm.deleteLater()
+        self._modal_timers.clear()
+        self._modal_tasks.clear()
+        self._modal_shown_ids.clear()
+        if self._progress_dialog is not None:
+            self._progress_dialog.hide_modal()
+            self._progress_dialog.deleteLater()
+            self._progress_dialog = None
 
     def run(
         self,
@@ -93,15 +129,29 @@ class BackgroundTaskRunner(QObject):
         busy_widgets: Iterable[Optional[QWidget]] = (),
         busy_text: Optional[str] = None,
         notifier: Optional[Callable[[str, str], None]] = None,
+        blocking_delay_ms: int = 500,
+        button_labels: Optional[Dict[QWidget, str]] = None,
     ) -> TaskHandle:
-        """Schedule ``fn`` in the background; returns a TaskHandle immediately."""
+        """Schedule ``fn`` in the background; pops a blocking progress dialog if ``busy_text`` exceeds 500ms."""
         task_id = self._next_id
         self._next_id += 1
-        widgets: Tuple[Tuple[QWidget, bool], ...] = tuple(
-            (w, w.isEnabled()) for w in busy_widgets if isinstance(w, QWidget)
+        btn_map: Dict[QWidget, str] = {
+            w: lbl for w, lbl in (button_labels or {}).items() if isinstance(w, QWidget)
+        }
+        seen_ids: Set[int] = set()
+        raw_widgets: list[QWidget] = []
+        for w in (*busy_widgets, *btn_map.keys()):
+            if isinstance(w, QWidget) and id(w) not in seen_ids:
+                seen_ids.add(id(w))
+                raw_widgets.append(w)
+        widgets: Tuple[Tuple[QWidget, bool, Optional[str]], ...] = tuple(
+            (w, w.isEnabled(), (w.text() if w in btn_map and hasattr(w, "text") and hasattr(w, "setText") else None))
+            for w in raw_widgets
         )
-        for w, _ in widgets:
+        for w, _, orig_txt in widgets:
             w.setEnabled(False)
+            if orig_txt is not None and w in btn_map:
+                w.setText(btn_map[w])
         if busy_text and notifier is not None:
             try:
                 notifier(busy_text, "info")
@@ -111,16 +161,42 @@ class BackgroundTaskRunner(QObject):
         self._handles[task_id] = handle
         self._callbacks[task_id] = (on_done, on_error, widgets)
         self._pending += 1
+        if busy_text and blocking_delay_ms >= 0:
+            self._modal_tasks[task_id] = (busy_text, time.monotonic())
+            if blocking_delay_ms == 0:
+                self._show_progress_for(task_id)
+            else:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(int(blocking_delay_ms))
+                timer.timeout.connect(lambda tid=task_id: self._show_progress_for(tid))
+                self._modal_timers[task_id] = timer
+                timer.start()
         self._pool.start(_Runnable(task_id, fn, self._completed))
         return handle
 
     def _on_completed(self, task_id: int, ok: bool, payload: Any) -> None:
         self._pending = max(0, self._pending - 1)
+        tm = self._modal_timers.pop(task_id, None)
+        if tm is not None:
+            tm.stop()
+            tm.deleteLater()
+        self._modal_tasks.pop(task_id, None)
+        self._modal_shown_ids.discard(task_id)
+        if self._progress_dialog is not None:
+            if self._modal_shown_ids:
+                next_id = next(iter(self._modal_shown_ids))
+                if next_id in self._modal_tasks:
+                    self._progress_dialog.show_for_task(*self._modal_tasks[next_id])
+            else:
+                self._progress_dialog.hide_modal()
         handle = self._handles.pop(task_id, None)
         on_done, on_error, widgets = self._callbacks.pop(task_id, (None, None, ()))
-        for w, was_enabled in widgets:
+        for w, was_enabled, orig_txt in widgets:
             try:
                 w.setEnabled(was_enabled)
+                if orig_txt is not None and hasattr(w, "setText"):
+                    w.setText(orig_txt)
             except RuntimeError as ex:
                 logger.debug("后台任务 %s 恢复控件状态时控件已销毁: %s", task_id, ex)
         if handle is not None:
@@ -157,6 +233,8 @@ def get_task_runner() -> BackgroundTaskRunner:
 def reset_task_runner() -> None:
     """Drop the runner reference (tests / application teardown)."""
     global _RUNNER
+    if _RUNNER is not None:
+        _RUNNER.cleanup_modal()
     _RUNNER = None
 
 
@@ -191,6 +269,10 @@ def run_in_background(
     busy_widgets: Iterable[Optional[QWidget]] = (),
     busy_text: Optional[str] = None,
     notifier: Optional[Callable[[str, str], None]] = None,
+    blocking_delay_ms: int = 500,
+    button_labels: Optional[Dict[QWidget, str]] = None,
 ) -> TaskHandle:
     """Convenience wrapper around ``get_task_runner().run(...)``."""
-    return get_task_runner().run(fn, on_done, on_error, busy_widgets, busy_text, notifier)
+    return get_task_runner().run(
+        fn, on_done, on_error, busy_widgets, busy_text, notifier, blocking_delay_ms, button_labels=button_labels,
+    )

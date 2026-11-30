@@ -8,7 +8,14 @@
     "task_chain_format": "pure_action_names_connected_by_hyphen",
     "viewport_ratio": "70:30",
     "wifi_config_transport": "LoRa",
-    "all_other_features_transport": "Wi-Fi HTTP"
+    "all_other_features_transport": "Wi-Fi HTTP",
+    "forbid_modifying_robot_internal_non_repo_files": true,
+    "allow_robot_write_only_for_repo_lower_computer_deploy": true,
+    "robot_changes_via_protocol_or_api_only": true,
+    "forbid_ssh_direct_edits_on_robot_internal_files": true,
+    "robot_ssh_target": "unitree@192.168.123.164",
+    "robot_protected_paths": ["/home/ubuntu/vsis_mimic_deploy", "/opt/vsis_nav"],
+    "robot_env_reference_doc": "ai_execution_plan/G1机器人容器工程文件说明.docx"
   },
   "steps": [
     {

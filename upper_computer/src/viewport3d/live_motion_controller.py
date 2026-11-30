@@ -1,25 +1,25 @@
 # @file: src/viewport3d/live_motion_controller.py
-# @brief: Tracks live ROS robot poses, velocity-estimated walking gaits, and active NPZ dance sync for StageViewport3D.
+# @brief: Tracks live ROS robot poses with sliding-window jitter suppression and active NPZ dance sync for StageViewport3D.
 # @exports: LiveMotionController
 
 from __future__ import annotations
 
 import math
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from src.viewport3d.dance_motion_player import DanceMotionPlayer, procedural_gait_angles
 
 
 class LiveMotionController:
-    """Estimates per-robot speed and resolves live/timeline 29-DOF poses without UI boilerplate."""
+    """Estimates genuine walking velocity (ignoring SLAM jitter) and resolves live/timeline 29-DOF poses."""
 
     def __init__(self, motion_player: DanceMotionPlayer) -> None:
         self.motion_player = motion_player
         self.live_poses: Dict[str, Tuple[float, float, float]] = {}
         self.live_states: Dict[str, Dict[str, object]] = {}
-        self._vel_tracker: Dict[str, Dict[str, float]] = {}
+        self._vel_tracker: Dict[str, Dict[str, object]] = {}
 
     def set_poses(self, poses: Dict[str, Tuple[float, float, float]]) -> None:
         now = time.monotonic()
@@ -50,28 +50,56 @@ class LiveMotionController:
     def _update_vel(self, tid: str, x: float, y: float, now: float) -> None:
         tr = self._vel_tracker.get(tid)
         if tr is None:
-            self._vel_tracker[tid] = {"x": x, "y": y, "t": now, "move_t": 0.0, "v": 0.0}
+            self._vel_tracker[tid] = {
+                "samples": [(now, x, y)], "last_x": x, "last_y": y, "last_t": now,
+                "move_t": 0.0, "v": 0.0, "walking": False,
+            }
             return
-        dist = math.hypot(x - tr["x"], y - tr["y"])
-        dt = now - tr["t"]
-        if dist > 0.002 and 0.015 <= dt <= 2.5:
-            tr["v"] = 0.45 * tr["v"] + 0.55 * min(2.0, dist / dt)
-            tr["move_t"] = now
-            tr["x"], tr["y"], tr["t"] = x, y, now
-        elif (now - tr["move_t"]) > 0.65:
+        step_dist = math.hypot(x - float(tr["last_x"]), y - float(tr["last_y"]))
+        step_dt = now - float(tr["last_t"])
+        tr["last_x"], tr["last_y"], tr["last_t"] = x, y, now
+        # Single-frame relocalization/SLAM teleport guard: reset window cleanly instead of triggering WALK
+        if step_dist > 0.65 and step_dt < 0.25:
+            tr["samples"] = [(now, x, y)]
             tr["v"] = 0.0
-            tr["x"], tr["y"], tr["t"] = x, y, now
+            tr["walking"] = False
+            return
+        samples: List[Tuple[float, float, float]] = list(tr["samples"])  # type: ignore[arg-type]
+        if samples and (now - samples[-1][0]) < 0.01:
+            samples[-1] = (now, x, y)
+        else:
+            samples.append((now, x, y))
+        samples = [s for s in samples if (now - s[0]) <= 0.50]
+        tr["samples"] = samples
+        if len(samples) < 2:
+            return
+        win_dt = now - samples[0][0]
+        if win_dt < 0.18:
+            return
+        net_dist = math.hypot(x - samples[0][1], y - samples[0][2])
+        win_v = net_dist / win_dt
+        was_walking = bool(tr["walking"])
+        if not was_walking:
+            if net_dist >= 0.06 and win_v >= 0.12:
+                tr["walking"] = True
+                tr["move_t"] = now
+                tr["v"] = min(2.0, win_v)
+        elif net_dist >= 0.035 and win_v >= 0.07:
+            tr["move_t"] = now
+            tr["v"] = 0.45 * float(tr["v"]) + 0.55 * min(2.0, win_v)
+        else:
+            tr["walking"] = False
+            tr["v"] = 0.0
 
     def decay_and_check_active(self) -> bool:
         """Decay stale speeds and return True when any live robot needs continuous animation ticks."""
         now = time.monotonic()
         for tr in self._vel_tracker.values():
-            if (now - tr["move_t"]) > 0.65:
+            if (now - float(tr["move_t"])) > 0.55:
                 tr["v"] = 0.0
+                tr["walking"] = False
         for tid, st in self.live_states.items():
-            ms = str(st.get("motion_state") or "").upper()
-            v = self._vel_tracker.get(tid, {}).get("v", 0.0)
-            if st.get("active_dance") or ms == "GAIT" or v >= 0.03:
+            if st.get("active_dance") or bool(self._vel_tracker.get(tid, {}).get("walking", False)):
                 return True
         return False
 
@@ -92,9 +120,10 @@ class LiveMotionController:
         if ms == "PASSIVE":
             z, q, _ = self.motion_player._basic_directive_clip("PASSIVE").sample_pose_at(0.0)
             return z, q, None, "PASSIVE"
-        v = float(self._vel_tracker.get(tid, {}).get("v", 0.0))
-        if v >= 0.03 or ms == "GAIT":
-            z, q = procedural_gait_angles(now_mono, max(v, 0.35 if ms == "GAIT" else v))
+        tr = self._vel_tracker.get(tid, {})
+        v = float(tr.get("v", 0.0))
+        if bool(tr.get("walking", False)):
+            z, q = procedural_gait_angles(now_mono, max(v, 0.18))
             return z, q, None, "WALK"
         z, q = procedural_gait_angles(0.0, 0.0)
         return z, q, None, ""

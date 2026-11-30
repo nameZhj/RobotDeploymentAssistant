@@ -4,13 +4,13 @@
 
 from __future__ import annotations
 
-import socket
 from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from src.ui.design_system.tokens import (
     C_ACCENT_BRIGHT,
+    C_DANGER,
     C_OK,
     C_TEXT_2,
     C_TEXT_3,
@@ -19,21 +19,6 @@ from src.ui.design_system.tokens import (
     H_STATUS,
     LINE,
 )
-
-
-def _detect_local_lan_ip() -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.168.1.1", 80))
-            ip = s.getsockname()[0]
-            if ip:
-                return ip
-    except OSError:
-        pass
-    try:
-        return socket.gethostbyname(socket.gethostname())
-    except OSError:
-        return "127.0.0.1"
 
 
 class UStatusBar(QFrame):
@@ -70,9 +55,10 @@ class UStatusBar(QFrame):
 
         layout.addStretch(1)
 
-        self.lbl_net = QLabel("● Wi-Fi HTTP", self)
-        self.lbl_net.setStyleSheet(f"color: {C_OK}; font-size: 11px;")
-        self.lbl_ip = self._meta_label(f"本机 IP: {_detect_local_lan_ip()}")
+        self.lbl_net = QLabel("● 未添加机器人", self)
+        self.lbl_net.setStyleSheet(f"color: {C_TEXT_3}; font-size: 11px;")
+        self.lbl_robot_state = QLabel("状态: 无设备", self)
+        self.lbl_robot_state.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
         self.lbl_robots = self._meta_label("机器人: 0 轨道")
         self.lbl_notice = QLabel("系统就绪", self)
         self.lbl_notice.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
@@ -80,7 +66,7 @@ class UStatusBar(QFrame):
         for widget in (
             self.lbl_net,
             self._sep(),
-            self.lbl_ip,
+            self.lbl_robot_state,
             self._sep(),
             self.lbl_robots,
             self._sep(),
@@ -130,6 +116,20 @@ class UStatusBar(QFrame):
             self.btn_init.setText("初始化点: 未添加机器人")
         else:
             self.btn_init.setText(f"初始化点: {track_count} 机已就绪")
+
+    def set_connection_status(
+        self,
+        net_text: str,
+        net_tone: str = "neutral",
+        robot_text: str = "状态: 无设备",
+        robot_tone: str = "neutral",
+    ) -> None:
+        tone_map = {"ok": C_OK, "warn": C_WARN, "danger": C_DANGER, "neutral": C_TEXT_3}
+        self.lbl_net.setStyleSheet(f"color: {tone_map.get(net_tone, C_TEXT_3)}; font-size: 11px;")
+        self.lbl_net.setText(f"● {net_text}")
+        r_color = tone_map.get(robot_tone, C_TEXT_2) if robot_tone != "neutral" else C_TEXT_2
+        self.lbl_robot_state.setStyleSheet(f"color: {r_color}; font-size: 11px;")
+        self.lbl_robot_state.setText(robot_text)
 
     def set_notification(self, text: str, tone: str = "info") -> None:
         color = C_WARN if tone == "warn" else (C_OK if tone == "ok" else C_TEXT_3)

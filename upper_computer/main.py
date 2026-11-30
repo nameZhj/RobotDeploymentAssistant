@@ -1,10 +1,11 @@
 """
 @file: main.py
 @brief: 机器人助手主程序（支持原生部署控制台与舞台编导控制台交互唤起）
-@exports: main, launch_studio_window
+@exports: main, launch_studio_window, notify_studio_fleet_updated
 """
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import socket
 import sys
@@ -12,8 +13,17 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import webbrowser
+
+# --windowed 构建下 sys.stdout/sys.stderr 为 None，先兜底避免 print/StreamHandler 抛异常
+if getattr(sys, "frozen", False):
+    for _stream_name in ("stdout", "stderr"):
+        if getattr(sys, _stream_name, None) is None:
+            try:
+                setattr(sys, _stream_name, open(os.devnull, "w", encoding="utf-8"))
+            except OSError:
+                pass
 
 # Windows 任务栏专属应用 ID 绑定
 if sys.platform == "win32":
@@ -28,9 +38,21 @@ from app import app
 from backend.dance_updater import dance_updater
 from backend.serial_manager import serial_manager
 from backend.ssh_client import ssh_manager
+from src.core.paths import get_paths
+from src.services.studio_launcher import launch_studio_window, notify_studio_fleet_updated
 from werkzeug.serving import make_server
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+try:
+    _log_path = get_paths().logs_dir / "choreonexus_app.log"
+    _log_path.parent.mkdir(parents=True, exist_ok=True)
+    _root_log = logging.getLogger()
+    if not any(isinstance(h, RotatingFileHandler) for h in _root_log.handlers):
+        _fh = RotatingFileHandler(str(_log_path), maxBytes=3 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        _fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
+        _root_log.addHandler(_fh)
+except Exception:
+    pass
 # R-2：恢复 werkzeug 错误级日志（app.py 导入期整体禁用了该 logger），绑定失败等关键错误必须可见
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 logging.getLogger("werkzeug").disabled = False
@@ -43,123 +65,6 @@ HOST = "127.0.0.1"
 # R-2：Flask 线程以 Event 回传绑定成败；绑定失败原因由主线程读取并给用户可见错误
 _flask_ready = threading.Event()
 _flask_bind_error: List[str] = []
-
-
-class StudioWindowManager:
-    """管理 Qt 事件循环线程与 MainStudioWindow 生命周期"""
-
-    def __init__(self) -> None:
-        self._app: Optional[Any] = None
-        self._window: Optional[Any] = None
-        self._bridge: Optional[Any] = None
-        self._lock = threading.Lock()
-        self._ready_event = threading.Event()
-
-    def ensure_qt_running(self) -> None:
-        with self._lock:
-            if self._bridge is not None:
-                return
-            from PySide6.QtWidgets import QApplication
-            app_inst = QApplication.instance()
-            if app_inst is not None and threading.current_thread() is threading.main_thread():
-                self._init_bridge(app_inst)
-                return
-            qt_thread = threading.Thread(
-                target=self._run_qt_event_loop,
-                daemon=True,
-                name="QtStudioThread",
-            )
-            qt_thread.start()
-            self._ready_event.wait(timeout=5.0)
-
-    def _init_bridge(self, app_inst: Any) -> None:
-        from PySide6.QtCore import QObject, Signal
-        from src.ui.windows.main_studio_window import MainStudioWindow
-
-        app_inst.setQuitOnLastWindowClosed(False)
-
-        class _LauncherBridge(QObject):
-            request_show = Signal(object, object, object, str)
-
-        self._app = app_inst
-        self._bridge = _LauncherBridge()
-
-        def _handle_show(s_mgr: Any, d_upd: Any, s_chan: Any, initial_page: str = "choreography") -> None:
-            try:
-                is_alive = False
-                if self._window is not None:
-                    try:
-                        _ = self._window.isVisible()
-                        is_alive = True
-                    except (RuntimeError, AttributeError):
-                        is_alive = False
-                        self._window = None
-
-                if not is_alive:
-                    self._window = MainStudioWindow(
-                        serial_manager=s_mgr,
-                        dance_updater=d_upd,
-                        ssh_channel=s_chan,
-                        initial_page=initial_page,
-                    )
-                elif hasattr(self._window, "switch_page"):
-                    # R-1：窗口复用路径须在 switch_page/show 前重挂事件总线 dispatcher 并重启遥测回调
-                    # 监听，否则 closeEvent 的 clear/stop 之后工作线程 publish 会退化为工作线程直发 UI。
-                    rearm = getattr(self._window, "rearm_event_flow", None)
-                    if callable(rearm):
-                        rearm()
-                    self._window.switch_page(initial_page)
-                if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-                    self._window.show()
-                    self._window.raise_()
-                    self._window.activateWindow()
-                logger.info("🎬 舞台编导控制台已就绪并展示")
-            except Exception as ex:
-                logger.error(f"实例化 MainStudioWindow 失败: {ex}", exc_info=True)
-
-        self._bridge.request_show.connect(_handle_show)
-        self._ready_event.set()
-
-    def _run_qt_event_loop(self) -> None:
-        from PySide6.QtWidgets import QApplication
-        from src.ui.theme.studio_dark_theme import apply_studio_theme
-        self._app = QApplication.instance() or QApplication(sys.argv)
-        self._app.setQuitOnLastWindowClosed(False)
-        apply_studio_theme(self._app)
-        self._init_bridge(self._app)
-        self._app.exec()
-
-    def show_studio(
-        self,
-        s_mgr: Any = None,
-        d_upd: Any = None,
-        s_chan: Any = None,
-        initial_page: str = "choreography",
-    ) -> Tuple[bool, str]:
-        try:
-            self.ensure_qt_running()
-            if self._bridge is not None:
-                # 跨线程信号会由 Qt 事件循环自动排队处理；切勿在 Flask 线程里调用 processEvents()
-                # （QApplication 事件循环只能在创建它的线程中驱动，否则会导致随机崩溃）。
-                self._bridge.request_show.emit(s_mgr, d_upd, s_chan, initial_page)
-                return True, "🎬 舞台编导控制台正在唤起"
-            return False, "Qt 事件循环初始化超时"
-        except Exception as e:
-            logger.error(f"唤起舞台编导异常: {e}", exc_info=True)
-            return False, str(e)
-
-
-_studio_manager = StudioWindowManager()
-
-
-def launch_studio_window(initial_page: str = "choreography") -> Tuple[bool, str]:
-    """供 Flask 接口调用的全局窗口唤起方法，注入全局 serial_manager, dance_updater, ssh_manager"""
-    return _studio_manager.show_studio(
-        s_mgr=serial_manager,
-        d_upd=dance_updater,
-        s_chan=ssh_manager,
-        initial_page=initial_page,
-    )
 
 
 def _looks_like_app_process(p: Any) -> bool:

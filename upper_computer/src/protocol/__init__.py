@@ -9,6 +9,17 @@ from src.protocol.lrmp_codec import LrmpCodec, LrmpFrame, LrmpValidationError
 from src.protocol.lrmp_constants import ControlAuthority, DANCE_ALIAS_TO_NAME, LRMP_COMMANDS
 from src.protocol.robot_http_client import RobotHttpClient, RobotHttpResponse
 from src.protocol.slam_mapping_client import MappingSessionState, SlamMappingClient
+from src.protocol.teleop_control import (
+    TELEOP_ONE_SHOT_KEYS,
+    TELEOP_ROTATION_KEYS,
+    TELEOP_TICK_INTERVAL_MS,
+    TELEOP_TRANSLATION_KEYS,
+    TeleopKeyController,
+    get_teleop_config_dict,
+    map_velocity_to_g1_command,
+    normalize_qt_key,
+    parse_teleop_command,
+)
 from src.protocol.timeline_lrmp_compiler import (
     CompiledShowPlan,
     PreDanceCheckReport,
@@ -38,4 +49,13 @@ __all__ = [
     "VirtualRobotServer",
     "MappingSessionState",
     "SlamMappingClient",
+    "TELEOP_TICK_INTERVAL_MS",
+    "TELEOP_ONE_SHOT_KEYS",
+    "TELEOP_TRANSLATION_KEYS",
+    "TELEOP_ROTATION_KEYS",
+    "TeleopKeyController",
+    "get_teleop_config_dict",
+    "map_velocity_to_g1_command",
+    "normalize_qt_key",
+    "parse_teleop_command",
 ]

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QInputDialog,
-    QMessageBox,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -21,6 +20,7 @@ from src.domain.trajectory_entities import TrajectoryEntity, TrajectoryGroupEnti
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.track_lib_row import BindRobotsDialog, TrajectoryRowWidget
 from src.ui.design_system.u_buttons import UIconButton
+from src.ui.design_system.u_dialog import show_confirm_dialog
 from src.ui.design_system.u_panels import UCollapsibleGroup, UEmpty, UPanel
 
 BLOCK_MIME_TYPE = "application/x-studio-block"
@@ -129,12 +129,11 @@ class TrackLibPanel(UPanel):
 
     def _delete_trajectory(self, traj_id: int) -> None:
         refs = self.state.traj_repo.count_block_references([traj_id])
-        if refs > 0:
-            ans = QMessageBox.question(
-                self, "删除确认", f"该轨迹已被任务链引用 ({refs} 处)，删除后对应节点也将清理，是否继续？"
-            )
-            if ans != QMessageBox.StandardButton.Yes:
-                return
+        if refs > 0 and not show_confirm_dialog(
+            self, "删除确认", f"该轨迹已被任务链引用 ({refs} 处)，删除后对应节点也将清理，是否继续？",
+            confirm_text="确认删除", cancel_text="取消", danger=True, tone="danger",
+        ):
+            return
         self.state.traj_repo.delete_trajectory(traj_id)
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, traj_id)
@@ -176,9 +175,10 @@ class TrackLibPanel(UPanel):
             return
         ids = [t.id for t in self.state.trajectories.values() if t.group_id == group_id and t.id is not None]
         refs = self.state.traj_repo.count_block_references(ids)
-        if refs > 0 and QMessageBox.question(
-            self, "删除分组确认", f"分组内有 {refs} 处任务链引用节点，删除后将连带清除，继续？"
-        ) != QMessageBox.StandardButton.Yes:
+        if refs > 0 and not show_confirm_dialog(
+            self, "删除分组确认", f"分组内有 {refs} 处任务链引用节点，删除后将连带清除，继续？",
+            confirm_text="确认删除", cancel_text="取消", danger=True, tone="danger",
+        ):
             return
         self.state.traj_repo.delete_group(group_id)
         self.state.reload_all()
@@ -187,7 +187,7 @@ class TrackLibPanel(UPanel):
         self.refresh()
 
     def _import_json(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入工程 JSON", "", "JSON (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "导入工程文件", "", "工程文件 (*.json)")
         if not path:
             return
         with open(path, "r", encoding="utf-8") as fh:
@@ -195,13 +195,13 @@ class TrackLibPanel(UPanel):
         self.state.json_codec.import_task_from_dict(data)
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.SCENE_CHANGED, None)
-        self.state.notify("已从 JSON 导入轨迹与任务链", "ok")
+        self.state.notify("已导入工程轨迹与任务链", "ok")
 
     def _export_json(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "导出工程 JSON", "choreo_export.json", "JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出工程文件", "choreo_export.json", "工程文件 (*.json)")
         if not path:
             return
         payload = self.state.json_codec.export_task_to_dict()
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
-        self.state.notify(f"已导出工程到 {path}", "ok")
+        self.state.notify("工程文件已导出", "ok")

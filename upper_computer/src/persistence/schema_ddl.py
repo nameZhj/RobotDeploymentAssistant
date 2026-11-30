@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     name TEXT NOT NULL,
     target_id TEXT NOT NULL,
     robot_id TEXT NOT NULL,
-    robot_ip TEXT NOT NULL DEFAULT '192.168.123.101',
+    robot_ip TEXT NOT NULL DEFAULT '',
     robot_model TEXT NOT NULL DEFAULT 'G1-29DOF',
     color_hex TEXT NOT NULL,
     init_x REAL NOT NULL DEFAULT 0.0,

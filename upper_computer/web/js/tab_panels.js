@@ -8,16 +8,203 @@
 // Tab 网络扫描与网卡配置
 // ===========================================
 const TabNetwork = {
+  _eventsBound: false,
+  _detecting: false,
+  _scanning: false,
+  _lastScanTime: '',
+  _lastScanError: '',
+  _wifiNetworks: [],
+  _savedProfiles: {},
+  _wifiState: {},
+  _localEthStatus: null,
+  _activeTransport: 'none',
+  _selectedSsid: '',
+
   async init() {
+    this._bindEvents();
+    this.onWifiIpv4ModeChange();
     await this.loadNics();
     await this.loadWindowsCh341();
+    await this.detectTransportAndLoad();
+  },
+
+  _bindEvents() {
+    if (this._eventsBound) return;
+    this._eventsBound = true;
+    const passEl = document.getElementById('tp-wifi-password');
+    if (passEl) {
+      passEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this.connectRobotWifi();
+        }
+      });
+    }
+  },
+
+  _transportLabel(transport) {
+    if (transport === 'wired_http') return '有线宽带 HTTP';
+    if (transport === 'wifi_http') return '无线局域网 HTTP';
+    if (transport === 'lora_serial') return 'LoRa 串口';
+    return '未连接';
+  },
+
+  _applyTransportBadge(transport, meta = {}) {
+    const badge = document.getElementById('tp-transport-badge');
+    const desc = document.getElementById('tp-transport-desc');
+    const t = transport || 'none';
+    if (badge) {
+      if (t === 'wired_http') {
+        const lat = typeof meta.latency_ms === 'number' && meta.latency_ms >= 0 ? ` · ${meta.latency_ms}ms` : '';
+        const host = meta.host || meta.wired_host || meta.http_host || '192.168.123.164';
+        badge.textContent = `🟢 有线宽带优先 (${host}${lat})`;
+        badge.className = 'card-badge transport-wired';
+      } else if (t === 'wifi_http') {
+        const lat = typeof meta.latency_ms === 'number' && meta.latency_ms >= 0 ? ` · ${meta.latency_ms}ms` : '';
+        const host = meta.host || meta.wifi_host || meta.http_host || '';
+        badge.textContent = `🟢 无线局域网 HTTP${host ? ` (${host}${lat})` : ''}`;
+        badge.className = 'card-badge transport-wifi';
+      } else if (t === 'lora_serial') {
+        const port = meta.port || meta.lora_port || 'LoRa';
+        badge.textContent = `📡 LoRa 模拟串口 (${port})`;
+        badge.className = 'card-badge transport-lora';
+      } else {
+        badge.textContent = '⚠️ 未检测到下位机配网通道';
+        badge.className = 'card-badge transport-none';
+      }
+    }
+    if (desc && meta.message) {
+      desc.textContent = meta.message;
+    }
+  },
+
+  _isForbiddenIfname(ifname) {
+    const low = String(ifname || '').trim().toLowerCase();
+    return low === 'lo' || low.startsWith('eth') || low.startsWith('en') || low.startsWith('docker') || low.startsWith('br-') || low.startsWith('veth') || low.startsWith('tun') || low.startsWith('tap');
+  },
+
+  async detectTransportAndLoad() {
+    if (this._detecting) return null;
+    this._detecting = true;
+    const badge = document.getElementById('tp-transport-badge');
+    const desc = document.getElementById('tp-transport-desc');
+    const ethBtn = document.getElementById('tp-btn-set-pc-eth-static');
+    if (badge) {
+      badge.textContent = '⚪ 正在自动检测下位机...';
+      badge.className = 'card-badge';
+    }
+    try {
+      const res = await API.wifiTransportStatus(this._wifiIfname());
+      this._activeTransport = res.active_transport || 'none';
+      this._savedProfiles = res.saved_profiles || {};
+      this._wifiState = res.wifi_state || {};
+      this._localEthStatus = res.local_eth_status || null;
+
+      const activeMeta = this._activeTransport === 'wired_http'
+        ? (res.wired || {})
+        : (this._activeTransport === 'wifi_http' ? (res.wifi_http || {}) : (res.lora || {}));
+      this._applyTransportBadge(this._activeTransport, { ...activeMeta, message: res.message || '' });
+
+      const nicReady = !!(this._localEthStatus && this._localEthStatus.nic_ready);
+      if (ethBtn) {
+        ethBtn.classList.toggle('needs-attention', res.active_transport === 'none' && !nicReady);
+      }
+
+      this._updateWifiIpLabel(this._wifiState);
+      this._renderWiredReadonly(res.wired_interfaces || []);
+      await this._syncRobotControlFleet(res);
+      this.appendWifiLog(`🛰️ 通道无感识别: ${res.message || res.active_transport}`, res.ok ? 'success' : 'info');
+
+      if (res.ok) {
+        await this.scanRobotWifi(false);
+      } else {
+        this._wifiNetworks = [];
+        this._lastScanError = '';
+        this.renderWifiCards();
+      }
+      return res;
+    } catch (err) {
+      if (badge) {
+        badge.textContent = '⚠️ 通道探测失败';
+        badge.className = 'card-badge transport-none';
+      }
+      if (desc) desc.textContent = `无感通道探测异常: ${err.message}`;
+      this.appendWifiLog(`❌ 无感通道探测异常: ${err.message}`, 'error');
+      return null;
+    } finally {
+      this._detecting = false;
+    }
+  },
+
+  togglePcTools() {
+    const drawer = document.getElementById('tp-pc-tools-drawer');
+    const btn = document.getElementById('tp-btn-toggle-pc-tools');
+    if (!drawer) return;
+    const isHidden = drawer.style.display === 'none' || getComputedStyle(drawer).display === 'none';
+    drawer.style.display = isHidden ? 'block' : 'none';
+    if (btn) btn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+  },
+
+  async setPcEthStatic() {
+    let nicName = document.getElementById('tp-nic-select')?.value || '';
+    if (!nicName && this._localEthStatus) {
+      nicName = this._localEthStatus.suggested_nic || this._localEthStatus.ready_nic || '';
+    }
+    if (!nicName) {
+      await this.loadNics();
+      nicName = document.getElementById('tp-nic-select')?.value || '';
+    }
+    if (!nicName) {
+      showToast('未检测到可用的本机有线网卡，请先插入网线或展开「本机网卡/串口」选择', 'warning');
+      return;
+    }
+    const ethBtn = document.getElementById('tp-btn-set-pc-eth-static');
+    if (ethBtn) ethBtn.disabled = true;
+    this.appendWifiLog(`⚡ 正在将本机物理有线口 [${nicName}] 设为 192.168.123.200/24 ...`);
+    try {
+      const res = await API.configureNic(nicName, '192.168.123.200');
+      if (res.success) {
+        this.appendWifiLog(`✅ ${res.msg || '本机有线口配置成功，正在重新探测下位机...'}`, 'success');
+        await this.loadNics();
+        setTimeout(() => { this.detectTransportAndLoad(); }, 600);
+      } else {
+        this.appendWifiLog(`❌ 本机网卡配置失败: ${res.msg}`, 'error');
+        showToast(`配置失败: ${res.msg}`, 'error');
+      }
+    } catch (err) {
+      this.appendWifiLog(`❌ 本机网卡配置异常: ${err.message}`, 'error');
+      showToast(`网卡配置异常: ${err.message}`, 'error');
+    } finally {
+      if (ethBtn) ethBtn.disabled = false;
+    }
+  },
+
+  setStatic() {
+    return this.setPcEthStatic();
+  },
+
+  _renderWiredReadonly(wiredList) {
+    const el = document.getElementById('tp-wired-readonly-list');
+    if (!el) return;
+    if (!Array.isArray(wiredList) || wiredList.length === 0) {
+      el.innerHTML = '<span style="color: var(--text-muted);">有线管理段固定只读（如 eth0: 192.168.123.164/24），配网仅作用于无线网卡</span>';
+      return;
+    }
+    el.innerHTML = '';
+    wiredList.forEach((w) => {
+      const pill = document.createElement('span');
+      pill.className = 'wired-readonly-pill';
+      const devName = w.device || w.ifname || 'eth0';
+      const ipText = w.ip_cidr || (w.ip_address ? `${w.ip_address}${w.prefix ? '/' + w.prefix : ''}` : (w.ip || w.state || '无 IP'));
+      pill.textContent = `🔒 ${devName}: ${ipText}`;
+      el.appendChild(pill);
+    });
   },
 
   async autoConnect() {
     const select = document.getElementById('tp-nic-select');
     const nicName = select ? select.value : '';
     showToast('⚡ 正在执行断网自愈与自动连接...', 'info', 3000);
-    // W-8: 后端 auto_connect 只消费 force_nic，不再发送 nic_name；手动选择的网卡不参与，明确反馈
     if (nicName) {
       showToast('提示：自动连接由后端自动探测网卡与目标 IP，下拉选择的网卡不参与本次连接', 'warning', 3500);
     }
@@ -82,12 +269,15 @@ const TabNetwork = {
         select.innerHTML = '<option value="">未找到可用网卡</option>';
         return;
       }
-      for (const nic of res.interfaces) {
-        if (nic.is_loopback) continue;
+      const candidates = res.interfaces.filter(n => !n.is_loopback);
+      const preferredName = this._localEthStatus?.ready_nic || this._localEthStatus?.suggested_nic || '';
+      for (const nic of candidates) {
         const opt = document.createElement('option');
         opt.value = nic.name;
         opt.textContent = `${nic.name}  (${nic.ip || '未分配IP'} / ${nic.is_up ? '已连接' : '未连接'})`;
-        if (nic.is_robot_subnet) opt.selected = true;
+        if ((preferredName && nic.name === preferredName) || (!preferredName && nic.is_robot_subnet)) {
+          opt.selected = true;
+        }
         select.appendChild(opt);
       }
     } catch (err) {
@@ -118,7 +308,6 @@ const TabNetwork = {
       if (listEl) {
         listEl.innerHTML = '';
         for (const dev of devices) {
-          // W-6: 扫描到的设备名/IP 来自局域网响应，改用 DOM 构建 + textContent，消除模板字符串注入面
           const row = document.createElement('div');
           row.className = 'card scan-device-row';
           const left = document.createElement('div');
@@ -167,35 +356,14 @@ const TabNetwork = {
     App.connect();
   },
 
-  async setStatic() {
-    const select = document.getElementById('tp-nic-select');
-    const nicName = select ? select.value : '';
-    if (!nicName) {
-      showToast('请先选择需要配置的以太网卡', 'warning');
-      return;
-    }
-    showToast(`正在将网卡 [${nicName}] 设为 192.168.123.200 ...`, 'info');
-    try {
-      const res = await API.configureNic(nicName, '192.168.123.200');
-      if (res.success) {
-        showToast(res.msg, 'success');
-        await this.loadNics();
-      } else {
-        showToast(`配置失败: ${res.msg}`, 'error');
-      }
-    } catch (err) {
-      showToast(`网卡配置异常: ${err.message}`, 'error');
-    }
-  },
-
   async setDhcp() {
     const select = document.getElementById('tp-nic-select');
     const nicName = select ? select.value : '';
     if (!nicName) return;
-    showToast(`正在将网卡 [${nicName}] 恢复为 DHCP ...`, 'info');
+    this.appendWifiLog(`⏳ 正在将本机网卡 [${nicName}] 恢复为 DHCP ...`);
     try {
       const res = await API.restoreDhcp(nicName);
-      showToast(res.success ? res.msg : `恢复失败: ${res.msg}`, res.success ? 'success' : 'error');
+      this.appendWifiLog(res.success ? `✅ ${res.msg}` : `❌ 恢复失败: ${res.msg}`, res.success ? 'success' : 'error');
       if (res.success) await this.loadNics();
     } catch (err) {
       showToast(`恢复异常: ${err.message}`, 'error');
@@ -203,13 +371,12 @@ const TabNetwork = {
   },
 
   clearConsole() {
-    const el = document.getElementById('tp-license-result');
+    const el = document.getElementById('tp-network-console');
     if (el) {
       el.innerHTML = '<div class="log-info">控制台已清空。就绪。</div>';
     }
   },
 
-  // 局域网扫描结果计数徽标
   setScanCount(n) {
     const el = document.getElementById('tp-scan-count');
     if (!el) return;
@@ -217,7 +384,7 @@ const TabNetwork = {
   },
 
   appendWifiLog(msg, level = 'info') {
-    const el = document.getElementById('tp-license-result');
+    const el = document.getElementById('tp-network-console');
     if (!el) return;
     const row = document.createElement('div');
     row.className = level === 'error' ? 'log-error' : (level === 'success' ? 'log-success' : 'log-info');
@@ -232,90 +399,365 @@ const TabNetwork = {
     return (el && el.value.trim()) ? el.value.trim() : 'wlan0';
   },
 
+  onWifiIpv4ModeChange() {
+    const mode = document.getElementById('tp-wifi-ipv4-mode')?.value || 'manual';
+    const isAuto = mode === 'auto';
+    ['tp-wifi-static-ip', 'tp-wifi-netmask', 'tp-wifi-gateway', 'tp-wifi-dns'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = isAuto;
+    });
+  },
+
   _updateWifiIpLabel(state) {
     const el = document.getElementById('tp-wifi-current-ip');
     if (!el) return;
     const ip = (state && state.ip_address) ? state.ip_address : '';
     if (ip) {
-      el.textContent = state.connection ? `${ip} (${state.connection})` : ip;
+      const conn = state.ssid || state.connection || '';
+      el.textContent = conn ? `${ip} (${conn})` : ip;
       el.dataset.ip = ip;
+    } else {
+      el.textContent = '未知';
+      delete el.dataset.ip;
+    }
+  },
+
+  filterWifiList() {
+    this.renderWifiCards();
+  },
+
+  renderWifiCards() {
+    const listEl = document.getElementById('tp-wifi-ap-list');
+    const countEl = document.getElementById('tp-wifi-ap-count');
+    if (!listEl) return;
+
+    const query = (document.getElementById('tp-wifi-search')?.value || '').trim().toLowerCase();
+    const all = Array.isArray(this._wifiNetworks) ? this._wifiNetworks : [];
+    const filtered = query ? all.filter(n => String(n.ssid || '').toLowerCase().includes(query)) : all;
+
+    if (countEl) {
+      const timeSuffix = this._lastScanTime ? ` · ${this._lastScanTime}` : '';
+      countEl.textContent = query && all.length > 0
+        ? `${filtered.length}/${all.length} 个${timeSuffix}`
+        : `${filtered.length} 个${timeSuffix}`;
+    }
+    listEl.innerHTML = '';
+
+    if (filtered.length === 0) {
+      const hint = document.createElement('div');
+      hint.className = 'ops-empty-hint';
+      hint.style.cssText = 'padding: 16px 8px; text-align: center;';
+      if (all.length === 0) {
+        if (this._lastScanError) {
+          hint.textContent = `扫描失败：${this._lastScanError}`;
+        } else if (this._activeTransport === 'none') {
+          hint.textContent = '未检测到有线宽带、无线局域网机器人 HTTP 或 LoRa 串口通道；连接后点击「刷新 Wi-Fi」获取周边热点。';
+        } else {
+          hint.textContent = '未扫描到可用 Wi-Fi，请点击右上角「刷新 Wi-Fi」重试。';
+        }
+      } else {
+        hint.textContent = `当前筛选条件下无匹配热点（共 ${all.length} 个已扫描热点）。`;
+      }
+      listEl.appendChild(hint);
+      return;
+    }
+
+    filtered.forEach((net) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'wifi-ap-item';
+      if (net.ssid && net.ssid === this._selectedSsid) item.classList.add('selected');
+      if (net.in_use) item.classList.add('in-use');
+
+      const left = document.createElement('div');
+      left.className = 'wifi-ap-main';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'wifi-ap-title';
+      const lockIcon = (!net.security || net.security === 'OPEN' || net.security === '--') ? '🔓' : '🔒';
+      titleRow.textContent = `${lockIcon} ${net.ssid}`;
+
+      const badges = document.createElement('div');
+      badges.className = 'wifi-ap-badges';
+      if (net.in_use) {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag wifi-tag-connected';
+        b.textContent = '已连接';
+        badges.appendChild(b);
+      }
+      if (net.saved || net.saved_ipv4 || this._savedProfiles[net.ssid]) {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag wifi-tag-saved';
+        b.textContent = '已保存IP';
+        badges.appendChild(b);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'wifi-ap-meta';
+      const sig = typeof net.signal === 'number' ? `${net.signal}%` : '--';
+      const band = net.band || net.frequency || net.freq || '';
+      const sec = net.security || 'OPEN';
+      meta.textContent = [sig, band, sec].filter(Boolean).join(' · ');
+
+      left.appendChild(titleRow);
+      left.appendChild(badges);
+
+      item.appendChild(left);
+      item.appendChild(meta);
+      item.addEventListener('click', () => this.selectWifiNetwork(net));
+      listEl.appendChild(item);
+    });
+  },
+
+  selectWifiNetwork(net) {
+    if (!net || !net.ssid) return;
+    this._selectedSsid = net.ssid;
+
+    const ssidEl = document.getElementById('tp-wifi-ssid');
+    if (ssidEl) ssidEl.value = net.ssid;
+
+    const profile = net.saved_ipv4 || net.saved_profile || this._savedProfiles[net.ssid] || null;
+    const profIp = profile ? (profile.ip_address || profile.address || '') : '';
+    const modeEl = document.getElementById('tp-wifi-ipv4-mode');
+    const ipEl = document.getElementById('tp-wifi-static-ip');
+    const maskEl = document.getElementById('tp-wifi-netmask');
+    const gwEl = document.getElementById('tp-wifi-gateway');
+    const dnsEl = document.getElementById('tp-wifi-dns');
+    const hintEl = document.getElementById('tp-wifi-profile-hint');
+
+    if (profile && profile.method === 'manual' && profIp) {
+      if (modeEl) modeEl.value = 'manual';
+      if (ipEl) ipEl.value = profIp;
+      if (maskEl) maskEl.value = profile.netmask || '255.255.255.0';
+      if (gwEl) gwEl.value = profile.gateway || '';
+      if (dnsEl) dnsEl.value = Array.isArray(profile.dns) ? profile.dns.join(', ') : (profile.dns || '');
+      if (hintEl) hintEl.textContent = `已自动填入 [${net.ssid}] 的静态 IP`;
+    } else if (net.in_use && this._wifiState && this._wifiState.ip_address) {
+      const liveManual = this._wifiState.ipv4_method === 'manual';
+      if (modeEl) modeEl.value = liveManual ? 'manual' : 'auto';
+      if (ipEl) ipEl.value = liveManual ? this._wifiState.ip_address : '';
+      if (maskEl) maskEl.value = '255.255.255.0';
+      if (gwEl) gwEl.value = '';
+      if (dnsEl) dnsEl.value = '';
+      if (hintEl) hintEl.textContent = `已连接 (${this._wifiState.ip_address})`;
+    } else {
+      if (modeEl) modeEl.value = 'auto';
+      if (ipEl) ipEl.value = '';
+      if (maskEl) maskEl.value = '255.255.255.0';
+      if (gwEl) gwEl.value = '';
+      if (dnsEl) dnsEl.value = '';
+      if (hintEl) hintEl.textContent = `已选中 [${net.ssid}] · DHCP 自动`;
+    }
+    this.onWifiIpv4ModeChange();
+    this.renderWifiCards();
+
+    const pwdEl = document.getElementById('tp-wifi-password');
+    if (pwdEl) {
+      pwdEl.focus();
+      if (typeof pwdEl.select === 'function') pwdEl.select();
+    }
+  },
+
+  toggleWifiPasswordVisibility() {
+    const pwdEl = document.getElementById('tp-wifi-password');
+    const btn = document.getElementById('tp-btn-toggle-wifi-pwd');
+    if (!pwdEl) return;
+    const show = pwdEl.type === 'password';
+    pwdEl.type = show ? 'text' : 'password';
+    if (btn) btn.textContent = show ? '🙈' : '👁️';
+  },
+
+  onSelectWifiAp(ssid) {
+    const found = (this._wifiNetworks || []).find(n => n.ssid === ssid);
+    if (found) {
+      this.selectWifiNetwork(found);
+      return;
+    }
+    const el = document.getElementById('tp-wifi-ssid');
+    if (el && ssid) el.value = ssid;
+  },
+
+  async _syncRobotControlFleet(res) {
+    if (res && Array.isArray(res.synced_fleet) && window.RobotControl) {
+      if (typeof RobotControl.syncFleetFromBackend === 'function') {
+        await RobotControl.syncFleetFromBackend();
+      }
+      if (typeof RobotControl.renderTargetCards === 'function') RobotControl.renderTargetCards();
+      if (typeof RobotControl.refreshFleetHealth === 'function') RobotControl.refreshFleetHealth(false);
     }
   },
 
   async probeRobotWifi() {
     const ifname = this._wifiIfname();
-    this.appendWifiLog(`⏳ 正在探测机器人无线网卡 (${ifname}) ...`);
+    if (this._isForbiddenIfname(ifname)) {
+      showToast(`安全保护：禁止操作有线/系统网卡 ${ifname}`, 'error');
+      return;
+    }
+    this.appendWifiLog(`⏳ [${this._transportLabel(this._activeTransport)}] 正在探测机器人无线网卡 (${ifname}) ...`);
     try {
       const res = await API.wifiProbe(ifname);
-      this.appendWifiLog(res.probe_log || res.message, res.success ? 'success' : 'error');
-      this._updateWifiIpLabel(res.state);
-      showToast(res.message, res.success ? 'success' : 'warning');
+      if (res.transport) this._activeTransport = res.transport;
+      if (res.state) {
+        this._wifiState = res.state;
+        this._updateWifiIpLabel(res.state);
+      }
+      if (res.saved_profiles) this._savedProfiles = res.saved_profiles;
+      if (res.wired_interfaces) this._renderWiredReadonly(res.wired_interfaces);
+      await this._syncRobotControlFleet(res);
+      this.appendWifiLog(res.message || '探测完成', res.success ? 'success' : 'error');
     } catch (err) {
       this.appendWifiLog(`❌ 网卡探测异常: ${err.message}`, 'error');
     }
   },
 
-  async scanRobotWifi() {
+  async scanRobotWifi(showFeedback = true) {
+    if (this._scanning) return;
     const ifname = this._wifiIfname();
-    this.appendWifiLog(`📡 正在通过机器人 ${ifname} 扫描周围 Wi-Fi ...`);
+    if (this._isForbiddenIfname(ifname)) {
+      showToast(`安全保护：禁止操作有线/系统网卡 ${ifname}`, 'error');
+      return;
+    }
+    this._scanning = true;
+    this._lastScanError = '';
+    const btn = document.getElementById('tp-btn-wifi-scan');
+    const listEl = document.getElementById('tp-wifi-ap-list');
+    const prevBtnText = btn ? btn.textContent : '📡 刷新 Wi-Fi';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ 扫描中...';
+    }
+    if (listEl) {
+      listEl.innerHTML = '<div class="ops-empty-hint" style="padding: 18px 8px; text-align: center;">⏳ 正在实时扫描机器人周围 Wi-Fi 热点，请稍候...</div>';
+    }
+    this.appendWifiLog(`📡 [${this._transportLabel(this._activeTransport)}] 正在通过 ${ifname} 扫描周围 Wi-Fi ...`);
     try {
       const res = await API.wifiScan(ifname, 'yes');
-      const sel = document.getElementById('tp-wifi-list');
-      if (sel && Array.isArray(res.networks)) {
-        sel.innerHTML = '<option value="">-- 请选择扫描到的 Wi-Fi --</option>';
-        res.networks.forEach((n) => {
-          const opt = document.createElement('option');
-          opt.value = n.ssid;
-          opt.textContent = `${n.in_use ? '* ' : ''}${n.ssid} (${n.signal}%, ${n.security || 'OPEN'}, AP:${n.ap_count})`;
-          sel.appendChild(opt);
-        });
+      if (res.transport) {
+        this._activeTransport = res.transport;
+        this._applyTransportBadge(res.transport, res);
       }
-      this.appendWifiLog(res.message, res.success ? 'success' : 'error');
-      showToast(res.message, res.success ? 'success' : 'warning');
+      if (res.success) {
+        this._wifiNetworks = Array.isArray(res.networks) ? res.networks : [];
+        const now = new Date();
+        const pad = (v) => String(v).padStart(2, '0');
+        this._lastScanTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        this._lastScanError = '';
+        this.renderWifiCards();
+        this.appendWifiLog(res.message || `共发现 ${this._wifiNetworks.length} 个 Wi-Fi`, 'success');
+        if (showFeedback) {
+          showToast(`Wi-Fi 列表已刷新，共发现 ${this._wifiNetworks.length} 个热点`, 'success');
+        }
+      } else {
+        const errMsg = res.message || res.msg || 'Wi-Fi 扫描失败';
+        this._lastScanError = errMsg;
+        if (!Array.isArray(this._wifiNetworks) || this._wifiNetworks.length === 0) {
+          this._wifiNetworks = [];
+        }
+        this.renderWifiCards();
+        this.appendWifiLog(`❌ ${errMsg}`, 'error');
+        showToast(errMsg, 'error');
+      }
     } catch (err) {
-      this.appendWifiLog(`❌ Wi-Fi 扫网异常: ${err.message}`, 'error');
+      const errMsg = `Wi-Fi 扫网异常: ${err.message}`;
+      this._lastScanError = errMsg;
+      this.renderWifiCards();
+      this.appendWifiLog(`❌ ${errMsg}`, 'error');
+      showToast(errMsg, 'error');
+    } finally {
+      this._scanning = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevBtnText || '📡 刷新 Wi-Fi';
+      }
     }
   },
 
-  onSelectWifiAp(ssid) {
-    const el = document.getElementById('tp-wifi-ssid');
-    if (el && ssid) el.value = ssid;
+  _readOptionalIpv4Payload() {
+    const mode = document.getElementById('tp-wifi-ipv4-mode')?.value || 'auto';
+    if (mode !== 'manual') return { valid: true, ipv4: { method: 'auto' } };
+    const address = (document.getElementById('tp-wifi-static-ip')?.value || '').trim();
+    const netmask = (document.getElementById('tp-wifi-netmask')?.value || '').trim() || '255.255.255.0';
+    const gateway = (document.getElementById('tp-wifi-gateway')?.value || '').trim();
+    const dns = (document.getElementById('tp-wifi-dns')?.value || '').trim();
+    if (!address) {
+      return { valid: false, error: '当前为静态 Wi-Fi IP 模式，请填写目标 IP（或切换为 DHCP 自动）' };
+    }
+    if (address.startsWith('192.168.123.')) {
+      return { valid: false, error: '禁止将 Wi-Fi 设为 192.168.123.x：该网段为机器人有线宽带只读管理段' };
+    }
+    return { valid: true, ipv4: { method: 'manual', address, netmask, gateway, dns } };
   },
 
   async connectRobotWifi() {
     const ssid = (document.getElementById('tp-wifi-ssid')?.value || '').trim();
     const password = document.getElementById('tp-wifi-password')?.value || '';
     const ifname = this._wifiIfname();
-    if (!ssid) {
-      showToast('请输入或选择目标 Wi-Fi SSID', 'warning');
+    if (this._isForbiddenIfname(ifname)) {
+      showToast(`安全保护：禁止操作有线/系统网卡 ${ifname}`, 'error');
       return;
     }
-    this.appendWifiLog(`🔗 正在连接机器人 Wi-Fi: ${ssid} (${ifname}) ...`);
+    if (!ssid) {
+      showToast('请先从左侧列表选择或手动输入 Wi-Fi 名称', 'warning');
+      return;
+    }
+    const ipCheck = this._readOptionalIpv4Payload();
+    if (!ipCheck.valid) {
+      showToast(ipCheck.error, 'warning');
+      return;
+    }
+
+    const btn = document.getElementById('tp-btn-wifi-connect');
+    if (btn) btn.disabled = true;
+    this.appendWifiLog(`🔗 [${this._transportLabel(this._activeTransport)}] 正在连接 Wi-Fi: ${ssid} (${ifname}) ...`);
     try {
-      const res = await API.wifiConnect(ssid, password, ifname);
-      this._updateWifiIpLabel(res.state);
-      this.appendWifiLog(res.raw_output || res.message, res.success ? 'success' : 'error');
-      showToast(res.message, res.success ? 'success' : 'error');
+      const res = await API.wifiConnect(ssid, password, ifname, ipCheck.ipv4);
+      if (res.state) {
+        this._wifiState = res.state;
+        this._updateWifiIpLabel(res.state);
+      }
+      await this._syncRobotControlFleet(res);
+      this.appendWifiLog(res.message || (res.success ? '连接成功' : '连接失败'), res.success ? 'success' : 'error');
+      if (res.success) {
+        await this.scanRobotWifi();
+      } else {
+        showToast(res.message || '连接 Wi-Fi 失败', 'error');
+      }
     } catch (err) {
       this.appendWifiLog(`❌ 连接 Wi-Fi 异常: ${err.message}`, 'error');
+      showToast(`连接 Wi-Fi 异常: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 
   async setRobotWifiIpv4() {
     const ifname = this._wifiIfname();
+    if (this._isForbiddenIfname(ifname)) {
+      showToast(`安全保护：严禁修改有线/系统网卡 ${ifname}`, 'error');
+      return;
+    }
     const method = document.getElementById('tp-wifi-ipv4-mode')?.value || 'manual';
     const address = (document.getElementById('tp-wifi-static-ip')?.value || '').trim();
     const netmask = (document.getElementById('tp-wifi-netmask')?.value || '').trim();
     const gateway = (document.getElementById('tp-wifi-gateway')?.value || '').trim();
     const dns = (document.getElementById('tp-wifi-dns')?.value || '').trim();
-    this.appendWifiLog(`⚙️ 正在设置 ${ifname} IPv4 (${method}) ...`);
+    if (method === 'manual' && address.startsWith('192.168.123.')) {
+      showToast('禁止与有线管理段 192.168.123.0/24 重叠', 'error');
+      return;
+    }
+    this.appendWifiLog(`⚙️ [${this._transportLabel(this._activeTransport)}] 正在设置 ${ifname} 无线 IPv4 (${method}) ...`);
     try {
       const res = await API.wifiSetIpv4({ ifname, method, address, netmask, gateway, dns });
-      this._updateWifiIpLabel(res.state);
-      this.appendWifiLog(res.raw_output || res.message, res.success ? 'success' : 'error');
-      showToast(res.message, res.success ? 'success' : 'error');
+      if (res.state) {
+        this._wifiState = res.state;
+        this._updateWifiIpLabel(res.state);
+      }
+      await this._syncRobotControlFleet(res);
+      this.appendWifiLog(res.message || '配置完成', res.success ? 'success' : 'error');
+      if (!res.success) showToast(res.message || 'IPv4 配置失败', 'error');
     } catch (err) {
       this.appendWifiLog(`❌ IPv4 配置异常: ${err.message}`, 'error');
+      showToast(`IPv4 配置异常: ${err.message}`, 'error');
     }
   },
 
@@ -323,14 +765,23 @@ const TabNetwork = {
     const el = document.getElementById('tp-wifi-current-ip');
     const ip = (el && el.dataset && el.dataset.ip) ? el.dataset.ip : (document.getElementById('tp-wifi-static-ip')?.value || '').trim();
     if (!ip) {
-      showToast('尚未获取到机器人无线 IP，请先通过 LoRa 连接 Wi-Fi 或填写静态 IP', 'warning');
+      showToast('尚未获取到机器人无线 IP，请先连接 Wi-Fi 或填写静态 IP', 'warning');
       return;
     }
+    const idRaw = document.getElementById('tp-wifi-bind-id')?.value || 'A';
+    const idCheck = window.validateRobotId
+      ? window.validateRobotId(idRaw)
+      : { valid: !!idRaw.trim(), cleanId: idRaw.trim().toUpperCase(), error: '编号不能为空' };
+    if (!idCheck.valid) {
+      showToast(`绑定编号无效: ${idCheck.error}`, 'error');
+      return;
+    }
+    const robotId = idCheck.cleanId;
     try {
-      const res = await API.bindHttpRobot('A', ip, 8090);
+      const res = await API.bindHttpRobot(robotId, ip, 8090);
       if (res && res.success) {
-        if (typeof RobotControl !== 'undefined') RobotControl.upsertRobotEndpoint('A', ip, 8090);
-        this.appendWifiLog(`✅ 已将无线 IP ${ip}:8090 绑定至 Wi-Fi HTTP 群控通道`, 'success');
+        if (typeof RobotControl !== 'undefined') RobotControl.upsertRobotEndpoint(robotId, ip, 8090);
+        this.appendWifiLog(`✅ 已将无线 IP ${ip}:8090 绑定至 Robot ${robotId} (Wi-Fi HTTP 群控通道)`, 'success');
         if (typeof App !== 'undefined' && App.updateStatus) App.updateStatus();
       } else {
         showToast(`绑定 HTTP 失败: ${res?.msg || '未知原因'}`, 'error');
@@ -367,6 +818,7 @@ const TabPrecheck = {
         let statusIcon = '✅';
         if (item.status === 'error') statusIcon = '❌';
         else if (item.status === 'warning') statusIcon = '⚠️';
+        else if (item.status === 'info') statusIcon = 'ℹ️';
 
         copyTexts.push(`【${item.name}】状态: ${item.status}\n指标/版本: ${item.version}\n说明: ${item.msg}`);
         html += `
@@ -1447,6 +1899,7 @@ const TabImage = {
 const TabLicense = {
   machineId: null,
   licenseContent: null,
+  _dropzoneBound: false,
 
   init() {
     this.bindDropzone();
@@ -1454,6 +1907,8 @@ const TabLicense = {
   },
 
   bindDropzone() {
+    if (this._dropzoneBound) return;
+    this._dropzoneBound = true;
     const dropzone = document.getElementById('tp-license-dropzone');
     const fileInput = document.getElementById('tp-license-file-input');
     const deployBtn = document.getElementById('tp-deploy-btn');
@@ -1594,6 +2049,10 @@ const TabLicense = {
   _showResult(html) {
     const resEl = document.getElementById('tp-license-result');
     if (resEl) resEl.innerHTML = html;
+  },
+
+  clearResult() {
+    this._showResult('<div class="ops-empty-hint">选择或拖入 <code>license.json</code> 后，此处将展示授权客户、有效期、动作清单与下发校验结果。</div>');
   },
 
   async deploy() {

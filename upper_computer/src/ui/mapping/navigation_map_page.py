@@ -1,125 +1,118 @@
 # @file: src/ui/mapping/navigation_map_page.py
-# @brief: 3-column Mapping & Navigation workspace with SSE stream, auto/manual ROS relocalization, 2D goals, and teleop SLAM.
+# @brief: 3-column Teleop SLAM Mapping & Map Calibration workspace with unified toolbar & viewport gesture calibration.
 # @exports: NavigationMapPage
 
 from __future__ import annotations
 
-import math
-from typing import Any, Dict, Optional
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
+from typing import Any, Dict, Optional, Tuple
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from src.core.event_bus import StudioEvent
+from src.persistence.pcd_grid_generator import rasterize_cloud_to_qimage
 from src.services.studio_state_service import StudioStateService
-from src.ui.choreography.stage_canvas_2d import StageCanvas2D
 from src.ui.common.async_task import TaskHandle, run_in_background
-from src.ui.design_system.tokens import C_TEXT_2, FONT_MONO
-from src.ui.design_system.u_buttons import UBadge, UButton, UIconButton, USegmented
+from src.ui.choreography.stage_canvas_2d import StageCanvas2D
+from src.ui.design_system.u_buttons import UIconButton, USegmented
 from src.ui.design_system.u_panels import UPanel
+from src.ui.mapping.map_rotation_bar import MapRotationBar, MapRotationPreviewHelper
 from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
-from src.ui.mapping.nav_relocalize_helper import evaluate_nav_alert, extract_track_fallback_pose, format_nav_telemetry_line
+from src.ui.mapping.nav_relocalize_helper import MappingCloudAccumulator, colorize_point_cloud_z
 from src.ui.mapping.pcd_map_library_dock import PcdMapLibraryDock
+from src.ui.mapping.pcd_remote_sync import save_map_rotation_calibration
+from src.ui.mapping.teleop_dock_helper import MappingKeyEventFilter
 from src.ui.mapping.teleop_mapping_dock import TeleopMappingDock
 from src.viewport3d.stage_viewport_3d import StageViewport3D
 
 
 class NavigationMapPage(QWidget):
-    """3-column PCD map, real-time ROS navigation/relocalization, and teleop SLAM workspace."""
+    """3-column PCD map library, live teleop SLAM preview (2D/3D user-controlled), and G1 teleop dock."""
 
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.state = state
-        self._last_alert_key: str = ""
+        self.state, self._mapping_cloud_acc = state, MappingCloudAccumulator()
+        self._rot_helper = MapRotationPreviewHelper()
+        self._mapping_raw_pose: Optional[Dict[str, Any]] = None
+        self._show_existing_map: bool = True
         self.live_worker = NavLiveStreamWorker(state.http_rpc, self)
         self.live_worker.liveStateReceived.connect(self._on_live_state)
         self.live_worker.liveCloudReceived.connect(self._on_live_cloud)
         self.live_worker.streamStatusChanged.connect(self._on_stream_status)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
-
+        lay.setContentsMargins(6, 6, 6, 6); lay.setSpacing(6)
         self.lib_dock = PcdMapLibraryDock(state, self)
-        self.center_panel = UPanel(title="实时导航视口", header_widgets=[], parent=self)
-        self.ros_badge = UBadge("ROS 待连接", tone="neutral", parent=self.center_panel)
-        self.mode_switch = USegmented(["3D 点云", "2D 栅格"], default="2D 栅格", parent=self.center_panel)
+        self.center_panel = UPanel(title="遥控建图与地图预览", header_widgets=[], parent=self)
+        self.mode_switch = USegmented(["3D 视图", "2D 地图"], default="2D 地图", parent=self.center_panel)
         self.reset_b = UIconButton("home", tooltip="重置地图视角", size=24, parent=self.center_panel)
         hdr = self.center_panel.header_bar.layout()
-        hdr.addWidget(self.ros_badge)
-        hdr.addWidget(self.reset_b)
-        hdr.addWidget(self.mode_switch)
-        self.center_panel.set_help_text(
-            "点击「重定位」优先触发下位机自动重定位；未收敛时自动切入 2D 拖拽手动重定位；支持 2D 点击导航与 3D/2D 切换。",
-            title="导航视口",
-        )
+        hdr.addWidget(self.reset_b); hdr.addWidget(self.mode_switch)
+        self.center_panel.set_help_text("遥控建图与地图管理；在 2D 地图按住 Alt+左键绕视口中心旋转，Ctrl+左键平移校准。", title="遥控建图")
 
-        ctrl_bar = QHBoxLayout()
-        ctrl_bar.setContentsMargins(0, 0, 0, 4)
-        ctrl_bar.setSpacing(5)
         bw = self.center_panel.body_widget
-        self.btn_nav_loc = UButton("定位导航", variant="default", size="sm", parent=bw)
-        self.btn_nav_map = UButton("建图模式", variant="default", size="sm", parent=bw)
-        self.btn_nav_stop = UButton("停导航", variant="default", size="sm", parent=bw)
-        self.btn_discover = UButton("ROS自省", variant="default", size="sm", parent=bw)
-        self.btn_relocalize = UButton("重定位", variant="default", size="sm", parent=bw)
-        self.btn_tool_view = UButton("浏览", variant="primary", size="sm", parent=bw)
-        self.btn_tool_init = UButton("设初始位姿", variant="default", size="sm", parent=bw)
-        self.btn_tool_goal = UButton("点击导航", variant="default", size="sm", parent=bw)
-        self.btn_cancel_goal = UButton("取消导航", variant="danger", size="sm", parent=bw)
-        for w in (
-            self.btn_nav_loc, self.btn_nav_map, self.btn_nav_stop, self.btn_discover, self.btn_relocalize,
-            self.btn_tool_view, self.btn_tool_init, self.btn_tool_goal, self.btn_cancel_goal,
-        ):
-            ctrl_bar.addWidget(w)
-        ctrl_bar.addStretch(1)
-        self.center_panel.body_layout.addLayout(ctrl_bar)
-
-        self.telemetry_lbl = QLabel("就绪 · 请选择地图或点云", bw)
-        self.telemetry_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-family: {FONT_MONO}; font-size: 11px;")
-        self.center_panel.body_layout.addWidget(self.telemetry_lbl)
+        self.rotation_bar = MapRotationBar(bw)
+        self.btn_toggle_map = self.rotation_bar.btn_toggle_map
+        self.center_panel.body_layout.addWidget(self.rotation_bar)
 
         self.stack = QStackedWidget(bw)
         self.vp3d = StageViewport3D(state, self.stack)
+        self.vp3d.live_only_mode, self.vp3d.show_trajectories = True, False
         self.map2d = StageCanvas2D(state, self.stack)
-        self.stack.addWidget(self.vp3d)
-        self.stack.addWidget(self.map2d)
-        self.stack.setCurrentIndex(1)
+        self.map2d.live_only_mode, self.map2d.show_trajectories, self.map2d.map_calib_interactive = True, False, True
+        self.stack.addWidget(self.vp3d); self.stack.addWidget(self.map2d); self.stack.setCurrentIndex(1)
         self.center_panel.body_layout.addWidget(self.stack, 1)
 
         self.teleop_dock = TeleopMappingDock(state, self)
-        lay.addWidget(self.lib_dock)
-        lay.addWidget(self.center_panel, 1)
-        lay.addWidget(self.teleop_dock)
+        lay.addWidget(self.lib_dock); lay.addWidget(self.center_panel, 1); lay.addWidget(self.teleop_dock)
 
-        self.mode_switch.currentChanged.connect(lambda m: self.stack.setCurrentIndex(0 if "3D" in m else 1))
+        self.mode_switch.currentChanged.connect(self._on_view_mode_changed)
         self.reset_b.clicked.connect(lambda: self.vp3d.reset_view("iso") if self.stack.currentIndex() == 0 else self.map2d.reset_view())
-        self.btn_nav_loc.clicked.connect(lambda: self._run_navctl("restart localization"))
-        self.btn_nav_map.clicked.connect(lambda: self._run_navctl("restart mapping"))
-        self.btn_nav_stop.clicked.connect(lambda: self._run_navctl("stop"))
-        self.btn_discover.clicked.connect(self._run_discovery)
-        self.btn_relocalize.clicked.connect(self._run_auto_relocalize)
-        self.btn_tool_view.clicked.connect(lambda: self._set_map_tool("view"))
-        self.btn_tool_init.clicked.connect(lambda: self._set_map_tool("set_initialpose"))
-        self.btn_tool_goal.clicked.connect(lambda: self._set_map_tool("set_nav_goal"))
-        self.btn_cancel_goal.clicked.connect(self._cancel_nav)
-        self.map2d.initialPoseRequested.connect(self._send_initialpose)
-        self.map2d.navGoalRequested.connect(self._send_nav_goal)
+        self.btn_toggle_map.clicked.connect(self._toggle_existing_map)
+        self.rotation_bar.angleSetRequested.connect(self._on_calib_set_angle)
+        self.rotation_bar.angleDeltaRequested.connect(lambda d: self._on_calib_rotate_delta(d, self._pivot_for_control()))
+        self.rotation_bar.resetRequested.connect(self._on_calib_reset)
+        self.rotation_bar.saveRequested.connect(self._on_calib_save)
+        self.map2d.mapRotateDeltaRequested.connect(lambda d, cx, cy: self._on_calib_rotate_delta(d, (cx, cy)))
+        self.map2d.mapTranslateDeltaRequested.connect(self._on_calib_translate_delta)
 
-        self.lib_dock.cloudLoaded.connect(lambda _m, cloud: self.vp3d.set_point_cloud(cloud.points_xyz, cloud.colors_rgb))
-        self.teleop_dock.slamCloudUpdated.connect(lambda pts, rgb: self.vp3d.set_point_cloud(pts, rgb))
+        self.lib_dock.cloudLoaded.connect(lambda _m, cloud: self._on_lib_cloud_loaded(cloud))
+        self.teleop_dock.slamCloudUpdated.connect(lambda pts, _rgb: self._on_live_cloud(pts, 0))
+        self.teleop_dock.mappingActiveChanged.connect(self._on_mapping_active_changed)
         self.teleop_dock.targetChanged.connect(self._on_target_switched)
+        self._key_filter = MappingKeyEventFilter(self, self.teleop_dock, self)
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_active_robot_stream())
-        self.destroyed.connect(lambda _=None: self.live_worker.stop_stream())
+        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
+        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.teleop_dock.is_mapping_active() else self._on_external_map_loaded())
+        self.destroyed.connect(self._cleanup_page)
+        self._sync_rotation_bar_from_active_map()
 
-    def _on_target_switched(self, _tid: str, ip: str) -> None:
-        self.lib_dock.active_robot_ip = ip.strip()
-        self.live_worker.start_stream(ip)
+    def _on_external_map_loaded(self) -> None:
+        self._show_existing_map = True; self.btn_toggle_map.setText("隐藏地图")
+        self._rot_helper.clear_preview(); self._sync_rotation_bar_from_active_map(); self._apply_existing_map_visibility()
 
-    def _active_robot_ip(self) -> str:
+    def _on_view_mode_changed(self, mode_text: str) -> None:
+        self.stack.setCurrentIndex(0 if "3D" in mode_text else 1)
+        if not self.teleop_dock.is_mapping_active() and self._rot_helper.has_unsaved_changes and self._show_existing_map:
+            self._render_calib_preview(fast=False)
+
+    def _active_target_and_ip(self) -> Tuple[str, str]:
         data = self.teleop_dock.target_sel.current_data()
         if isinstance(data, tuple) and len(data) >= 2 and data[1]:
-            return str(data[1]).strip()
-        return next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
+            return str(data[0] or "A").upper(), str(data[1]).strip()
+        tr = next((t for t in self.state.tracks if t.robot_ip), None)
+        return (tr.target_id.upper(), tr.robot_ip.strip()) if tr else ("A", "")
+
+    def _active_robot_ip(self) -> str:
+        return self._active_target_and_ip()[1]
+
+    def _on_target_switched(self, _tid: str, ip: str) -> None:
+        clean = ip.strip()
+        self.lib_dock.active_robot_ip = clean
+        self.live_worker.start_stream(clean)
+        self._ensure_live_loc_bg(clean)
+
+    def _ensure_live_loc_bg(self, ip: str) -> None:
+        if ip and self.isVisible() and not self.teleop_dock.is_mapping_active():
+            run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
 
     def sync_active_robot_stream(self) -> None:
         ip = self._active_robot_ip()
@@ -128,157 +121,176 @@ class NavigationMapPage(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if (app := QApplication.instance()) is not None:
+            app.installEventFilter(self._key_filter)
+        self._sync_live_pose_views()
         self.sync_active_robot_stream()
+        self._ensure_live_loc_bg(self._active_robot_ip())
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self.teleop_dock.release_all_teleop_keys(send_stop=True)
+        if (app := QApplication.instance()) is not None:
+            app.removeEventFilter(self._key_filter)
         self.live_worker.stop_stream()
 
-    def _set_map_tool(self, tool: str) -> None:
-        self.map2d.set_draw_mode(tool)
-        if tool != "view":
-            self.mode_switch.set_current("2D 栅格")
-            self.stack.setCurrentIndex(1)
-        for btn, key in ((self.btn_tool_view, "view"), (self.btn_tool_init, "set_initialpose"), (self.btn_tool_goal, "set_nav_goal")):
-            btn.set_variant("primary" if key == tool else "default")
+    def _cleanup_page(self, _=None) -> None:
+        if (app := QApplication.instance()) is not None:
+            app.removeEventFilter(self._key_filter)
+        self.live_worker.stop_stream()
 
-    def _run_navctl(self, action: str) -> Optional[TaskHandle]:
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("请先添加并选择配置了 Wi-Fi IP 的机器人轨道", "warn"); return None
-        return run_in_background(
-            lambda: self.state.http_rpc.navctl(ip, action),
-            on_done=lambda res: self._on_navctl_done(action, res), busy_text=f"正在后台执行 navctl {action}...", notifier=self.state.notify,
+    def _on_lib_cloud_loaded(self, cloud) -> None:
+        self._show_existing_map = True
+        self.btn_toggle_map.setText("隐藏地图")
+        self._rot_helper.clear_preview()
+        self._sync_rotation_bar_from_active_map(cloud=cloud)
+        if not self.teleop_dock.is_mapping_active():
+            self._apply_existing_map_visibility()
+
+    def _sync_rotation_bar_from_active_map(self, cloud=None) -> None:
+        self._rot_helper.sync_from_active_map(self.state.active_map, self.rotation_bar, self.teleop_dock.is_mapping_active(), cloud=cloud)
+        self._sync_live_pose_views()
+
+    def _ensure_calib_ready(self) -> bool:
+        if self.teleop_dock.is_mapping_active() or self.state.active_map is None:
+            return False
+        if self._rot_helper.base_pts is None:
+            self._sync_rotation_bar_from_active_map()
+        return self._rot_helper.base_pts is not None
+
+    def _pivot_for_control(self) -> Tuple[float, float]:
+        if self.stack.currentIndex() == 1 and self.map2d.width() > 20 and self.map2d.height() > 20:
+            return self.map2d.viewport_center_world()
+        return self._rot_helper.pivot
+
+    def _render_calib_preview(self, *, fast: bool = False, translate_delta: Optional[Tuple[float, float]] = None) -> None:
+        self._rot_helper.render_preview(
+            self.rotation_bar, self.vp3d, self.map2d, self.stack.currentIndex(), self._show_existing_map,
+            fast=fast, translate_delta=translate_delta,
         )
+        self._sync_live_pose_views()
 
-    def _on_navctl_done(self, action: str, res) -> None:
-        self.state.notify(f"navctl {action}: {res.message}", "ok" if res.ok else "warn")
-        if res.ok: self.sync_active_robot_stream(); self._run_discovery()
+    def _on_calib_rotate_delta(self, delta_deg: float, pivot_xy: Tuple[float, float]) -> None:
+        if self._ensure_calib_ready():
+            self._rot_helper.apply_rotate_delta(delta_deg, pivot_xy)
+            self._render_calib_preview(fast=True)
 
-    def _run_discovery(self) -> Optional[TaskHandle]:
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("请先添加并选择配置了 Wi-Fi IP 的机器人轨道", "warn"); return None
-        return run_in_background(
-            lambda: self.state.http_rpc.fetch_nav_discovery(ip),
-            on_done=self._on_discovery_done, busy_text="正在后台执行 ROS 动态自省...", notifier=self.state.notify,
-        )
+    def _on_calib_set_angle(self, target_deg: float) -> None:
+        if self._ensure_calib_ready():
+            self._rot_helper.apply_set_angle(target_deg, self._pivot_for_control())
+            self._render_calib_preview(fast=False)
 
-    def _on_discovery_done(self, res) -> Optional[Dict[str, Any]]:
-        if not res.ok:
-            self.state.notify(f"ROS 动态自省失败: {res.message}", "warn"); return None
-        ep, maps = res.data.get("endpoints") or {}, (res.data.get("maps") or {}).get("count", 0)
-        summary = f"Shell:{ep.get('shell_mode')} | Odom:{ep.get('odom_topic')} | Cloud:{ep.get('cloud_topic')} | Vel:{ep.get('cmd_vel_topic')} | 地图:{maps}个"
-        self.telemetry_lbl.setText(summary); self.state.notify(f"ROS 动态自省完成: {summary}", "ok")
-        return res.data
+    def _on_calib_translate_delta(self, dx: float, dy: float) -> None:
+        if self._ensure_calib_ready():
+            self._rot_helper.apply_translate_delta(dx, dy)
+            self._render_calib_preview(fast=True, translate_delta=(dx, dy))
 
-    def _run_auto_relocalize(self) -> Optional[TaskHandle]:
-        """Trigger lower-computer auto-first ROS relocalization; falls back to manual 2D drag tool if needed."""
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("请先添加并选择配置了 Wi-Fi IP 的机器人轨道", "warn")
+    def _on_calib_reset(self) -> None:
+        if self._ensure_calib_ready():
+            self._rot_helper.reset_calib()
+            self._render_calib_preview(fast=False)
+
+    def _on_calib_save(self) -> Optional[TaskHandle]:
+        am = self.state.active_map
+        if self.teleop_dock.is_mapping_active() or am is None or am.id is None:
+            if am is None:
+                self.state.notify("请先加载场地地图", "warn")
             return None
-        fb = extract_track_fallback_pose(self.state.tracks, ip)
+        calib, angle, map_id, piv = dict(self._rot_helper.current_calib or {}), self._rot_helper.current_angle(), int(am.id), self._rot_helper.pivot
         return run_in_background(
-            lambda: self.state.http_rpc.relocalize(ip, mode="auto", fallback_pose=fb, allow_restart=True),
-            on_done=self._on_auto_relocalize_done, busy_widgets=[self.btn_relocalize],
-            busy_text="正在执行下位机自动重定位...", notifier=self.state.notify,
+            lambda: save_map_rotation_calibration(self.state, map_id, angle, piv, calib_matrix=calib or None),
+            on_done=lambda saved: (
+                self._rot_helper.clear_preview(), self.state.reload_all(),
+                self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, saved.id), self.state.bus.publish(StudioEvent.MAP_LOADED, saved.id),
+                self._apply_existing_map_visibility(), self._sync_live_pose_views(),
+                self.state.notify(f"已保存地图「{saved.name}」舞台校准 ({angle:.1f}°)", "ok"),
+            ),
+            on_error=lambda _e: self.state.notify("保存地图校准失败", "warn"),
+            busy_widgets=[self.rotation_bar.save_b], busy_text=f"正在保存地图校准 ({angle:.1f}°)...",
+            notifier=self.state.notify, button_labels={self.rotation_bar.save_b: "保存中..."},
         )
 
-    def _on_auto_relocalize_done(self, res) -> None:
-        if res.ok:
-            self._set_map_tool("view")
-            self.state.notify(res.message or "自动重定位成功", "ok")
-            return
-        if res.data.get("needs_manual") or res.status_code == 200:
-            self._set_map_tool("set_initialpose")
-            self.state.notify(res.message or "自动重定位未收敛，请在 2D 地图拖拽设初始位姿", "warn")
-            return
-        self.state.notify(f"重定位失败: {res.message}", "warn")
+    def _toggle_existing_map(self) -> None:
+        self._show_existing_map = not self._show_existing_map
+        self.btn_toggle_map.setText("隐藏地图" if self._show_existing_map else "显示地图")
+        if not self.teleop_dock.is_mapping_active():
+            self._apply_existing_map_visibility()
 
-    def _send_initialpose(self, x: float, y: float, yaw: float) -> Optional[TaskHandle]:
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("未配置机器人 Wi-Fi IP，无法发布 /initialpose", "warn")
+    def _apply_existing_map_visibility(self) -> None:
+        self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
+        if self._show_existing_map:
+            self.vp3d.sync_active_map_cloud(); self.map2d._sync_active_map(); self.map2d.update()
+        else:
+            self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
+
+    def _on_mapping_active_changed(self, active: bool) -> None:
+        self._mapping_raw_pose = None
+        self._mapping_cloud_acc.clear(); self._rot_helper.clear_preview()
+        self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
+        self.rotation_bar.set_controls_enabled((not active) and self.state.active_map is not None)
+        if active:
+            self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
+            self.live_worker.set_cloud_enabled(True); self.stack.currentWidget().setFocus(); self.sync_active_robot_stream()
+        else:
+            self.live_worker.set_cloud_enabled(False); self.teleop_dock.release_all_teleop_keys(send_stop=False)
+            self._show_existing_map = True; self.btn_toggle_map.setText("隐藏地图")
+            self._apply_existing_map_visibility(); self._sync_live_pose_views()
+
+    def _on_stream_status(self, ok: bool, _msg: str) -> None:
+        tid, ip = self._active_target_and_ip()
+        if ip:
+            has_pose = bool(ok and self.state.live_poses.get_stage_pose(tid) is not None)
+            self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": bool(ok), "has_pose": has_pose, "locating": bool(ok and not has_pose)})
+
+    def _sync_live_pose_views(self) -> None:
+        if self.teleop_dock.is_mapping_active():
+            return
+        poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf)
+        tid, _ = self._active_target_and_ip()
+        if tid in poses:
+            self.state.slam_client.state.pose = poses[tid]
+
+    def _apply_mapping_pose(self, raw_pose: Optional[Dict[str, Any]], rs: Optional[Dict[str, Any]] = None) -> Optional[Tuple[float, float, float]]:
+        if not isinstance(raw_pose, dict) or "x" not in raw_pose or "y" not in raw_pose:
             return None
-        self._set_map_tool("view")
-        def _bg():
-            resp = self.state.http_rpc.relocalize(ip, mode="manual", x=x, y=y, yaw=yaw, allow_restart=False)
-            return self.state.http_rpc.set_initial_pose(ip, x, y, yaw) if resp.status_code == 404 else resp
-        return run_in_background(
-            _bg,
-            on_done=lambda res: self._on_manual_relocalize_done(x, y, yaw, res),
-            busy_text="正在下发手动重定位 /initialpose...", notifier=self.state.notify,
-        )
-
-    def _on_manual_relocalize_done(self, x: float, y: float, yaw: float, res) -> None:
-        if not res.ok and isinstance(res.data, dict) and res.data.get("needs_manual"):
-            self._set_map_tool("set_initialpose")
-        self.state.notify(
-            res.message or f"/initialpose ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f}°): {'已下发' if res.ok else '失败'}",
-            "ok" if res.ok else "warn",
-        )
-
-    def _send_nav_goal(self, x: float, y: float, yaw: float) -> Optional[TaskHandle]:
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("未配置机器人 Wi-Fi IP，无法下发导航目标", "warn"); return None
-        self._set_map_tool("view")
-        return run_in_background(
-            lambda: self.state.http_rpc.send_nav_goal(ip, x, y, yaw),
-            on_done=lambda res: self._on_nav_goal_done(x, y, yaw, res), busy_text="正在后台下发导航目标...", notifier=self.state.notify,
-        )
-
-    def _on_nav_goal_done(self, x: float, y: float, yaw: float, res) -> None:
-        if res.ok: self.map2d.set_live_nav_overlay(pose=self.map2d._live_nav.pose, active_goal=(x, y))
-        self.state.notify(f"导航目标 ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f}°): {'已下发' if res.ok else res.message}", "ok" if res.ok else "warn")
-
-    def _cancel_nav(self) -> Optional[TaskHandle]:
-        ip = self._active_robot_ip()
-        if not ip:
-            self.state.notify("未配置机器人 Wi-Fi IP，无法取消导航", "warn"); return None
-        self.map2d.set_live_nav_overlay(pose=self.map2d._live_nav.pose, active_goal=None)
-        self.map2d._live_nav.active_goal = None; self.map2d.update()
-        return run_in_background(
-            lambda: self.state.http_rpc.cancel_navigation(ip),
-            on_done=lambda res: self.state.notify(f"取消导航: {'成功' if res.ok else res.message}", "info" if res.ok else "warn"),
-            busy_text="正在后台取消导航...", notifier=self.state.notify,
-        )
-
-    def _on_stream_status(self, ok: bool, msg: str) -> None:
-        self.ros_badge.setText("SSE 实时" if ok else "ROS 待连接")
-        self.ros_badge.set_tone("ok" if ok else "neutral")
-        if not ok:
-            self.telemetry_lbl.setText(msg)
+        pose_tuple = self._mapping_cloud_acc.transform_pose(raw_pose)
+        tid, _ = self._active_target_and_ip()
+        self.state.slam_client.state.pose = pose_tuple
+        self.map2d._live_nav.pose = None; self.map2d._live_nav.global_path = []; self.vp3d._live_pose = None; self.vp3d._live_path = []
+        self.map2d.set_live_robot_poses({tid: pose_tuple})
+        rs_dict = rs or {}
+        self.vp3d.set_live_robot_states({tid: {"pose": pose_tuple, "motion_state": str(rs_dict.get("motion_state") or ""), "active_dance": str(rs_dict.get("active_dance") or ""), "fault": bool(rs_dict.get("safety_locked"))}})
+        return pose_tuple
 
     def _on_live_state(self, state: Dict[str, Any]) -> None:
-        ros_ok = bool(state.get("ros_available", False))
         p = state.get("pose")
-        pose_tuple = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0))) if isinstance(p, dict) else None
-        gpath = state.get("global_path") or []
-        self.map2d._live_nav.pose = pose_tuple
-        self.map2d._live_nav.global_path = [(float(pt[0]), float(pt[1])) for pt in gpath if len(pt) >= 2]
-        self.map2d._live_nav.scan_xy = [(float(pt[0]), float(pt[1])) for pt in (state.get("scan_xy") or []) if len(pt) >= 2]
-        self.vp3d._live_pose = pose_tuple
-        self.vp3d._live_path = list(self.map2d._live_nav.global_path)
         rs = state.get("robot_state") if isinstance(state.get("robot_state"), dict) else {}
-        tone, badge_txt, clear_goal, alert_msg = evaluate_nav_alert(rs)
-        if clear_goal:
-            self.map2d._live_nav.active_goal = None
+        if self.teleop_dock.is_mapping_active():
+            if isinstance(p, dict):
+                self._mapping_raw_pose = p
+            pose_tuple = self._apply_mapping_pose(p if isinstance(p, dict) else self._mapping_raw_pose, rs)
+            if (ip := self._active_robot_ip()):
+                self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {
+                    "ip": ip, "online": True, "ros_available": bool(state.get("ros_available", False)),
+                    "has_pose": pose_tuple is not None, "locating": pose_tuple is None, "robot_state": rs,
+                })
+        else:
+            tid, ip = self._active_target_and_ip()
+            self.state.live_poses.update_from_sse(tid, ip, state)
+            self._sync_live_pose_views()
+        self.map2d._live_nav.scan_xy = []
         (self.map2d if self.stack.currentIndex() == 1 else self.vp3d).update()
         self.teleop_dock.update_live_telemetry(state)
-        if tone:
-            self.ros_badge.setText(badge_txt); self.ros_badge.set_tone(tone)
-        else:
-            self.ros_badge.setText("ROS 在线" if ros_ok else "ROS 未就绪"); self.ros_badge.set_tone("ok" if ros_ok else "warn")
-        if alert_msg and alert_msg != self._last_alert_key:
-            self._last_alert_key = alert_msg; self.state.notify(alert_msg, "warn")
-        elif not alert_msg:
-            self._last_alert_key = ""
-        self.telemetry_lbl.setText(format_nav_telemetry_line(state, pose_tuple, rs))
 
     def _on_live_cloud(self, pts, _seq: int) -> None:
-        self.vp3d.set_point_cloud(pts, None, repaint=(self.stack.currentIndex() == 0))
-        self.teleop_dock.pose_lbl.setText(
-            f"位姿: ({self.state.slam_client.state.pose[0]:.2f}, {self.state.slam_client.state.pose[1]:.2f}) | 真实点云: {len(pts):,}"
-        )
+        if not self.teleop_dock.is_mapping_active():
+            return
+        merged = self._mapping_cloud_acc.add_points(pts)
+        self.vp3d.set_point_cloud(merged, colorize_point_cloud_z(merged), repaint=(self.stack.currentIndex() == 0))
+        if len(merged) > 0:
+            img, ox, oy, res = rasterize_cloud_to_qimage(merged, resolution=0.05, already_leveled=True)
+            self.map2d.set_occupancy_qimage(img, ox, oy, res)
+        if self._mapping_raw_pose is not None:
+            self._apply_mapping_pose(self._mapping_raw_pose)
+        pose = self.state.slam_client.state.pose
+        self.teleop_dock.pose_lbl.setText(f"当前位置: ({pose[0]:.2f}m, {pose[1]:.2f}m)")

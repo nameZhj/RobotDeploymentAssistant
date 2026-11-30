@@ -14,6 +14,11 @@ from typing import Optional
 
 def _resolve_repo_root() -> Path:
     """Resolve the project root directory cleanly across source and frozen runs."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]
 
 
@@ -93,7 +98,7 @@ def build_workspace_paths(root_override: Optional[Path] = None) -> WorkspacePath
         g1_mesh_dir=g1_urdf_dir / "meshes",
         motions_dir=motions_dir,
         g1_dance_csv=motions_dir / "G1_dance.csv",
-        preview_dir=asset_root / "preview",
+        preview_dir=(runtime_dir / "preview") if (runtime_dir / "preview").exists() else (asset_root / "preview"),
     )
 
 

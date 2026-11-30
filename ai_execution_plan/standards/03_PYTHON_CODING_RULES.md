@@ -56,13 +56,14 @@
 
 ---
 
-## 6. 历史大文件与反空桩规则
+## 6. 历史大文件、反空桩与禁止单元测试规则
 
 - **历史巨型文件隔离**：对已超过 300 行的历史文件（如 `app.py`、`backend/deployment_core.py` 等），新增业务 **SHOULD** 独立拆入新模块并仅在旧文件中做最小入口接入，**MUST NOT** 继续向旧文件追加大段逻辑。
 - **严禁黑洞/占位实现**：**MUST NOT** 编写 `lambda: None` 空信号绑定、无后台响应的假按钮，或以 TODO 占位代码冒充已完成功能。
+- **严禁编写或运行任何单元测试**：**MUST NOT** 编写、保留或执行 `pytest` / `unittest` / `tests/` / `test_*.py` 等任何单元测试（详见 `AGENTS.md` §5 与 [07 验证规范](07_TESTING_AND_VERIFICATION.md)）。
 
 ## 自检清单
 
 - [ ] 新增/改动的所有 `src/` 与 `utils/` Python 文件均 `<= 300` 行且前 10 行含合规 `@file`/`@brief`/`@exports`
 - [ ] 公开 API 均有类型标注，且 `__init__.py` 与 `@exports` 同步更新
-- [ ] 无 `except: pass`、无主线程阻塞 I/O、无 `lambda: None` 空绑定
+- [ ] 无 `except: pass`、无主线程阻塞 I/O、无 `lambda: None` 空绑定、未编写或运行单元测试

@@ -70,7 +70,7 @@ const Wizard = {
     // 重新预检
     const btnRecheck = document.getElementById('btn-run-precheck');
     if (btnRecheck) {
-      btnRecheck.addEventListener('click', () => this.runPrecheck());
+      btnRecheck.addEventListener('click', () => this.runPrecheck(false));
     }
 
     // 监听本地镜像文件路径输入变动回显
@@ -338,7 +338,8 @@ const Wizard = {
     try {
       const status = await API.getStatus();
       if (status && status.connected) {
-        showToast('✓ 机器人已连接 (192.168.123.164:22)，自动进入环境预检...', 'success', 2000);
+        const ep = `${status.host || '192.168.123.164'}:${status.port || 8090}`;
+        showToast(`✓ 机器人已连接 (${ep})，自动进入环境预检...`, 'success', 2000);
         setTimeout(() => this.goToStep(2, true), 800);
         return;
       }
@@ -411,6 +412,33 @@ const Wizard = {
   // ==========================
   // 自动化智能判定与跳步引擎 / 一键直连并自愈连接
   // ==========================
+  async setSelectedNicStatic() {
+    const select = document.getElementById('select-nic-list');
+    const nicName = select ? select.value : '';
+    if (!nicName) {
+      showToast('请先选择本机以太网卡', 'warning');
+      return;
+    }
+    const btn = document.getElementById('btn-wizard-set-nic-static');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await API.configureNic(nicName, '192.168.123.200');
+      if (res && res.success) {
+        await this.refreshInterfaces();
+        const badge = document.getElementById('wizard-nic-status-badge');
+        if (badge) {
+          badge.innerHTML = `<span style="color: #34d399; font-weight: 600;">✅ 网卡 [${escapeHtml(nicName)}] 已设为 192.168.123.200</span>`;
+        }
+      } else {
+        showToast(res?.msg || '设置本机网卡 IP 失败（可能需要管理员权限）', 'error', 5000);
+      }
+    } catch (err) {
+      showToast(`配置本机网卡异常: ${err.message}`, 'error', 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
   async oneClickDirectConnect() {
     const select = document.getElementById('select-nic-list');
     const nicName = select ? select.value : '';
@@ -675,6 +703,11 @@ const Wizard = {
           badgeBg = 'rgba(245, 158, 11, 0.18)';
           badgeColor = '#fbbf24';
           badgeText = '关注';
+        } else if (item.status === 'info') {
+          statusIcon = 'ℹ️';
+          badgeBg = 'rgba(56, 189, 248, 0.16)';
+          badgeColor = '#38bdf8';
+          badgeText = '可选';
         }
 
         const copyIdx = copyTexts.length;
@@ -1879,18 +1912,18 @@ const Wizard = {
   },
 
   async sendTestCmd(target, cmd) {
-    showToast(`正在通过 Wi-Fi HTTP 发送指令: [${target}|${cmd}] ...`, 'info');
+    showToast('正在发送指令...', 'info');
     try {
       const tmap = (typeof RobotControl !== 'undefined' && typeof RobotControl.getTargetsMap === 'function')
         ? RobotControl.getTargetsMap() : null;
       const res = await API.sendHttpCommand(target, cmd, '', null, tmap);
       if (res.success) {
-        showToast(`✅ HTTP 指令发送成功: ${res.command || cmd}`, 'success', 2500);
+        showToast('✅ 指令发送成功', 'success', 2500);
       } else {
-        showToast(`HTTP 发送失败: ${res.msg}`, 'warning', 3500);
+        showToast(`指令发送失败: ${res.msg || '请检查连接'}`, 'warning', 3500);
       }
-    } catch (err) {
-      showToast(`HTTP 发送异常: ${err.message}`, 'error');
+    } catch (_err) {
+      showToast('网络连接失败', 'error');
     }
   },
 
@@ -1900,12 +1933,28 @@ const Wizard = {
     });
   },
 
+  async checkAlreadyDeployedBanner() {
+    const banner = document.getElementById('wizard-already-ready-banner');
+    if (!banner) return;
+    try {
+      const res = await API.startupCheck();
+      const ready = !!(
+        res && res.connected && !res.first_time && res.has_license && res.license_valid
+        && res.is_container_running && res.is_ctrl_running && res.is_lora_running
+      );
+      banner.style.display = ready ? 'flex' : 'none';
+    } catch (_) {
+      banner.style.display = 'none';
+    }
+  },
+
   openModal(step = 1) {
     const modal = document.getElementById('wizard-modal');
     if (modal) {
       modal.classList.add('active');
       modal.style.display = 'flex';
       this.goToStep(step, false);
+      this.checkAlreadyDeployedBanner();
     }
   },
 
@@ -1917,3 +1966,5 @@ const Wizard = {
     }
   }
 };
+
+window.Wizard = Wizard;

@@ -11,7 +11,6 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
-    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -22,7 +21,9 @@ from src.core.settings import get_settings
 from src.services import PlaybackCoordinator, StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.design_system.tokens import C_TEXT_2
+from src.ui.design_system.u_dialog import show_alert_dialog
 from src.ui.design_system.ugc_v3_qss import build_ugc_v3_stylesheet
+from src.ui.shell.global_status_monitor import GlobalStatusMonitor
 from src.ui.shell.shortcut_manager import ShortcutManager
 from src.ui.shell.u_statusbar import UStatusBar
 from src.ui.shell.u_titlebar import PAGE_DEFS, UTitlebar
@@ -89,6 +90,7 @@ class StudioAppShell(QMainWindow):
         self.titlebar = UTitlebar(central)
         self.stack = QStackedWidget(central)
         self.statusbar = UStatusBar(version=cfg.version, parent=central)
+        self.status_monitor = GlobalStatusMonitor(self.state, self.statusbar, self)
 
         root_layout.addWidget(self.titlebar)
         root_layout.addWidget(self.stack, 1)
@@ -178,6 +180,8 @@ class StudioAppShell(QMainWindow):
         """
         self._subscribe_bus_events()
         self.state.bus.set_dispatcher(self._bus_bridge.submit)
+        self.state.reload_all()
+        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
         if not self.state.callback_listener.is_running:
             try:
                 self.state.callback_listener.start()
@@ -200,14 +204,14 @@ class StudioAppShell(QMainWindow):
             self.state.notify(f"已{verb}: {desc}", "ok")
 
     def _dispatch_stop_to_origin_http(self) -> None:
-        """Wi-Fi HTTP 停止并回原点指令的 UI 层后台下发（订阅 playback.stoppedToOrigin）。"""
+        """Wi-Fi HTTP 原地停止指令的 UI 层后台下发（订阅 playback.stoppedToOrigin）。"""
         if not self.state.tracks:
             return
         run_in_background(
-            self.state.stop_all_robots_and_return_origin_http,
+            lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False),
             on_done=self._on_stop_http_done,
-            on_error=lambda err: self.state.notify(f"回原点指令下发异常: {err.splitlines()[0]}", "warn"),
-            busy_text="正在后台向全队下发停止并回原点指令 (Wi-Fi HTTP)...",
+            on_error=lambda err: self.state.notify(f"停止指令下发异常: {err.splitlines()[0]}", "warn"),
+            busy_text="正在向全队下发原地停止指令...",
             notifier=self.state.notify,
         )
 
@@ -215,7 +219,7 @@ class StudioAppShell(QMainWindow):
         rows = results if isinstance(results, list) else []
         ok_cnt = sum(1 for r in rows if isinstance(r, dict) and r.get("ok"))
         if rows:
-            self.state.notify(f"回原点指令下发完成：{ok_cnt}/{len(rows)} 台响应", "ok" if ok_cnt == len(rows) else "warn")
+            self.state.notify(f"原地停止指令下发完成：{ok_cnt}/{len(rows)} 台响应", "ok" if ok_cnt == len(rows) else "warn")
 
     def _invoke_hook(self, name: str) -> None:
         fn = self._modal_hooks.get(name)
@@ -238,16 +242,20 @@ class StudioAppShell(QMainWindow):
             self.statusbar.set_notification(str(payload.get("text", "")), str(payload.get("tone", "info")))
 
     def _show_help_dialog(self) -> None:
-        QMessageBox.information(
+        show_alert_dialog(
             self,
-            "舞台编导工作台快捷键与操作指南",
-            "【通用快捷键】Space: 本地预览播放/暂停 | Ctrl+S: 保存工程 | Ctrl+Z/Y: 撤销/重做 | Ctrl+1..4: 切换 4 大工作区\n"
-            "【主舞台轨迹绘制】点击『轨迹绘制』后左键落点、右键完成并保存、Esc 退出恢复『选择/移动』拖拽机器人起点。\n"
-            "【真机任务链演出】在『舞蹈编排/队形规划』编排节点，在『表演监测』点击 PREP/PLAY/STOP 回原点（纯 Wi-Fi HTTP，后台执行不卡界面）。\n"
-            "【网络与配网】机器人 Wi-Fi 配网、网卡与 License 管理统一在主页『网络管理』中完成。",
+            "使用说明与快捷键",
+            "【通用快捷键】Space：本地预演播放/暂停 | Ctrl+S：保存工程 | Ctrl+Z/Y：撤销/重做 | Ctrl+1..4：切换工作区\n"
+            "【舞蹈编排】在舞台点击「绘制轨迹」后左键落点、右键完成保存，按 Esc 可切回选择模式拖拽机器人初始站位。\n"
+            "【遥控建图】在「遥控建图」支持建图、自由旋转校准舞台方向、已有地图管理与 2D/3D 预览。\n"
+            "【表演监测】在「表演监测」执行一键演出（开始/暂停/继续/急停）、重定位及 2D 地图指点前往。\n"
+            "【网络管理】机器人无线配网与授权管理请在主页「网络管理」中完成。",
+            confirm_text="我知道了",
+            tone="info",
         )
 
     def closeEvent(self, event) -> None:
+        self.status_monitor.stop()
         self.playback.pause()
         # R-8：退订壳层全局总线订阅，避免窗口销毁后旧死回调残留中断其余监听者（复用路径由 rearm_event_flow 重挂）
         for sub in self._bus_subscriptions:

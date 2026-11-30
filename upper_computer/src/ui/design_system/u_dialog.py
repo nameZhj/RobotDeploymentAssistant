@@ -1,6 +1,6 @@
 # @file: src/ui/design_system/u_dialog.py
-# @brief: Floating-surface UDialog, push UDrawer, and translucent UFloatBar canvas overlay components.
-# @exports: UDialog, UDrawer, UFloatBar
+# @brief: Floating-surface UDialog, push UDrawer, translucent UFloatBar, and themed Chinese modal helpers.
+# @exports: UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog
 
 from __future__ import annotations
 
@@ -25,6 +25,12 @@ from src.ui.design_system.tokens import (
     R_CARD,
 )
 from src.ui.design_system.u_buttons import UButton, UHelpIcon
+from src.ui.design_system.u_message_dialog import (
+    UMessageDialog,
+    show_alert_dialog,
+    show_choice_dialog,
+    show_confirm_dialog,
+)
 
 
 class UDialog(QDialog):

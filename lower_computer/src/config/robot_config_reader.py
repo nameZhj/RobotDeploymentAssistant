@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+from pathlib import Path
 import re
 import socket
 import subprocess
@@ -110,32 +112,78 @@ class RobotConfigReader:
             "raw": raw,
         }
 
+    @staticmethod
+    def decode_license_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge decoded Ed25519 payload_b64 claims into raw license dict when present."""
+        merged = dict(data)
+        b64 = str(merged.get("payload_b64") or "").strip()
+        if b64:
+            try:
+                padded = b64 + "=" * (-len(b64) % 4)
+                payload = json.loads(base64.b64decode(padded).decode("utf-8"))
+                if isinstance(payload, dict):
+                    for k, v in payload.items():
+                        if k not in merged or not merged[k]:
+                            merged[k] = v
+            except Exception:
+                pass
+        return merged
+
     def read_license_summary(self) -> Dict[str, Any]:
         if not self.cfg.license_file.exists():
             return {"present": False, "path": str(self.cfg.license_file), "reason": "license.json 不存在"}
         try:
-            data = json.loads(self.cfg.license_file.read_text(encoding="utf-8"))
+            raw = json.loads(self.cfg.license_file.read_text(encoding="utf-8"))
+            m = self.decode_license_payload(raw)
+            machine_id = str(m.get("machine_id") or m.get("machine_code") or m.get("hardware_id") or "").strip().lower()
+            customer = str(m.get("customer_id") or m.get("customer") or m.get("client") or "").strip()
+            model = str(m.get("product") or m.get("robot_model") or m.get("model") or "G1").strip()
+            expire_date = str(m.get("expire_at") or m.get("expire_date") or m.get("valid_until") or m.get("expiration") or "永久授权 (Permanent)").strip()
+            dances_raw = m.get("features") or m.get("authorized_dances") or m.get("dances") or m.get("dance_list") or []
+            dances = list(dances_raw.keys()) if isinstance(dances_raw, dict) else ([str(d).strip() for d in dances_raw] if isinstance(dances_raw, list) else [])
             return {
                 "present": True,
                 "path": str(self.cfg.license_file),
-                "customer": data.get("customer", ""),
-                "machine_id_prefix": str(data.get("machine_id", ""))[:12],
-                "dances": list(data.get("dances", [])) if isinstance(data.get("dances"), list) else [],
+                "customer": customer,
+                "model": model,
+                "expire_date": expire_date,
+                "machine_id": machine_id,
+                "machine_id_prefix": machine_id[:16],
+                "dances": dances,
+                "dance_count": len(dances),
             }
         except Exception as ex:
             return {"present": False, "path": str(self.cfg.license_file), "reason": f"解析失败: {ex}"}
 
     def read_machine_id_digest(self) -> Dict[str, Any]:
+        for cf in (Path("/etc/vsis_machine_id"), Path("/home/ubuntu/vsis_mimic_deploy/.machine_id"), Path("/tmp/.vsis_machine_id")):
+            try:
+                if cf.exists():
+                    m_hex = re.search(r"[0-9a-fA-F]{64}", cf.read_text(encoding="utf-8", errors="ignore"))
+                    if m_hex:
+                        mid = m_hex.group(0).lower()
+                        return {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+            except OSError:
+                pass
         if not self.cfg.g1_ctrl_bin.exists():
             return {"available": False, "digest": "", "reason": f"未找到 {self.cfg.g1_ctrl_bin}"}
         try:
+            env = dict(os.environ)
+            ld_extra = "/home/ubuntu/vsis_mimic_deploy/thirdparty/onnxruntime-linux-aarch64-1.22.0/lib:/home/ubuntu/unitree_sdk2/thirdparty/lib/aarch64:/usr/local/lib"
+            env["LD_LIBRARY_PATH"] = f"{ld_extra}:{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else ld_extra
             proc = subprocess.run(
                 [str(self.cfg.g1_ctrl_bin), "--print-machine-id"],
-                capture_output=True, text=True, timeout=5.0, check=False,
+                capture_output=True, text=True, timeout=5.0, check=False, env=env,
             )
-            val = proc.stdout.strip()
-            if proc.returncode == 0 and val:
-                return {"available": True, "digest": val[:16], "length": len(val)}
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+            m_hex = re.search(r"[0-9a-fA-F]{64}", combined)
+            if m_hex:
+                mid = m_hex.group(0).lower()
+                return {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+            for ln in combined.splitlines():
+                s = ln.strip()
+                if s and not s.startswith("=") and "machine id" not in s.lower():
+                    return {"available": True, "machine_id": s, "digest": s[:16], "length": len(s)}
             return {"available": False, "digest": "", "reason": proc.stderr.strip() or f"rc={proc.returncode}"}
         except Exception as ex:
             return {"available": False, "digest": "", "reason": str(ex)}

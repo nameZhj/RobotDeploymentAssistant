@@ -1,14 +1,18 @@
 # @file: src/persistence/pcd_grid_generator.py
-# @brief: Projects 3D PCD clouds into height-filtered 2D occupancy grid PNGs for StageCanvas2D overlay.
-# @exports: GridMapResult, generate_occupancy_grid_png
+# @brief: Projects 3D PCD clouds into dense height-filtered 2D occupancy grid QImages and PNGs for StageCanvas2D overlay.
+# @exports: GridMapResult, rasterize_cloud_to_qimage, generate_occupancy_grid_png, is_world_point_blocked
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
+from typing import Optional, Tuple
 import numpy as np
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QImage
 
+from src.math.point_cloud_leveling import PlaneLevelingTransform, level_point_cloud
 from src.persistence.pcd_parser import PcdPointCloud
 
 
@@ -24,60 +28,181 @@ class GridMapResult:
     height_px: int
 
 
-def generate_occupancy_grid_png(
-    cloud: PcdPointCloud,
-    out_png: Path,
+def _max_filter_3x3(arr: np.ndarray) -> np.ndarray:
+    """Fast pure-NumPy 3x3 morphological dilation (neighborhood maximum) without extra dependencies."""
+    h, w = arr.shape
+    pad = np.pad(arr, ((1, 1), (1, 1)), mode="constant", constant_values=0)
+    out = pad[1 : h + 1, 1 : w + 1].copy()
+    for dy in (-1, 0, 1):
+        y0 = 1 + dy
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            x0 = 1 + dx
+            np.maximum(out, pad[y0 : y0 + h, x0 : x0 + w], out=out)
+    return out
+
+
+def rasterize_cloud_to_qimage(
+    points_xyz: np.ndarray,
     resolution: float = 0.05,
     z_min: float = 0.15,
-    z_max: float = 2.0,
+    z_max: float = 2.1,
     max_dim_px: int = 2048,
     calib_matrix: dict | None = None,
-) -> GridMapResult:
-    """Project obstacle slice [z_min, z_max] into an RGBA PNG grid (applying optional SVD R/t)."""
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    pts = np.array(cloud.points_xyz, dtype=np.float32, copy=True)
+    already_leveled: bool = False,
+    level_tf: Optional[PlaneLevelingTransform] = None,
+) -> Tuple[QImage, float, float, float]:
+    """Rasterize 3D cloud into dense high-contrast 2D occupancy QImage (RGBA, origin_x, origin_y, eff_res)."""
+    if points_xyz is None or len(points_xyz) == 0:
+        img = QImage(64, 64, QImage.Format.Format_RGBA8888)
+        img.fill(0)
+        return img, -1.6, -1.6, float(resolution)
+
+    if not already_leveled:
+        pts = level_tf.transform_points(points_xyz) if level_tf is not None else level_point_cloud(points_xyz)[0]
+    else:
+        pts = np.asarray(points_xyz, dtype=np.float32).copy()
+
     if len(pts) > 0 and isinstance(calib_matrix, dict) and "rot_2x2" in calib_matrix and "trans_2" in calib_matrix:
         rot = np.asarray(calib_matrix["rot_2x2"], dtype=np.float64).reshape(2, 2)
         trans = np.asarray(calib_matrix["trans_2"], dtype=np.float64).reshape(2)
         xy = (rot @ pts[:, :2].astype(np.float64).T).T + trans
         pts[:, :2] = xy.astype(np.float32)
+
     if len(pts) == 0:
         img = QImage(64, 64, QImage.Format.Format_RGBA8888)
         img.fill(0)
-        img.save(str(out_png), "PNG")
-        return GridMapResult(str(out_png), -1.6, -1.6, resolution, 64, 64)
+        return img, -1.6, -1.6, float(resolution)
 
-    mask = (pts[:, 2] >= z_min) & (pts[:, 2] <= z_max)
-    obs = pts[mask] if mask.any() else pts
+    floor_pts = pts[pts[:, 2] <= z_max]
+    if len(floor_pts) == 0:
+        floor_pts = pts
+    obs_mask = (pts[:, 2] >= z_min) & (pts[:, 2] <= z_max)
+    obs = pts[obs_mask] if obs_mask.any() else floor_pts
 
-    min_x, min_y = float(pts[:, 0].min()), float(pts[:, 1].min())
-    max_x, max_y = float(pts[:, 0].max()), float(pts[:, 1].max())
+    pad_m = 0.35
+    min_x = float(pts[:, 0].min()) - pad_m
+    min_y = float(pts[:, 1].min()) - pad_m
+    max_x = float(pts[:, 0].max()) + pad_m
+    max_y = float(pts[:, 1].max()) + pad_m
     span_x = max(1.0, max_x - min_x)
     span_y = max(1.0, max_y - min_y)
 
-    # Adapt resolution upward if map spans hundreds of meters so PNG stays fast and sharp
     eff_res = max(float(resolution), span_x / max_dim_px, span_y / max_dim_px)
     w = max(8, min(max_dim_px, int(np.ceil(span_x / eff_res)) + 1))
     h = max(8, min(max_dim_px, int(np.ceil(span_y / eff_res)) + 1))
 
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    # Paint free-floor footprint faintly from all points
-    fx = np.clip(((pts[:, 0] - min_x) / eff_res).astype(np.int32), 0, w - 1)
-    fy = np.clip(h - 1 - ((pts[:, 1] - min_y) / eff_res).astype(np.int32), 0, h - 1)
-    rgba[fy, fx] = (28, 36, 46, 95)
 
-    # Paint obstacle slice in stage teal/white highlight
+    # Walkable floor footprint (excluding ceiling points) with 3x3 gap closure
+    fx = np.clip(((floor_pts[:, 0] - min_x) / eff_res).astype(np.int32), 0, w - 1)
+    fy = np.clip(h - 1 - ((floor_pts[:, 1] - min_y) / eff_res).astype(np.int32), 0, h - 1)
+    floor_mask = np.zeros((h, w), dtype=np.uint8)
+    floor_mask[fy, fx] = 1
+    floor_dilated = _max_filter_3x3(floor_mask)
+    rgba[floor_dilated > 0] = (32, 46, 62, 145)
+
+    # Multi-hit density-weighted obstacle walls with 3x3 morphological thickening
     ox = np.clip(((obs[:, 0] - min_x) / eff_res).astype(np.int32), 0, w - 1)
     oy = np.clip(h - 1 - ((obs[:, 1] - min_y) / eff_res).astype(np.int32), 0, h - 1)
-    rgba[oy, ox] = (86, 212, 198, 225)
+    obs_hits = np.zeros((h, w), dtype=np.int32)
+    np.add.at(obs_hits, (oy, ox), 1)
+    dilated_hits = _max_filter_3x3(obs_hits)
+
+    rgba[(dilated_hits > 0) & (obs_hits == 0)] = (56, 200, 190, 195)
+    rgba[obs_hits == 1] = (94, 234, 212, 240)
+    rgba[obs_hits >= 2] = (196, 255, 246, 255)
 
     img = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
-    img.save(str(out_png), "PNG")
+    return img, min_x, min_y, eff_res
+
+
+def generate_occupancy_grid_png(
+    cloud: PcdPointCloud,
+    out_png: Path,
+    resolution: float = 0.05,
+    z_min: float = 0.15,
+    z_max: float = 2.1,
+    max_dim_px: int = 2048,
+    calib_matrix: dict | None = None,
+    level_tf: Optional[PlaneLevelingTransform] = None,
+) -> GridMapResult:
+    """Project obstacle slice [z_min, z_max] into a dense RGBA PNG grid (leveling floor + optional SVD R/t)."""
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    img, min_x, min_y, eff_res = rasterize_cloud_to_qimage(
+        cloud.points_xyz,
+        resolution=resolution,
+        z_min=z_min,
+        z_max=z_max,
+        max_dim_px=max_dim_px,
+        calib_matrix=calib_matrix,
+        already_leveled=False,
+        level_tf=level_tf,
+    )
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    saved_ok = buf.open(QIODevice.OpenModeFlag.WriteOnly) and img.save(buf, "PNG")
+    buf.close()
+    if saved_ok and ba.size() > 0:
+        out_png.write_bytes(bytes(ba))
+    elif not img.save(str(out_png), "PNG") or not out_png.exists() or out_png.stat().st_size == 0:
+        raise RuntimeError(f"栅格地图 PNG 保存失败: {out_png}")
     return GridMapResult(
         png_path=str(out_png),
         origin_x=min_x,
         origin_y=min_y,
         resolution=eff_res,
-        width_px=w,
-        height_px=h,
+        width_px=img.width(),
+        height_px=img.height(),
     )
+
+
+def is_world_point_blocked(
+    grid_img: Optional[QImage],
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    wx: float,
+    wy: float,
+    clearance_m: float = 0.1,
+) -> bool:
+    """Return True if world point (wx, wy) hits or falls within clearance_m (< 0.1m) of any obstacle pixel."""
+    res = float(resolution or 0.0)
+    if grid_img is None or grid_img.isNull() or res <= 0.0:
+        return False
+    img = grid_img if grid_img.format() == QImage.Format.Format_RGBA8888 else grid_img.convertToFormat(QImage.Format.Format_RGBA8888)
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0:
+        return False
+    clear = max(0.0, float(clearance_m))
+    if wx < origin_x - clear or wx > origin_x + w * res + clear or wy < origin_y - clear or wy > origin_y + h * res + clear:
+        return False
+
+    stride = img.bytesPerLine()
+    raw = np.frombuffer(img.constBits(), dtype=np.uint8, count=h * stride).reshape(h, stride)
+    alpha = raw[:, : w * 4].reshape(h, w, 4)[:, :, 3]
+
+    px_c = (wx - origin_x) / res
+    py_c = (h - 1.0) - (wy - origin_y) / res
+    r_px = int(math.ceil(clear / res)) + 1
+    x0, x1 = max(0, int(math.floor(px_c)) - r_px), min(w, int(math.ceil(px_c)) + r_px + 1)
+    y0, y1 = max(0, int(math.floor(py_c)) - r_px), min(h, int(math.ceil(py_c)) + r_px + 1)
+    if x0 >= x1 or y0 >= y1:
+        return False
+
+    thresh = 235 if bool(np.any(alpha >= 235)) else 180
+    obs_ys, obs_xs = np.nonzero(alpha[y0:y1, x0:x1] >= thresh)
+    if len(obs_xs) == 0:
+        return False
+
+    gx = obs_xs.astype(np.float64) + x0
+    gy = obs_ys.astype(np.float64) + y0
+    x_lo = origin_x + gx * res
+    x_hi = x_lo + res
+    y_lo = origin_y + (h - 1.0 - gy) * res
+    y_hi = y_lo + res
+    dx = np.maximum(0.0, np.maximum(x_lo - wx, wx - x_hi))
+    dy = np.maximum(0.0, np.maximum(y_lo - wy, wy - y_hi))
+    min_dist = float(np.sqrt(dx * dx + dy * dy).min())
+    return min_dist < (clear - 1e-9)

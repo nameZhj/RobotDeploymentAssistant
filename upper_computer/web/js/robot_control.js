@@ -10,6 +10,7 @@
 const RobotControl = {
   // 受控机器人列表: [{ id: 'A', ip: '192.168.50.101', port: 8090 }]
   fleet: [],
+  defaultPort: 8090,
   // 兼容旧代码读取 ID 数组
   get activeRobots() {
     return this.fleet.map(r => r.id);
@@ -19,6 +20,7 @@ const RobotControl = {
   selectedTargets: new Set(),
   // 实时 HTTP 健康状态映射 { A: { online: true, latency_ms: 12.3, authority: 'FREE' } }
   healthMap: {},
+  _notifiedNavFail: {},
 
   // 双轨 5Hz 运控按键状态
   activeTranslationKeys: new Set(),
@@ -29,15 +31,28 @@ const RobotControl = {
   _danceRequestId: 0,
   currentDanceGroups: [],
 
-  ONE_SHOT_KEYS: { '1': 'STAND', '2': 'GAIT', 'x': 'STOP', 'X': 'STOP', '0': 'PASSIVE' },
+  ONE_SHOT_KEYS: { '1': 'STAND', '2': 'GAIT', 'Space': 'STOP', '0': 'PASSIVE' },
   TRANSLATION_KEYS: {
     'w': 'FORWARD,2', 'W': 'FORWARD,2', 's': 'BACKWARD,2', 'S': 'BACKWARD,2',
     'a': 'MOVE_LEFT,2', 'A': 'MOVE_LEFT,2', 'd': 'MOVE_RIGHT,2', 'D': 'MOVE_RIGHT,2'
   },
   ROTATION_KEYS: { 'q': 'TURN_LEFT,1', 'Q': 'TURN_LEFT,1', 'e': 'TURN_RIGHT,1', 'E': 'TURN_RIGHT,1' },
+  teleopTickIntervalMs: 200,
+
+  async syncTeleopConfig() {
+    try {
+      const cfg = await API.getTeleopConfig();
+      if (!cfg || !cfg.success) return;
+      if (cfg.one_shot_keys) this.ONE_SHOT_KEYS = cfg.one_shot_keys;
+      if (cfg.translation_keys) this.TRANSLATION_KEYS = cfg.translation_keys;
+      if (cfg.rotation_keys) this.ROTATION_KEYS = cfg.rotation_keys;
+      if (cfg.tick_interval_ms) this.teleopTickIntervalMs = cfg.tick_interval_ms;
+    } catch (_) {}
+  },
 
   async init() {
     this.loadStoredFleet();
+    this.syncTeleopConfig();
     this.bindEvents();
     this.bindKeyboardListeners();
     this.renderTargetCards();
@@ -52,14 +67,15 @@ const RobotControl = {
   },
 
   _normalizeRobotItem(item) {
+    const defPort = this.defaultPort || 8090;
     if (typeof item === 'string') {
       const id = item.trim().toUpperCase();
-      return id && id !== 'ALL' ? { id, ip: '', port: 8090 } : null;
+      return id && id !== 'ALL' ? { id, ip: '', port: defPort } : null;
     }
     if (item && typeof item === 'object' && item.id) {
       const id = String(item.id).trim().toUpperCase();
       if (!id || id === 'ALL') return null;
-      return { id, ip: String(item.ip || '').trim(), port: parseInt(item.port, 10) || 8090 };
+      return { id, ip: String(item.ip || '').trim(), port: parseInt(item.port, 10) || defPort };
     }
     return null;
   },
@@ -92,17 +108,22 @@ const RobotControl = {
     try {
       if (typeof API === 'undefined' || typeof API.getFleet !== 'function') return;
       const res = await API.getFleet();
-      if (res && res.success && Array.isArray(res.robots)) {
-        if (res.robots.length > 0) {
-          this.fleet = res.robots.map(x => this._normalizeRobotItem(x)).filter(Boolean);
-          if (Array.isArray(res.selected) && res.selected.length > 0) {
-            this.selectedTargets = new Set(res.selected);
-          } else {
-            this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+      if (res && res.success) {
+        if (res.default_port) {
+          this.defaultPort = parseInt(res.default_port, 10) || 8090;
+        }
+        if (Array.isArray(res.robots)) {
+          if (res.robots.length > 0) {
+            this.fleet = res.robots.map(x => this._normalizeRobotItem(x)).filter(Boolean);
+            if (Array.isArray(res.selected) && res.selected.length > 0) {
+              this.selectedTargets = new Set(res.selected);
+            } else {
+              this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+            }
+            this._persistLocalOnly();
+          } else if (this.fleet.length > 0) {
+            API.saveFleet(this.fleet, Array.from(this.selectedTargets)).catch(() => {});
           }
-          this._persistLocalOnly();
-        } else if (this.fleet.length > 0) {
-          API.saveFleet(this.fleet, Array.from(this.selectedTargets)).catch(() => {});
         }
       }
     } catch (e) {
@@ -128,14 +149,76 @@ const RobotControl = {
 
   getTargetsMap() {
     const map = {};
-    this.fleet.forEach(r => { map[r.id] = { ip: r.ip, port: r.port || 8090 }; });
+    const defPort = this.defaultPort || 8090;
+    this.fleet.forEach(r => { map[r.id] = { ip: r.ip, port: r.port || defPort }; });
     return map;
   },
 
-  upsertRobotEndpoint(id, ip, port = 8090) {
+  _applyBackendFleetSync(fleetList, reboundMap) {
+    let changed = false;
+    const defPort = this.defaultPort || 8090;
+    if (Array.isArray(fleetList) && fleetList.length > 0) {
+      const byId = new Map();
+      fleetList.map(x => this._normalizeRobotItem(x)).filter(Boolean).forEach(r => byId.set(r.id, r));
+      const nextFleet = [];
+      this.fleet.forEach(localRobot => {
+        const remote = byId.get(localRobot.id);
+        if (!remote) {
+          this.selectedTargets.delete(localRobot.id);
+          delete this.healthMap[localRobot.id];
+          changed = true;
+          return;
+        }
+        const remoteIp = remote.ip || '';
+        const remotePort = remote.port || defPort;
+        if (remoteIp !== (localRobot.ip || '') || remotePort !== (localRobot.port || defPort)) {
+          localRobot.ip = remoteIp;
+          localRobot.port = remotePort;
+          changed = true;
+        }
+        nextFleet.push(localRobot);
+      });
+      if (nextFleet.length !== this.fleet.length) {
+        this.fleet = nextFleet;
+      }
+      byId.forEach((remote, rid) => {
+        if (!this.fleet.some(r => r.id === rid)) {
+          this.fleet.push({ id: rid, ip: remote.ip || '', port: remote.port || defPort });
+          changed = true;
+        }
+      });
+    }
+    if (reboundMap && typeof reboundMap === 'object') {
+      Object.entries(reboundMap).forEach(([rid, meta]) => {
+        if (!meta || !meta.ip) return;
+        const target = this.fleet.find(r => r.id === rid);
+        if (target) {
+          const metaPort = meta.port || defPort;
+          if (target.ip !== meta.ip || (target.port || defPort) !== metaPort) {
+            target.ip = meta.ip;
+            target.port = metaPort;
+            changed = true;
+          }
+          this.logTerminal('rx', `[HTTP SYNC] 已自动同步 Robot ${rid} 当前 Wi-Fi IP: ${meta.ip}:${metaPort}`);
+        }
+      });
+    }
+    if (changed) {
+      if (this.fleet.length > 0 && this.getEffectiveSelectedRobots().length === 0) {
+        this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+      }
+      this._persistLocalOnly();
+      this.renderTargetCards();
+      this.updateNavbarHttpStatus();
+      if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
+    }
+    return changed;
+  },
+
+  upsertRobotEndpoint(id, ip, port = null) {
     const cleanId = String(id || 'A').trim().toUpperCase();
     const cleanIp = String(ip || '').trim();
-    const usePort = parseInt(port, 10) || 8090;
+    const usePort = parseInt(port, 10) || this.defaultPort || 8090;
     const existing = this.fleet.find(r => r.id === cleanId);
     if (existing) {
       existing.ip = cleanIp;
@@ -146,7 +229,43 @@ const RobotControl = {
     }
     this.saveStoredFleet();
     this.renderTargetCards();
+    this.updateNavbarHttpStatus();
     this.refreshFleetHealth(false);
+  },
+
+  async updateRobotEndpoint(oldId, newId, ip, port = null) {
+    const cleanNew = String(newId || '').trim().toUpperCase();
+    const cleanOld = oldId ? String(oldId).trim().toUpperCase() : null;
+    const cleanIp = String(ip || '').trim();
+    const usePort = parseInt(port, 10) || this.defaultPort || 8090;
+    if (!cleanNew) return;
+
+    if (cleanOld) {
+      const target = this.fleet.find(r => r.id === cleanOld);
+      if (target) {
+        target.id = cleanNew;
+        target.ip = cleanIp;
+        target.port = usePort;
+        if (cleanOld !== cleanNew) {
+          if (this.selectedTargets.has(cleanOld)) {
+            this.selectedTargets.delete(cleanOld);
+            this.selectedTargets.add(cleanNew);
+          }
+          if (this.healthMap[cleanOld]) {
+            this.healthMap[cleanNew] = this.healthMap[cleanOld];
+            delete this.healthMap[cleanOld];
+          }
+        }
+        this.saveStoredFleet();
+        this.renderTargetCards();
+        this.updateNavbarHttpStatus();
+        await this.refreshFleetHealth(false);
+        return;
+      }
+    }
+
+    this.upsertRobotEndpoint(cleanNew, cleanIp, usePort);
+    API.bindHttpRobot(cleanNew, cleanIp, usePort).catch(() => {});
   },
 
   bindEvents() {
@@ -155,12 +274,6 @@ const RobotControl = {
 
     const btnAddRobot = document.getElementById('btn-add-robot-action');
     if (btnAddRobot) btnAddRobot.addEventListener('click', () => this.openAddRobotModal());
-
-    const btnScanLan = document.getElementById('btn-scan-http-robots');
-    if (btnScanLan) btnScanLan.addEventListener('click', () => this.scanLanRobots());
-
-    const btnProbeMotion = document.getElementById('btn-probe-motion-action');
-    if (btnProbeMotion) btnProbeMotion.addEventListener('click', () => this.probeSelectedMotion());
 
     this.bindModalEvents();
 
@@ -208,25 +321,26 @@ const RobotControl = {
   async scanLanRobots() {
     const btn = document.getElementById('btn-scan-http-robots');
     if (btn) btn.disabled = true;
-    this.logTerminal('system', '[HTTP SCAN] 正在并发扫描 Wi-Fi 局域网中在线的下位机 HTTP 服务 (端口 8090)...');
+    const defPort = this.defaultPort || 8090;
+    this.logTerminal('system', `[HTTP SCAN] 正在并发扫描 Wi-Fi 局域网中在线的下位机 HTTP 服务 (端口 ${defPort})...`);
     try {
-      const res = await API.scanLanHttpRobots('', 8090);
+      const res = await API.scanLanHttpRobots('', defPort);
       const devices = (res && Array.isArray(res.devices)) ? res.devices : [];
       if (devices.length === 0) {
-        this.logTerminal('error', `[HTTP SCAN] 未在网段 ${res?.subnet || '局域网'} 发现运行下位机 HTTP(8090) 的机器人，请确认已连入同一 Wi-Fi 或手动添加 IP。`);
-        if (typeof showToast === 'function') showToast('未扫描到在线 Wi-Fi HTTP 机器人，可点击「+ 添加机器人」手动填入 IP', 'warning');
+        this.logTerminal('error', `[HTTP SCAN] 未在网段 ${res?.subnet || '局域网'} 发现运行下位机 HTTP(${defPort}) 的机器人，请确认已连入同一 Wi-Fi 或手动添加 IP。`);
+        if (typeof showToast === 'function') showToast('未发现附近在线机器人，请手动添加设备', 'warning');
       } else {
         let added = 0;
         devices.forEach(dev => {
           const rid = (dev.robot_id && dev.robot_id !== 'UNCONFIGURED') ? dev.robot_id : this.getNextSuggestedId();
           const exists = this.fleet.find(r => r.ip === dev.ip);
           if (!exists) {
-            this.fleet.push({ id: rid, ip: dev.ip, port: dev.port || 8090 });
+            this.fleet.push({ id: rid, ip: dev.ip, port: dev.port || defPort });
             added++;
           } else {
-            exists.port = dev.port || 8090;
+            exists.port = dev.port || defPort;
           }
-          this.healthMap[exists ? exists.id : rid] = { online: true, ip: dev.ip, port: dev.port || 8090, authority: dev.authority };
+          this.healthMap[exists ? exists.id : rid] = { online: true, ip: dev.ip, port: dev.port || defPort, authority: dev.authority };
         });
         if (this.fleet.length === 1) this.selectedTargets = new Set([this.fleet[0].id]);
         else if (this.selectedTargets.size === 0 && this.fleet.length > 0) this.selectedTargets = new Set(['ALL']);
@@ -305,7 +419,7 @@ const RobotControl = {
 
     this.validateInputId(false);
     if (inputField) inputField.value = this.getNextSuggestedId();
-    if (ipField && !ipField.value.trim()) ipField.value = `192.168.50.${101 + this.fleet.length}`;
+    if (ipField) ipField.value = '';
 
     if (chipsContainer) {
       chipsContainer.innerHTML = '';
@@ -354,7 +468,8 @@ const RobotControl = {
     }
     const cleanId = valResult.cleanId;
     const ip = ipField ? ipField.value.trim() : '';
-    const port = portField ? (parseInt(portField.value, 10) || 8090) : 8090;
+    const defPort = this.defaultPort || 8090;
+    const port = portField ? (parseInt(portField.value, 10) || defPort) : defPort;
     if (!ip) {
       if (typeof showToast === 'function') showToast('请输入机器人 Wi-Fi 局域网 IP 地址', 'warning');
       if (ipField) ipField.focus();
@@ -374,6 +489,7 @@ const RobotControl = {
     this.closeAddRobotModal();
     inputField.value = '';
     this.renderTargetCards();
+    this.updateNavbarHttpStatus();
     this.logTerminal('system', `[HTTP FLEET] 已添加机器人 [${cleanId}] -> http://${ip}:${port}`);
     await this.refreshFleetHealth(false);
     if (isFirst) {
@@ -392,6 +508,7 @@ const RobotControl = {
   removeRobot(robotId) {
     this.fleet = this.fleet.filter(r => r.id !== robotId);
     delete this.healthMap[robotId];
+    delete this._notifiedNavFail[robotId];
     this.saveStoredFleet();
 
     this.selectedTargets.delete(robotId);
@@ -434,7 +551,7 @@ const RobotControl = {
 
   toggleSelectAll() {
     if (this.fleet.length === 0) {
-      this.logTerminal('system', '[TARGET] 当前尚未添加机器人，请先点击「+ 添加机器人」或「🔍 扫描局域网」');
+      this.logTerminal('system', '[TARGET] 当前尚未添加机器人，请先点击「➕ 添加机器人」');
       return;
     }
     const effective = this.getEffectiveSelectedRobots();
@@ -465,17 +582,14 @@ const RobotControl = {
     if (this.fleet.length === 0) return '暂无机器人 (请先添加)';
     const eff = this.getEffectiveSelectedRobots();
     if (eff.length === 0) return '未选择机器 (请点击卡片勾选)';
-    if (eff.length === 1) {
-      const r = this.fleet.find(x => x.id === eff[0]);
-      return `Robot ${eff[0]} (${r?.ip || '未配IP'})`;
-    }
+    if (eff.length === 1) return `Robot ${eff[0]}`;
     if (eff.length === this.fleet.length) return `全选 [${eff.join(',')}] (共 ${eff.length} 台)`;
     return `多选 [${eff.join(',')}] (共 ${eff.length} 台)`;
   },
 
   getCommandPrefixText() {
     const eff = this.getEffectiveSelectedRobots();
-    return eff.length === 0 ? 'HTTP|' : `${eff.join(',')}|`;
+    return eff.length === 0 ? 'ALL|' : `${eff.join(',')}|`;
   },
 
   renderTargetCards() {
@@ -488,7 +602,7 @@ const RobotControl = {
       emptyDiv.className = 'empty-fleet-hint';
       emptyDiv.innerHTML = `
         <div class="empty-fleet-title">暂无在线机器人</div>
-        <div class="empty-fleet-desc">点击右上角扫描或添加设备</div>
+        <div class="empty-fleet-desc">点击扫描、添加机器人，或在运维中心管理设备</div>
       `;
       container.appendChild(emptyDiv);
       const btnSelectAll = document.getElementById('btn-select-all-action');
@@ -496,7 +610,8 @@ const RobotControl = {
       const summaryEl = document.getElementById('ctrl-selected-summary');
       if (summaryEl) summaryEl.textContent = '已选: 无';
       const prefixEl = document.getElementById('ctrl-active-target-prefix');
-      if (prefixEl) prefixEl.textContent = 'HTTP|';
+      if (prefixEl) prefixEl.textContent = 'ALL|';
+      if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
       return;
     }
 
@@ -507,7 +622,7 @@ const RobotControl = {
       const robotId = robot.id;
       const isSelected = effective.includes(robotId);
       const h = this.healthMap[robotId];
-      const onlineTag = h ? (h.online ? `🟢 ${h.latency_ms ?? 0}ms` : '🔴 离线') : '⚪ 检测中';
+      const onlineTag = h ? (h.online ? '🟢 已连接' : '🔴 未连接') : '⚪ 检测中';
 
       const card = document.createElement('div');
       card.className = `target-card ${isSelected ? 'active' : ''} ${h?.safety_locked ? 'safety-locked' : ''}`.trim();
@@ -525,7 +640,7 @@ const RobotControl = {
       checkbox.addEventListener('click', (e) => { e.stopPropagation(); this.handleCardClick(robotId, true); });
 
       const labelSpan = document.createElement('span');
-      labelSpan.textContent = `Robot ${robotId}`;
+      labelSpan.textContent = '机器人';
       badge.appendChild(checkbox);
       badge.appendChild(labelSpan);
       topBar.appendChild(badge);
@@ -539,8 +654,8 @@ const RobotControl = {
 
       const idDiv = document.createElement('div');
       idDiv.className = 'target-id';
-      idDiv.style.fontSize = '1.05rem';
-      idDiv.textContent = robot.ip ? `${robot.ip}:${robot.port || 8090}` : `T ${robotId} (未配IP)`;
+      idDiv.style.fontSize = '1.15rem';
+      idDiv.textContent = `Robot ${robotId}`;
 
       const desc = document.createElement('div');
       desc.className = 'target-desc';
@@ -553,44 +668,25 @@ const RobotControl = {
       if (h && h.online) {
         const stateRow = document.createElement('div');
         stateRow.className = 'robot-state-row';
-        const modeTxt = h.active_dance ? `💃 ${h.active_dance}` : (h.motion_state || '');
+        const modeTxt = this._formatMotionStateCn(h.motion_state, h.active_dance);
         if (modeTxt) {
           const p = document.createElement('span');
           if (h.safety_locked) {
             p.className = 'fault-pill fatal';
           } else {
-            const modeCls = ['GAIT', 'STAND'].includes(h.motion_state) ? 'ok' : '';
+            const modeCls = ['GAIT', 'NAV_ACTIVE', 'STAND', 'STANDING'].includes(h.motion_state) ? 'ok' : '';
             p.className = `state-pill ${modeCls}`.trim();
           }
           p.textContent = modeTxt;
           stateRow.appendChild(p);
         }
-        if (h.nav_input) {
-          const np = document.createElement('span');
-          np.className = `state-pill ${['READY', 'ACTIVE'].includes(h.nav_input) ? 'ok' : ''}`.trim();
-          np.textContent = h.nav_input;
-          stateRow.appendChild(np);
-        }
-        if (h.nav_status === 'FAILED') {
-          const nfp = document.createElement('span');
-          nfp.className = 'fault-pill fatal';
-          nfp.textContent = `NAV:${h.nav_reason || 'FAILED'}`;
-          stateRow.appendChild(nfp);
-        }
-        if (h.motion_udp_enabled) {
-          const up = document.createElement('span');
-          const reach = h.motion_udp && h.motion_udp.reachable === true;
-          up.className = `state-pill ${reach ? 'ok' : 'warn'}`;
-          up.textContent = reach ? 'UDP✓' : 'UDP✕';
-          stateRow.appendChild(up);
-        }
-        (h.active_faults || []).forEach(f => {
+        const hasBlockingFault = (h.active_faults || []).some(f => f && (f.level === 'ERROR' || f.level === 'FATAL'));
+        if (h.safety_locked || hasBlockingFault) {
           const fp = document.createElement('span');
-          const fatal = f.level === 'ERROR' || f.level === 'FATAL';
-          fp.className = `fault-pill ${fatal ? 'fatal' : 'warn'}`;
-          fp.textContent = f.code || f.level || 'FAULT';
+          fp.className = 'fault-pill fatal';
+          fp.textContent = '异常告警';
           stateRow.appendChild(fp);
-        });
+        }
         if (stateRow.children.length > 0) card.appendChild(stateRow);
       }
 
@@ -608,6 +704,7 @@ const RobotControl = {
     if (summaryEl) summaryEl.textContent = `已选: ${this.getSelectionSummaryText()}`;
     const prefixEl = document.getElementById('ctrl-active-target-prefix');
     if (prefixEl) prefixEl.textContent = this.getCommandPrefixText();
+    if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
   },
 
   async probeSelectedMotion() {
@@ -646,16 +743,21 @@ const RobotControl = {
         if (!prevCodes.has(code)) {
           const fatal = lvl === 'FATAL' || lvl === 'ERROR';
           this.logTerminal(fatal ? 'error' : 'system', `[FAULT ${tid}] ${lvl}:${code}`);
-          if (fatal && typeof showToast === 'function') showToast(`Robot ${tid} ${lvl}: ${code}`, 'error');
+          if (fatal && typeof showToast === 'function') showToast(`机器人 ${tid} 发生异常，请查看日志监视器`, 'error');
         }
       });
       prevCodes.forEach((_lvl, code) => {
         if (!nextCodes.has(code)) this.logTerminal('rx', `[FAULT CLEAR ${tid}] ${code} 已清除`);
       });
-      if (cur.nav_status === 'FAILED' && (prev?.nav_status !== 'FAILED' || prev?.nav_reason !== cur.nav_reason)) {
+      if (cur.nav_status === 'FAILED') {
         const reason = cur.nav_reason || 'FAILED';
-        this.logTerminal('error', `[NAV FAIL ${tid}] ${reason}`);
-        if (reason === 'LOC_LOST' && typeof showToast === 'function') showToast(`Robot ${tid} 定位丢失 (LOC_LOST)`, 'error');
+        if (this._notifiedNavFail[tid] !== reason) {
+          this._notifiedNavFail[tid] = reason;
+          this.logTerminal('error', `[NAV FAIL ${tid}] ${reason}`);
+          if (reason === 'LOC_LOST' && typeof showToast === 'function') showToast(`机器人 ${tid} 定位丢失，请前往表演监测重定位`, 'error');
+        }
+      } else if ((cur.nav_status && cur.nav_status !== 'FAILED') || ['READY', 'ACTIVE'].includes(cur.nav_input)) {
+        delete this._notifiedNavFail[tid];
       }
     });
   },
@@ -672,7 +774,16 @@ const RobotControl = {
   startHttpHealthMonitor() {
     if (this.healthPollTimer) clearInterval(this.healthPollTimer);
     this.healthPollTimer = setInterval(() => {
-      if (this.fleet.length > 0) this.refreshFleetHealth(true);
+      if (this.fleet.length > 0) {
+        this.refreshFleetHealth(true);
+      } else {
+        this.syncFleetFromBackend().then(() => {
+          if (this.fleet.length > 0) {
+            this.renderTargetCards();
+            this.refreshFleetHealth(true);
+          }
+        });
+      }
     }, 4000);
   },
 
@@ -684,11 +795,15 @@ const RobotControl = {
     try {
       const res = await API.checkHttpHealth(this.fleet);
       if (res && res.robots) {
+        const reboundUpdated = this._applyBackendFleetSync(res.fleet, res.rebound);
         const prevMap = this.healthMap || {};
         this.healthMap = res.robots;
         this._diffHealthChanges(prevMap, res.robots);
         this.renderTargetCards();
         this.updateNavbarHttpStatus();
+        if (reboundUpdated && (!Array.isArray(this.currentDanceGroups) || this.currentDanceGroups.length === 0)) {
+          this.fetchAndRenderDanceList(false);
+        }
         if (!silent) {
           this.logTerminal('system', `[HTTP HEALTH] 局域网在线检测完成: ${res.online_count}/${res.total_count} 台在线`);
         }
@@ -704,21 +819,41 @@ const RobotControl = {
     if (!statusBadge || !statusText) return;
     if (this.fleet.length === 0) {
       statusBadge.className = 'status-badge disconnected';
-      statusText.textContent = 'HTTP 待添加';
+      statusText.textContent = '未连接';
       return;
     }
     const onlineCnt = Object.values(this.healthMap).filter(h => h && h.online).length;
     if (onlineCnt > 0) {
       statusBadge.className = 'status-badge connected';
-      statusText.textContent = `HTTP 在线 (${onlineCnt}/${this.fleet.length})`;
+      statusText.textContent = onlineCnt === this.fleet.length ? '已连接' : `已连接 (${onlineCnt}/${this.fleet.length})`;
     } else {
       statusBadge.className = 'status-badge disconnected';
-      statusText.textContent = `HTTP 离线 (0/${this.fleet.length})`;
+      statusText.textContent = '未连接';
     }
   },
 
+  _formatMotionStateCn(motionState, activeDance) {
+    if (activeDance) return `💃 ${activeDance}`;
+    const map = {
+      PASSIVE: '已卸力', STAND: '站立中', STANDING: '站立中',
+      GAIT: '步态就绪', NAV_ACTIVE: '导航步态', DANCE: '舞蹈中', DANCING: '舞蹈中',
+      ESTOP: '已急停', FAULT: '异常锁定', MANUAL_OVERRIDE: '手柄接管'
+    };
+    const key = String(motionState || '').trim().toUpperCase();
+    return map[key] || (key || '');
+  },
+
+  _formatDanceLabel(item) {
+    const raw = String((item && item.name) || '').trim();
+    if (/[\u4e00-\u9fff]/.test(raw)) {
+      const cleaned = raw.replace(/\s*[（(][A-Za-z0-9_,\-\s]+[)）]\s*$/g, '').trim();
+      return cleaned || raw;
+    }
+    return raw || String((item && (item.short_code || item.alias)) || '').trim();
+  },
+
   // --- 纯 Wi-Fi 局域网 HTTP 指令下发 ---
-  async sendCommand(commandStr) {
+  async sendCommand(commandStr, silent = false, exitNav = false) {
     if (!commandStr) return;
     const command = commandStr.trim().toUpperCase();
     const effective = this.getEffectiveSelectedRobots();
@@ -727,19 +862,21 @@ const RobotControl = {
       return;
     }
     const target = effective.join(',');
+    const head = command.split(',')[0];
+    const shouldExitNav = !!exitNav || head === 'STAND' || head === 'GAIT';
     try {
-      const res = await API.sendHttpCommand(target, command, '', null, this.getTargetsMap());
+      const res = await API.sendHttpCommand(target, command, '', null, this.getTargetsMap(), silent, shouldExitNav);
       if (res && res.success) {
         const list = Array.isArray(res.results) ? res.results : [];
         const hasReserved = list.some(r => r?.data?.execution_mode === 'RESERVED_SLOT');
-        const tag = hasReserved ? ' [RESERVED_SLOT·待DDS挂载]' : '';
+        const exitedNav = list.some(r => r?.data?.nav_exited);
+        const tag = (hasReserved ? ' [RESERVED_SLOT·待DDS挂载]' : '') + (exitedNav ? ' [已退出导航进入遥控模式]' : '');
         if (res.all_ok === false && list.length > 0) {
           list.filter(r => r.ok).forEach(r => this.logTerminal('tx', `[HTTP TX] ${r.target}|${command} -> ${r.msg}`));
           list.filter(r => !r.ok).forEach(r => this.logTerminal('error', `[HTTP REJECT] ${r.target}|${command} -> ${r.msg}`));
         } else {
           this.logTerminal('tx', `[HTTP TX] ${target}|${command}${tag} -> ${res.msg || 'OK'}`);
         }
-        const head = command.split(',')[0];
         if (['STAND', 'GAIT', 'PASSIVE', 'STOP', 'EMERGENCY', 'RELEASE', 'DANCE'].includes(head)) {
           this.scheduleHealthRefresh(350);
         }
@@ -755,17 +892,17 @@ const RobotControl = {
   tickMovementLoop() {
     if (this.activeTranslationKeys.size > 0) {
       const k = Array.from(this.activeTranslationKeys).pop();
-      if (this.TRANSLATION_KEYS[k]) this.sendCommand(this.TRANSLATION_KEYS[k]);
+      if (this.TRANSLATION_KEYS[k]) this.sendCommand(this.TRANSLATION_KEYS[k], true);
     }
     if (this.activeRotationKeys.size > 0) {
       const k = Array.from(this.activeRotationKeys).pop();
-      if (this.ROTATION_KEYS[k]) this.sendCommand(this.ROTATION_KEYS[k]);
+      if (this.ROTATION_KEYS[k]) this.sendCommand(this.ROTATION_KEYS[k], true);
     }
   },
 
   startMovementTimerIfNeeded() {
     this.tickMovementLoop();
-    if (!this.movementTimer) this.movementTimer = setInterval(() => this.tickMovementLoop(), 200);
+    if (!this.movementTimer) this.movementTimer = setInterval(() => this.tickMovementLoop(), this.teleopTickIntervalMs || 200);
   },
 
   stopMovementTimerIfEmpty() {
@@ -776,36 +913,53 @@ const RobotControl = {
         if (key && (this.TRANSLATION_KEYS[key] || this.ROTATION_KEYS[key])) btn.classList.remove('key-active');
       });
       this.logTerminal('system', '[MOVEMENT] 松开移动/转向按键，通过 HTTP 下发停止指令 (STOP)');
-      this.sendStopCommand(false);
+      this.sendStopCommand(false, true);
     }
   },
 
-  clearAllMovement() {
+  clearAllMovement(sendStop = true) {
     this.activeTranslationKeys.clear();
     this.activeRotationKeys.clear();
     if (this.movementTimer) { clearInterval(this.movementTimer); this.movementTimer = null; }
-    this.sendStopCommand(false);
+    document.querySelectorAll('.tab-robot-control .btn-cmd').forEach(btn => {
+      const key = btn.getAttribute('data-key');
+      if (key && (this.TRANSLATION_KEYS[key] || this.ROTATION_KEYS[key])) btn.classList.remove('key-active');
+    });
+    if (sendStop) this.sendStopCommand(false, true);
   },
 
-  // W-10: 停止/急停统一改走结构化端点 /api/http/stop（emergency 标志位），不再用自由文本 'STOP' 指令。
-  // 该端点不接受 targets_map，多目标时逐台下发。
-  async sendStopCommand(emergency = false) {
+  // W-10: 软停发送 /api/http/stop (emergency=false)；空格/按钮急停先发送 STOP 再紧接着发送 STAND
+  async sendStopCommand(emergency = false, silent = false) {
     const effective = this.getEffectiveSelectedRobots();
     if (effective.length === 0) {
-      this.logTerminal('error', `[HTTP WARN] 未选中任何受控目标！请先添加或勾选机器人（拟下发: ${emergency ? '急停' : '停止'}）`);
+      this.logTerminal('error', `[HTTP WARN] 未选中任何受控目标！请先添加或勾选机器人（拟下发: ${emergency ? '急停 STOP→STAND' : '停止'}）`);
       return;
     }
     const tmap = this.getTargetsMap();
-    const results = await Promise.all(effective.map(async (tid) => {
+    await Promise.all(effective.map(async (tid) => {
       const ep = tmap && tmap[tid] ? tmap[tid] : {};
       try {
-        const res = await API.stopHttpRobot(tid, emergency, ep.ip || '', ep.port || null);
-        return { target: tid, ok: !!(res && res.success), msg: (res && res.msg) ? res.msg : (res && res.success ? 'OK' : '下位机 HTTP 不可达') };
+        const stopRes = await API.stopHttpRobot(tid, emergency, ep.ip || '', ep.port || null, silent);
+        const stopOk = !!(stopRes && stopRes.success);
+        const stopMsg = (stopRes && stopRes.msg) ? stopRes.msg : (stopOk ? 'OK' : '下位机 HTTP 不可达');
+        if (!emergency) {
+          this.logTerminal(stopOk ? 'tx' : 'error', `[HTTP STOP] ${tid} -> ${stopMsg}`);
+          return;
+        }
+        this.logTerminal(stopOk ? 'tx' : 'error', `[HTTP ESTOP 1/2 STOP] ${tid} -> ${stopMsg}`);
+        const reachable = !!(stopRes && (stopRes.success || stopRes.status_code));
+        if (!reachable) {
+          this.logTerminal('error', `[HTTP ESTOP 2/2 STAND] ${tid} -> 已跳过（下位机 HTTP 不可达）`);
+          return;
+        }
+        const standRes = await API.sendHttpCommand(tid, 'STAND', ep.ip || '', ep.port || null);
+        const standOk = !!(standRes && standRes.success);
+        const standMsg = (standRes && standRes.msg) ? standRes.msg : (standOk ? 'OK' : '下位机 HTTP 不可达');
+        this.logTerminal(standOk ? 'tx' : 'error', `[HTTP ESTOP 2/2 STAND] ${tid} -> ${standMsg}`);
       } catch (e) {
-        return { target: tid, ok: false, msg: e.message || String(e) };
+        this.logTerminal('error', `[HTTP ${emergency ? 'ESTOP' : 'STOP'}] ${tid} -> ${e.message || String(e)}`);
       }
     }));
-    results.forEach(r => this.logTerminal(r.ok ? 'tx' : 'error', `[HTTP ${emergency ? 'ESTOP' : 'STOP'}] ${r.target} -> ${r.msg}`));
     this.scheduleHealthRefresh(350);
   },
 
@@ -839,8 +993,12 @@ const RobotControl = {
         btn.addEventListener('click', () => {
           if (cmd) {
             // W-10: 停止/急停按钮 (data-cmd="STOP") 改走结构化端点 /api/http/stop (emergency=true)
-            if (cmd === 'STOP') this.sendStopCommand(true);
-            else this.sendCommand(cmd);
+            if (cmd === 'STOP') {
+              this.clearAllMovement(false);
+              this.sendStopCommand(true);
+            } else {
+              this.sendCommand(cmd);
+            }
             btn.classList.add('key-active');
             setTimeout(() => btn.classList.remove('key-active'), 200);
           }
@@ -852,7 +1010,8 @@ const RobotControl = {
   bindKeyboardListeners() {
     document.addEventListener('keydown', (e) => {
       if (App.activeTab !== 'tab-robot-control') return;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+      const activeEl = document.activeElement;
+      if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
       if (e.ctrlKey && !e.shiftKey && !e.altKey) {
         if (['a', '0', 'g', '`'].includes(e.key.toLowerCase())) { e.preventDefault(); this.selectAll(); return; }
         const num = parseInt(e.key, 10);
@@ -862,28 +1021,39 @@ const RobotControl = {
           return;
         }
       }
-      const k = e.key;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar';
+      const k = isSpace ? 'Space' : (e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key);
       if (this.TRANSLATION_KEYS[k]) { e.preventDefault(); if (e.repeat) return; this.activeTranslationKeys.add(k); this.highlightBtn(k); this.startMovementTimerIfNeeded(); return; }
       if (this.ROTATION_KEYS[k]) { e.preventDefault(); if (e.repeat) return; this.activeRotationKeys.add(k); this.highlightBtn(k); this.startMovementTimerIfNeeded(); return; }
       if (this.ONE_SHOT_KEYS[k]) {
         e.preventDefault();
         if (e.repeat) return;
-        // W-10: X 键急停 (ONE_SHOT 'STOP') 改走结构化端点 /api/http/stop (emergency=true)
-        if (this.ONE_SHOT_KEYS[k] === 'STOP') this.sendStopCommand(true);
-        else this.sendCommand(this.ONE_SHOT_KEYS[k]);
+        // W-10: 空格键 (Space) 急停 (ONE_SHOT 'STOP') 改走结构化端点 /api/http/stop (emergency=true)
+        if (this.ONE_SHOT_KEYS[k] === 'STOP') {
+          this.clearAllMovement(false);
+          this.sendStopCommand(true);
+        } else {
+          this.sendCommand(this.ONE_SHOT_KEYS[k]);
+        }
         this.highlightBtn(k);
       }
     });
     document.addEventListener('keyup', (e) => {
       if (App.activeTab !== 'tab-robot-control') return;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
-      const k = e.key;
+      const activeEl = document.activeElement;
+      if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
+      const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar';
+      const k = isSpace ? 'Space' : (e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key);
       if (this.TRANSLATION_KEYS[k] || this.ROTATION_KEYS[k]) {
         e.preventDefault();
         this.activeTranslationKeys.delete(k);
         this.activeRotationKeys.delete(k);
         this.unhighlightBtn(k);
         this.stopMovementTimerIfEmpty();
+      } else if (this.ONE_SHOT_KEYS[k]) {
+        e.preventDefault();
+        this.unhighlightBtn(k);
       }
     });
     window.addEventListener('blur', () => {
@@ -934,11 +1104,14 @@ const RobotControl = {
 
     const reqId = ++this._danceRequestId;
     this.renderLoadingState(targetStr);
-    if (countTag) countTag.textContent = `HTTP 正在拉取 [${targetStr}] 动作...`;
+    if (countTag) countTag.textContent = `正在同步 [${targetStr}] 动作...`;
 
     try {
       const res = await API.getHttpDanceList(targetStr, this.getTargetsMap());
       if (reqId !== this._danceRequestId) return;
+      if (res && this._applyBackendFleetSync(res.fleet, res.rebound)) {
+        this.renderTargetCards();
+      }
       if (res && res.success && Array.isArray(res.groups) && res.groups.length > 0) {
         this.currentDanceGroups = res.groups;
         const total = res.total_count || res.groups.reduce((acc, g) => acc + (g.items ? g.items.length : 0), 0);
@@ -951,11 +1124,12 @@ const RobotControl = {
         this.renderNoCommonDancesState(targetStr, res.per_robot_counts);
         return;
       }
-      this.renderNoDataState(targetStr, res?.msg || '下位机 HTTP 不可达');
+      this.logTerminal('error', `[动作同步] [${targetStr}] ${res?.msg || '网络连接失败'}`);
+      this.renderNoDataState(targetStr, '', true);
     } catch (e) {
       if (reqId !== this._danceRequestId) return;
       this.logTerminal('error', `[HTTP DANCE] 动作列表拉取异常: ${e.message || e}`);
-      this.renderNoDataState(targetStr, e.message || String(e));
+      this.renderNoDataState(targetStr, '', true);
     }
   },
 
@@ -1000,20 +1174,18 @@ const RobotControl = {
       </div>`;
   },
 
-  renderNoDataState(targetStr, reason = '') {
+  renderNoDataState(targetStr, reason = '', alreadyLogged = false) {
+    if (reason && !alreadyLogged) {
+      this.logTerminal('error', `[动作同步] [${targetStr}] ${reason}`);
+    }
     const container = document.getElementById('ctrl-dance-scroll-container');
     const countTag = document.getElementById('ctrl-dance-count-tag');
-    if (countTag) countTag.textContent = `[${targetStr}] 未就绪`;
+    if (countTag) countTag.textContent = '网络连接失败';
     if (!container) return;
-    // W-6: reason 来自服务端响应/异常消息，必须转义后才能插入 innerHTML
-    const safeReason = window.escapeHtml ? escapeHtml(reason) : String(reason || '');
     container.innerHTML = `
       <div class="dance-status-card">
         <div class="dance-status-icon">📡</div>
-        <div class="dance-status-title">未获取到 [${escapeHtml(targetStr)}] 动作列表</div>
-        <div class="dance-status-desc">
-          ${safeReason ? `${safeReason} · ` : ''}请检查局域网连通性与下位机服务状态。
-        </div>
+        <div class="dance-status-title">网络连接失败</div>
       </div>`;
   },
 
@@ -1038,10 +1210,12 @@ const RobotControl = {
         const btn = document.createElement('button');
         btn.className = 'btn-cmd btn-dance';
         btn.setAttribute('data-cmd', item.cmd || `DANCE,${item.alias}`);
-        btn.title = `${item.name} (${item.alias}) - HTTP 目标: ${targetStr}`;
-        btn.innerHTML = `<span class="dance-title"></span><span class="dance-code"></span>`;
-        btn.querySelector('.dance-title').textContent = item.name;
-        btn.querySelector('.dance-code').textContent = item.short_code || item.alias;
+        const label = this._formatDanceLabel(item);
+        btn.title = label;
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'dance-title';
+        titleSpan.textContent = label;
+        btn.appendChild(titleSpan);
         btn.addEventListener('click', () => {
           const cmd = btn.getAttribute('data-cmd');
           if (cmd) {
@@ -1059,8 +1233,10 @@ const RobotControl = {
     const countTag = document.getElementById('ctrl-dance-count-tag');
     if (countTag) {
       countTag.textContent = targetStr.includes(',')
-        ? `🟢 多机 HTTP 共有 (${count} 项)`
-        : `🟢 [${targetStr}] HTTP 动作 (${count} 项)`;
+        ? `🟢 共有动作 (${count} 项)`
+        : `🟢 [${targetStr}] 动作 (${count} 项)`;
     }
   }
 };
+
+window.RobotControl = RobotControl;

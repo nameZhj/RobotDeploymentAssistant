@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import re
 from typing import List, Optional
 
 from src.domain.trajectory_entities import (
@@ -99,10 +100,36 @@ class TrajectoryRepository:
             max_no = row[0] if row and row[0] is not None else base
             return max_no + 1
 
+    def next_trajectory_name(self, prefix: str = "导航到点") -> str:
+        """Return the next unused incrementing trajectory name such as '导航到点1', '导航到点2'."""
+        with self.db.session() as conn:
+            existing = {str(r[0]).strip() for r in conn.execute("SELECT name FROM trajectories").fetchall()}
+        idx = 1
+        while f"{prefix}{idx}" in existing:
+            idx += 1
+        return f"{prefix}{idx}"
+
+    def ensure_unique_name(self, proposed: str, exclude_id: Optional[int] = None) -> str:
+        """Guarantee uniqueness against other saved trajectories by appending/incrementing a numeric suffix."""
+        clean = str(proposed or "").strip()
+        if not clean:
+            return self.next_trajectory_name()
+        with self.db.session() as conn:
+            sql = "SELECT name FROM trajectories" if exclude_id is None else "SELECT name FROM trajectories WHERE id != ?"
+            rows = conn.execute(sql, () if exclude_id is None else (int(exclude_id),)).fetchall()
+        existing = {str(r[0]).strip() for r in rows}
+        if clean not in existing:
+            return clean
+        m = re.match(r"^(.*?)(\d+)$", clean)
+        stem, start = (m.group(1), int(m.group(2)) + 1) if m else (clean, 2)
+        while f"{stem}{start}" in existing:
+            start += 1
+        return f"{stem}{start}"
+
     def upsert_trajectory(self, traj: TrajectoryEntity) -> TrajectoryEntity:
         traj.updated_at = _now()
         pts_json = json.dumps(
-            [{"x": p.x, "y": p.y, "yaw": p.yaw} for p in traj.control_points],
+            [{"x": p.x, "y": p.y, "yaw": p.yaw, **({"lz": round(float(p.leveled_z), 4)} if p.leveled_z is not None else {})} for p in traj.control_points],
             ensure_ascii=False,
         )
         bound_json = json.dumps([int(x) for x in traj.bound_track_nos])
@@ -133,6 +160,7 @@ class TrajectoryRepository:
                         traj.point_data_csv, int(traj.visible_on_map), bound_json, traj.updated_at, traj.id,
                     ),
                 )
+                conn.execute("UPDATE track_blocks SET title=? WHERE block_type='trajectory' AND ref_id=?", (traj.name, traj.id))
         return traj
 
     def delete_trajectory(self, traj_id: int) -> None:
@@ -161,7 +189,10 @@ class TrajectoryRepository:
     def _row_to_traj(r: object) -> TrajectoryEntity:
         raw_pts = json.loads(r["control_points_json"] or "[]")
         cps = [
-            ControlPoint2D(x=float(p.get("x", 0.0)), y=float(p.get("y", 0.0)), yaw=float(p.get("yaw", 0.0)))
+            ControlPoint2D(
+                x=float(p.get("x", 0.0)), y=float(p.get("y", 0.0)), yaw=float(p.get("yaw", 0.0)),
+                leveled_z=(float(p["lz"]) if p.get("lz") is not None else None),
+            )
             for p in raw_pts
         ]
         keys = r.keys() if hasattr(r, "keys") else ()

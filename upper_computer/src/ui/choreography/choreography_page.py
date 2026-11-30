@@ -77,6 +77,11 @@ class ChoreographyPage(QWidget):
             self._ratio_applied = True
             h = max(600, self.left_split.height() or self.height() or 800)
             self.left_split.setSizes([int(h * 0.70), int(h * 0.30)])
+        self.preview_panel.resume_live_localization_if_enabled()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.preview_panel.stop_live_localization(clear_overlay=False)
 
     def _wire_modals(self) -> None:
         hdr = self.task_editor.header

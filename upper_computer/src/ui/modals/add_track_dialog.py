@@ -9,6 +9,8 @@ from typing import Optional
 from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QWidget
 
 from src.domain.track_entities import TrackEntity, default_target_alias, pick_track_color
+from src.network.network_constants import is_wired_mgmt_ip
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_DANGER
 from src.ui.design_system.u_dialog import UDialog
@@ -41,7 +43,11 @@ class AddTrackDialog(UDialog):
         form.setSpacing(8)
         self.name_edit = QLineEdit(track.name if track else f"G1-{next_no:02d}", self)
         self.target_edit = QLineEdit(alias, self)
-        self.ip_edit = QLineEdit(track.robot_ip if track else f"192.168.123.{100 + next_no}", self)
+        prefill_ip = track.robot_ip if track else get_fleet_registry().get_ip_map().get(alias.upper(), "")
+        if not track and is_wired_mgmt_ip(prefill_ip):
+            prefill_ip = ""
+        self.ip_edit = QLineEdit(prefill_ip, self)
+        self.ip_edit.setPlaceholderText("输入机器人无线地址（可留空）")
         self.model_sel = USelect([("G1-29DOF", "G1-29DOF"), ("G1-Edu", "G1-Edu")], self)
         if track:
             self.model_sel.set_current_data(track.robot_model)
@@ -50,8 +56,8 @@ class AddTrackDialog(UDialog):
         self.init_yaw = UInputNumber(track.init_yaw if track else 1.5708, -6.28, 6.28, 0.1, 3, "rad", self)
 
         form.addRow("轨道名称", self.name_edit)
-        form.addRow("LRMP 目标符", self.target_edit)
-        form.addRow("机器人 IP", self.ip_edit)
+        form.addRow("机器人编号", self.target_edit)
+        form.addRow("设备地址", self.ip_edit)
         form.addRow("机型", self.model_sel)
         form.addRow("初始 X", self.init_x)
         form.addRow("初始 Y", self.init_y)
@@ -80,7 +86,7 @@ class AddTrackDialog(UDialog):
             )
         tr.name = self.name_edit.text().strip() or f"G1-{tr.track_no:02d}"
         tr.target_id = self.target_edit.text().strip().upper() or default_target_alias(tr.track_no)
-        tr.robot_ip = self.ip_edit.text().strip() or "192.168.123.101"
+        tr.robot_ip = self.ip_edit.text().strip()
         tr.robot_model = str(self.model_sel.current_data() or "G1-29DOF")
         tr.init_x = self.init_x.value()
         tr.init_y = self.init_y.value()

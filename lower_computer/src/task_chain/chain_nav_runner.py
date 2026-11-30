@@ -1,0 +1,280 @@
+# @file: src/task_chain/chain_nav_runner.py
+# @brief: TaskChainState model and pause-aware sequential navigation waypoint runner extracted from TaskChainExecutor.
+# @exports: TaskChainState, wait_while_paused, navigate_to_pose, execute_nav_node
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import math
+import threading
+import time
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from src.commands.motion_command_executor import MotionCommandExecutor
+from src.config.agent_logger import log_agent_event
+from src.config.ros_env_config import RosEnvConfig
+from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
+from src.task_chain.webhook_dispatcher import WebhookDispatcher
+
+
+@dataclass
+class TaskChainState:
+    status: str = "IDLE"
+    plan_id: str = ""
+    run_id: str = ""
+    target_id: str = ""
+    current_step_index: int = 0
+    current_node_title: str = ""
+    total_nodes: int = 0
+    waiting_barrier_id: str = ""
+    origin_pose: Dict[str, float] = field(default_factory=lambda: {"x": 0.0, "y": 0.0, "yaw": 0.0})
+    last_error: str = ""
+    sha256: str = ""
+    saved_path: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def wait_while_paused(pause_event: threading.Event, stop_event: threading.Event) -> bool:
+    """Block in short ticks while paused; returns False if stopped while waiting."""
+    while pause_event.is_set() and not stop_event.is_set():
+        stop_event.wait(timeout=0.1)
+    return not stop_event.is_set()
+
+
+def _read_nav_telemetry(
+    ros_bridge: RosTopicServiceBridge,
+    slam_tap: Optional[Any] = None,
+) -> Tuple[bool, Optional[Tuple[float, float, float]], Optional[float], Optional[float], Optional[str], int, str]:
+    """Read telemetry from live in-memory slam_tap stream first to avoid blocking CLI polling."""
+    if slam_tap is not None and slam_tap.is_streaming():
+        st = slam_tap.get_live_state()
+        p = st.get("pose")
+        pose = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0))) if isinstance(p, dict) and "x" in p and "y" in p else None
+        return (
+            bool(st.get("ros_available", True)), pose,
+            st.get("localization_confidence"), st.get("localization_delay_ms"),
+            st.get("local_nav_status"), len(st.get("global_path") or []), str(st.get("reason") or ""),
+        )
+    snap = ros_bridge.read_telemetry_snapshot()
+    return (snap.ros_available, snap.pose, snap.localization_confidence, snap.localization_delay_ms, snap.local_nav_status, -1, snap.reason)
+
+
+def _publish_goal_with_retry(
+    ros_bridge: RosTopicServiceBridge,
+    tx: float,
+    ty: float,
+    tyaw: float,
+    stop_event: threading.Event,
+    deadline: float,
+    max_attempts: int = 4,
+) -> Dict[str, Any]:
+    """Retry nav goal publication across brief post-dance localization/planner warm-up windows."""
+    pub_res: Dict[str, Any] = {"ok": False, "reason": "发布导航目标点失败"}
+    for attempt in range(max(1, int(max_attempts))):
+        pub_res = ros_bridge.publish_nav_goal(tx, ty, tyaw)
+        if pub_res.get("ok"):
+            return pub_res
+        if attempt + 1 >= max_attempts or stop_event.is_set() or (time.monotonic() + 1.5) >= deadline:
+            break
+        stop_event.wait(timeout=1.5)
+    return pub_res
+
+
+def navigate_to_pose(
+    cfg: RosEnvConfig,
+    ros_bridge: RosTopicServiceBridge,
+    motion_exec: MotionCommandExecutor,
+    webhook: WebhookDispatcher,
+    callback_url: str,
+    target_id: str,
+    state_dict_fn: Callable[[], Dict[str, Any]],
+    is_safety_locked_fn: Callable[[], Tuple[bool, str]],
+    stop_event: threading.Event,
+    pause_event: threading.Event,
+    idx: int,
+    title: str,
+    tx: float,
+    ty: float,
+    tyaw: float,
+    tol: float,
+    is_final: bool,
+    wp_i: int,
+    wp_n: int,
+    deadline: float,
+    slam_tap: Optional[Any] = None,
+    on_nav_cleanup: Optional[Callable[[], None]] = None,
+) -> Tuple[bool, str]:
+    """Navigate robot to (tx, ty, tyaw) with reliable goal delivery, retry on empty path, and pause/resume."""
+    udp = motion_exec.motion_udp
+    nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else 0
+    pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
+    log_agent_event(
+        "CHAIN_NAV_GOAL", f"step={idx} wp={wp_i + 1}/{wp_n} target=({tx:.2f},{ty:.2f},{tyaw:.2f})",
+        ok=bool(pub_res.get("ok")), topic=pub_res.get("topic", ""), reason=pub_res.get("reason", ""),
+    )
+    if not pub_res.get("ok"):
+        return False, str(pub_res.get("reason", "发布导航目标点失败"))
+
+    goal_pub_ts = time.monotonic()
+    retry_count = 0
+    start_pose: Optional[Tuple[float, float]] = None
+    xy_arrived_ts: Optional[float] = None
+
+    while not stop_event.is_set():
+        locked, lock_rsn = is_safety_locked_fn()
+        if locked:
+            ros_bridge.cancel_planning()
+            return False, f"安全联锁中断导航: {lock_rsn}"
+
+        if pause_event.is_set():
+            pause_t0 = time.monotonic()
+            ros_bridge.cancel_planning()
+            ros_bridge.stop_cmd_vel()
+            motion_exec.pause_motion_hold()
+            if not wait_while_paused(pause_event, stop_event):
+                return False, "任务已中止"
+            deadline += time.monotonic() - pause_t0
+            ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
+            if not ok_g:
+                return False, f"恢复导航前切换 GAIT 失败: {err_g}"
+            nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else nav_seq0
+            pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
+            if not pub_res.get("ok"):
+                return False, str(pub_res.get("reason", "恢复导航目标点失败"))
+            goal_pub_ts, start_pose, xy_arrived_ts = time.monotonic(), None, None
+
+        cur_seq, cur_nst, cur_nrsn = udp.tracker.get_nav_state() if udp is not None else (0, "", "")
+        since_pub = time.monotonic() - goal_pub_ts
+        if cur_seq > nav_seq0:
+            if cur_nst == "CANCELLED" and since_pub >= 1.5:
+                ros_bridge.cancel_planning()
+                return False, f"G1 导航已取消: {cur_nrsn or cur_nst}"
+            if cur_nst == "FAILED" and cur_nrsn not in ("", "CMD_VEL_TIMEOUT", "TIMEOUT"):
+                if cur_nrsn == "LOC_LOST" or since_pub >= 1.5:
+                    ros_bridge.cancel_planning()
+                    return False, f"G1 导航失败: {cur_nrsn}"
+
+        ros_ok, pose, conf, delay_ms, local_nav_st, path_len, reason = _read_nav_telemetry(ros_bridge, slam_tap)
+        if stop_event.is_set():
+            return False, "任务已中止"
+        if not ros_ok:
+            return False, reason or "ROS 连接中断"
+        ros_st = (local_nav_st or "").upper()
+        if ros_st in ("FAILED", "ABORTED", "ERROR"):
+            ros_bridge.cancel_planning()
+            return False, f"ROS 导航异常: {local_nav_st}"
+
+        if pose is not None:
+            if start_pose is None:
+                start_pose = (pose[0], pose[1])
+            dist = math.hypot(pose[0] - tx, pose[1] - ty)
+            moved = math.hypot(pose[0] - start_pose[0], pose[1] - start_pose[1])
+            m = motion_exec.get_state()["motion"]
+            webhook.emit_async(callback_url, "STEP_PROGRESS", {
+                "step_index": idx, "title": title, "waypoint_index": wp_i + 1, "waypoint_total": wp_n,
+                "target_id": target_id, "state": state_dict_fn(),
+                "pose": {"x": pose[0], "y": pose[1], "yaw": pose[2]},
+                "localization_confidence": conf,
+                "localization_delay_ms": delay_ms,
+                "remaining_distance_m": round(dist, 3), "local_nav_status": local_nav_st,
+                "motion_state": m.get("state", ""), "nav_input": m.get("nav_input", ""), "nav_status": m.get("nav_status", ""),
+            })
+            cmd_timed_out = cur_seq > nav_seq0 and cur_nst in ("PAUSED", "FAILED") and cur_nrsn in ("CMD_VEL_TIMEOUT", "TIMEOUT")
+            if dist > tol and not pause_event.is_set() and retry_count < 2 and (time.monotonic() - goal_pub_ts) >= 3.0 and moved < 0.10 and (path_len == 0 or cmd_timed_out):
+                retry_count += 1
+                goal_pub_ts = time.monotonic()
+                nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else nav_seq0
+                r_pub = ros_bridge.publish_nav_goal(tx, ty, tyaw, force_cli=(retry_count >= 2))
+                log_agent_event("CHAIN_NAV_RETRY", f"step={idx} retry={retry_count} path={path_len} moved={moved:.2f}", ok=bool(r_pub.get("ok")), reason=r_pub.get("reason", ""))
+            paused_udp = cur_seq > nav_seq0 and cur_nst == "PAUSED" and cur_nrsn not in ("", "CMD_VEL_TIMEOUT", "TIMEOUT")
+            nav_ok = True if not is_final else (ros_st in ("", "SUCCEEDED", "REACHED", "ARRIVED", "IDLE") and not paused_udp)
+            if dist <= tol:
+                if xy_arrived_ts is None:
+                    xy_arrived_ts = time.monotonic()
+                yaw_err = abs(((pose[2] - tyaw + math.pi) % (2.0 * math.pi)) - math.pi)
+                yaw_ok = (not is_final) or (yaw_err <= cfg.arrival_yaw_tolerance_rad) or ((time.monotonic() - xy_arrived_ts) >= 8.0)
+                if nav_ok and yaw_ok and not pause_event.is_set():
+                    if is_final:
+                        if on_nav_cleanup is not None:
+                            on_nav_cleanup()
+                        ros_bridge.cancel_planning()
+                        ros_bridge.stop_cmd_vel()
+                    return True, ""
+            elif dist > tol + 0.12:
+                xy_arrived_ts = None
+
+        if time.monotonic() >= deadline:
+            return False, f"导航至 '{title}' ({tx:.2f}, {ty:.2f}) 超时"
+        stop_event.wait(timeout=cfg.nav_poll_interval_s)
+    return False, "任务已中止"
+
+
+def execute_nav_node(
+    cfg: RosEnvConfig,
+    ros_bridge: RosTopicServiceBridge,
+    motion_exec: MotionCommandExecutor,
+    webhook: WebhookDispatcher,
+    callback_url: str,
+    target_id: str,
+    state_dict_fn: Callable[[], Dict[str, Any]],
+    is_safety_locked_fn: Callable[[], Tuple[bool, str]],
+    stop_event: threading.Event,
+    pause_event: threading.Event,
+    ensure_loc_fn: Optional[Callable[[], Tuple[bool, str]]],
+    idx: int,
+    title: str,
+    node: Dict[str, Any],
+    slam_tap: Optional[Any] = None,
+    on_nav_cleanup: Optional[Callable[[], None]] = None,
+) -> Tuple[bool, str]:
+    """Ensure localization is up first, switch to GAIT, and traverse trajectory waypoints."""
+    if ensure_loc_fn is not None:
+        need_switch = not ros_bridge.is_ros_master_reachable()
+        if need_switch:
+            webhook.emit_async(callback_url, "STEP_STATUS", {
+                "step_index": idx, "title": title, "target_id": target_id,
+                "phase": "nav_switching", "message": "正在切换至导航模式（定位与规划初始化中）...", "state": state_dict_fn(),
+            })
+        ok_loc, err_loc = ensure_loc_fn()
+        if not ok_loc:
+            return False, err_loc
+        if need_switch:
+            webhook.emit_async(callback_url, "STEP_STATUS", {
+                "step_index": idx, "title": title, "target_id": target_id,
+                "phase": "nav_ready", "message": "导航模式已就绪，开始前往目标点", "state": state_dict_fn(),
+            })
+    ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
+    if not ok_g:
+        return False, f"导航前切换 GAIT 失败: {err_g}"
+
+    raw_wps = node.get("waypoints") if isinstance(node.get("waypoints"), list) else []
+    targets = [
+        (float(w["x"]), float(w["y"]), float(w.get("yaw", 0.0)))
+        for w in raw_wps if isinstance(w, dict) and "x" in w and "y" in w
+    ]
+    if not targets or any(k in node for k in ("target_x", "targetX", "target_y", "targetY")):
+        tx, ty, tyaw = (
+            float(node.get(k1, node.get(k2, 0.0)))
+            for k1, k2 in (("target_x", "targetX"), ("target_y", "targetY"), ("target_yaw", "targetYaw"))
+        )
+        if not targets or math.hypot(targets[-1][0] - tx, targets[-1][1] - ty) > 0.05:
+            targets.append((tx, ty, tyaw))
+    deadline = time.monotonic() + cfg.nav_goal_timeout_s
+    for wi, (wx, wy, wyaw) in enumerate(targets):
+        is_final = wi == len(targets) - 1
+        tol = cfg.arrival_xy_tolerance_m if is_final else max(0.35, cfg.arrival_xy_tolerance_m * 1.8)
+        if not is_final:
+            _ok_r, cur_pose, *_ = _read_nav_telemetry(ros_bridge, slam_tap)
+            if cur_pose is not None and math.hypot(cur_pose[0] - wx, cur_pose[1] - wy) <= tol:
+                continue
+        ok, err = navigate_to_pose(
+            cfg, ros_bridge, motion_exec, webhook, callback_url, target_id,
+            state_dict_fn, is_safety_locked_fn, stop_event, pause_event,
+            idx, title, wx, wy, wyaw, tol, is_final, wi, len(targets), deadline,
+            slam_tap=slam_tap, on_nav_cleanup=on_nav_cleanup,
+        )
+        if not ok:
+            return False, err
+    return True, ""

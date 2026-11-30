@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import re
 import time
 from typing import Any, Dict, Optional, Tuple
@@ -14,6 +16,20 @@ from src.ros_bridge.ros_runtime_discovery import RosRuntimeDiscovery
 from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
 
 _RELOC_SRV_RE = re.compile(r"(relocaliz|global_localization|reinit_loc|reset_loc)", re.IGNORECASE)
+
+
+def _read_onboard_last_pose(path: Optional[Path] = None) -> Optional[Tuple[float, float, float]]:
+    """Read prior pose seed from /opt/vsis_nav/last_pose.json read-only when present."""
+    p = path or Path("/opt/vsis_nav/last_pose.json")
+    try:
+        if not p.is_file():
+            return None
+        raw = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+        if isinstance(raw, dict) and "x" in raw and "y" in raw:
+            return (float(raw["x"]), float(raw["y"]), float(raw.get("yaw", 0.0)))
+    except Exception:
+        pass
+    return None
 
 
 class RosRelocalizer:
@@ -170,7 +186,7 @@ class RosRelocalizer:
         cur_pose, _, _ = self._sample_telemetry()
         seed = (
             pose or self._norm_pose(self.slam_tap.get_last_good_pose())
-            or fallback_pose or self._norm_pose(cur_pose) or (0.0, 0.0, 0.0)
+            or _read_onboard_last_pose() or fallback_pose or self._norm_pose(cur_pose) or (0.0, 0.0, 0.0)
         )
         seq2 = int(self.slam_tap.get_live_state().get("state_seq", 0))
         pub2 = self.ros_bridge.publish_initial_pose(seed[0], seed[1], seed[2], xy_var=1.0, yaw_var=0.5)
