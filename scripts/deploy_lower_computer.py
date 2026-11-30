@@ -286,6 +286,31 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
             _ssh_exec(ssh, f"rm -f {remote_tar}")
             print("[5/6] 已按 --skip-host-bridge 跳过宿主机桥接部署")
 
+        auto_script = REPO_ROOT / "scripts" / "robot_auto_deploy.sh"
+        if auto_script.is_file():
+            raw_sync_sh = auto_script.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            _upload_bytes(ssh, "/tmp/vsis_robot_auto_deploy.sh", raw_sync_sh)
+            sync_inst_cmd = (
+                "mkdir -p /opt/vsis_lower_sync && "
+                "install -m 0755 /tmp/vsis_robot_auto_deploy.sh /opt/vsis_lower_sync/robot_auto_deploy.sh && "
+                "ln -sf /opt/vsis_lower_sync/robot_auto_deploy.sh /usr/local/bin/vsis-lower-update && "
+                "rm -f /tmp/vsis_robot_auto_deploy.sh"
+            )
+            rc_as, out_as, err_as = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sync_inst_cmd)}", sudo_pw=pw, timeout_s=15.0)
+            if rc_as == 0 and args.enable_auto_sync:
+                timer_cmd = (
+                    f"/opt/vsis_lower_sync/robot_auto_deploy.sh --repo {shlex.quote(args.auto_sync_repo)} "
+                    f"--branch main --port {int(args.port)} --bridge-port {int(args.bridge_port)} "
+                    f"--install-timer {int(args.auto_sync_interval)}"
+                )
+                if args.skip_host_bridge:
+                    timer_cmd += " --skip-host-bridge"
+                rc_tm, out_tm, err_tm = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(timer_cmd)}", sudo_pw=pw, timeout_s=20.0)
+                if rc_tm != 0:
+                    print(f"[ERROR] 启用方案 B 自动拉取定时器失败: {err_tm or out_tm}", file=sys.stderr)
+                    return 6
+                print(f"[5.2/6] 已启用方案 B 定时自动拉取部署 (每 {args.auto_sync_interval}s 检查 {args.auto_sync_repo})；手动命令: sudo vsis-lower-update")
+
         if args.install_autostart:
             bridge_unit, lower_unit = _render_systemd_units(args.container, args.install_dir, args.bridge_dir, args.bridge_port)
             _upload_bytes(ssh, "/tmp/vsis-lower-host-bridge.service", bridge_unit.encode("utf-8"))
@@ -369,6 +394,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--motion-udp-source-port", type=int, default=8900)
     parser.add_argument("--skip-host-bridge", action="store_true")
     parser.add_argument("--install-autostart", action="store_true")
+    parser.add_argument("--enable-auto-sync", action="store_true", help="Install Plan B systemd timer pulling lower_computer/ automatically")
+    parser.add_argument("--auto-sync-interval", type=int, default=120, help="Seconds between Plan B auto-pull checks (default: 120)")
+    parser.add_argument("--auto-sync-repo", default="https://github.com/nameZhj/RobotDeploymentAssistant.git", help="Git URL for Plan B auto-pull")
     return deploy_to_robot(parser.parse_args(argv))
 
 

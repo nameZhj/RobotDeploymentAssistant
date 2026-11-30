@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     一键部署 lower_computer 到 G1 机器人正在运行的 vsis_g1 Docker 容器中。
 .DESCRIPTION
@@ -24,7 +24,9 @@ param(
     [string]$MotionUdpSourceIp = "127.0.0.1",
     [int]$MotionUdpSourcePort = 8900,
     [switch]$SkipHostBridge,
-    [switch]$InstallAutoStart
+    [switch]$InstallAutoStart,
+    [switch]$EnableAutoSync,
+    [int]$AutoSyncInterval = 120
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,6 +102,7 @@ try {
     )
     if ($SkipHostBridge) { $pyArgs += "--skip-host-bridge" }
     if ($InstallAutoStart) { $pyArgs += "--install-autostart" }
+    if ($EnableAutoSync) { $pyArgs += @("--enable-auto-sync", "--auto-sync-interval", "$AutoSyncInterval") }
 
     Write-Host "=====================================================" -ForegroundColor Cyan
     Write-Host " G1 下位机快速部署工具 (容器=$Container, HTTP=$Port, UDP=${MotionUdpSourcePort}->${MotionUdpPort})" -ForegroundColor Cyan
