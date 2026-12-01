@@ -17,29 +17,28 @@ from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
-from src.ui.design_system.u_dialog import show_choice_dialog, show_item_select_dialog, show_text_input_dialog
+from src.ui.design_system.u_dialog import show_item_select_dialog, show_text_input_dialog
 from src.ui.design_system.u_inputs import USearchInput
 from src.ui.design_system.u_panels import UPanel
 from src.ui.mapping.pcd_remote_sync import (
-    download_remote_pcd, find_linked_local_map, import_pcd_entity, list_remote_pcds, push_pcd_to_robot, sync_and_activate_stage_map,
+    download_remote_pcd, find_linked_local_map, import_pcd_entity, list_remote_pcds, load_pcd_with_grid, sync_robot_active_map,
 )
 from src.ui.modals.coord_transform_modal import CoordTransformModal
 
 
 class PcdMapLibraryDock(UPanel):
-    """Left 300px PCD map asset manager with spacious multi-row controls and metadata viewer."""
+    """Left 300px PCD map asset manager with 3x2 controls, instant stage switch, and metadata viewer."""
 
-    cloudLoaded = Signal(object, object)  # (PcdMapEntity, PcdPointCloud)
+    cloudLoaded = Signal(object, object)  # (PcdMapEntity, Optional[PcdPointCloud])
 
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
         super().__init__(
-            title="场地地图",
-            header_widgets=[],
-            parent=parent,
-            help_text="支持上传本地地图、从机器人获取或发送地图，以及标定舞台坐标系。",
+            title="场地地图", header_widgets=[], parent=parent,
+            help_text="支持上传本地地图、从机器人获取地图、双击/加载切换上下位机地图，以及标定舞台坐标系。",
         )
         self.state = state
         self.active_robot_ip: str = ""
+        self._load_gen: int = 0
         self.setFixedWidth(306)
         self.body_layout.setSpacing(8)
 
@@ -54,17 +53,15 @@ class PcdMapLibraryDock(UPanel):
         self.list_w.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.body_layout.addWidget(self.list_w, 1)
 
-        # Spacious multi-row action grid (never cramped onto one line!)
         grid = QGridLayout()
         grid.setSpacing(6)
         specs = (
             ("up_b", "上传本地地图", "primary", "upload", self.upload_pcd_dialog, 0, 0, 1),
             ("pull_b", "获取机载地图", "default", "download", self.sync_remote_pcd_dialog, 0, 1, 1),
-            ("push_b", "发送到机器人", "default", "upload", self.push_selected_to_robot, 1, 0, 1),
-            ("load_b", "加载到舞台", "default", "map", self.load_selected_to_stage, 1, 1, 1),
+            ("load_b", "加载到舞台", "default", "map", self.load_selected_to_stage, 1, 0, 1),
+            ("cal_b", "舞台对齐", "default", "target", lambda: CoordTransformModal(self.state, self).exec(), 1, 1, 1),
             ("ren_b", "重命名", "default", "edit", self.rename_selected, 2, 0, 1),
-            ("cal_b", "舞台对齐", "default", "target", lambda: CoordTransformModal(self.state, self).exec(), 2, 1, 1),
-            ("del_b", "删除地图", "danger", "trash", self.delete_selected, 3, 0, 2),
+            ("del_b", "删除地图", "danger", "trash", self.delete_selected, 2, 1, 1),
         )
         for attr, txt, var, icon, slot, r, c, span in specs:
             btn = UButton(txt, variant=var, size="sm", icon_name=icon, parent=self.body_widget)
@@ -101,7 +98,10 @@ class PcdMapLibraryDock(UPanel):
                 )
                 self.state.map_repo.upsert_map(ent)
 
-    def refresh(self) -> None:
+    def refresh(self, select_id: Optional[int] = None) -> None:
+        cur_item = self.list_w.currentItem()
+        prev_id = int(cur_item.data(256)) if (cur_item is not None and cur_item.data(256) is not None) else None
+        target_id = select_id if select_id is not None else (prev_id if prev_id is not None else self.state.scene.active_map_id)
         kw = self.search.text().strip().lower()
         self.list_w.clear()
         for m in self.state.map_repo.list_maps():
@@ -112,7 +112,9 @@ class PcdMapLibraryDock(UPanel):
             it = QListWidgetItem(f"{m.name}{active_tag} · {m.point_count:,}点 ({sz_mb:.1f}MB)")
             it.setData(256, m.id)
             self.list_w.addItem(it)
-            if self.state.scene.active_map_id == m.id:
+            if target_id is not None and m.id == target_id:
+                self.list_w.setCurrentItem(it)
+            elif self.list_w.currentItem() is None and self.state.scene.active_map_id == m.id:
                 self.list_w.setCurrentItem(it)
 
     def _selected_entity(self) -> Optional[PcdMapEntity]:
@@ -129,32 +131,6 @@ class PcdMapLibraryDock(UPanel):
         self.meta_lbl.setText(
             f"名称: {m.name}\n点数: {m.point_count:,} | 大小: {m.file_size / (1024*1024):.2f} MB\n"
             f"地图原点: ({m.origin_x:.2f}m, {m.origin_y:.2f}m)"
-        )
-
-    def push_selected_to_robot(self, restart_localization: Optional[bool] = None) -> Optional[TaskHandle]:
-        """Push selected local .pcd file to the active robot in the background (large upload)."""
-        m = self._selected_entity()
-        if not m or not m.file_path or not Path(m.file_path).exists():
-            self.state.notify("请先选择有效的本地地图", "warn"); return None
-        if isinstance(m.calib_matrix, dict) and m.calib_matrix.get("onboard_preview_only"):
-            self.state.notify("该地图完整版已保存在机器人端，双击列表即可直接切换", "info"); return None
-        robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
-        if not robot_ip:
-            self.state.notify("请先添加并选择机器人", "warn"); return None
-        if restart_localization is None:
-            choice = show_choice_dialog(
-                self, "发送地图至机器人", f"将地图「{m.name}」发送到机器人后，是否立即重新定位？",
-                primary_text="发送并重定位", secondary_text="仅发送地图", cancel_text="取消",
-            )
-            if choice == "cancel":
-                return None
-            restart_localization = choice == "primary"
-        pcd_path, ip_final, restart_final = Path(m.file_path), robot_ip, bool(restart_localization)
-        return run_in_background(
-            lambda: push_pcd_to_robot(self.state.http_rpc, ip_final, pcd_path, restart_final),
-            on_done=lambda res: self.state.notify("已发送地图至机器人" if res.ok else "发送地图失败，请检查网络连接", "ok" if res.ok else "warn"),
-            busy_widgets=[self.push_b], busy_text=f"正在发送地图「{m.name}」至机器人...",
-            notifier=self.state.notify, button_labels={self.push_b: "发送中..."},
         )
 
     def upload_pcd_dialog(self) -> Optional[TaskHandle]:
@@ -242,23 +218,49 @@ class PcdMapLibraryDock(UPanel):
             self.state.notify("请先在列表中选择一张地图", "warn"); return None
         if not m.file_path or not Path(m.file_path).exists():
             self.state.notify(f"地图文件不存在: {m.name}", "warn"); return None
+        self._load_gen += 1
+        gen = self._load_gen
         robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
+        has_grid = bool(m.grid_png_path and Path(m.grid_png_path).exists() and str(m.grid_png_path).endswith("_grid_v3.png"))
+        if has_grid:
+            msg = f"已加载地图「{m.name}」到 2D/3D 舞台" + ("，正在同步切换机器人..." if robot_ip else "")
+            self._activate_map(m, None, notify_msg=msg, notify_tone="ok")
+            return self._sync_robot_map_async(m, robot_ip, gen)
         return run_in_background(
-            lambda: sync_and_activate_stage_map(self.state, m.id, m, robot_ip, restart_localization=True),
-            on_done=lambda quad: self._activate_map(quad[0], quad[1], notify_msg=quad[2], notify_tone=quad[3]),
-            on_error=lambda err: self.state.notify(f"切换地图失败: {err.splitlines()[0]}", "warn"),
-            busy_widgets=[self.load_b], busy_text=f"正在切换地图「{m.name}」并同步机器人...",
-            notifier=self.state.notify, button_labels={self.load_b: "切换中..."},
+            lambda: load_pcd_with_grid(self.state, m.id, m),
+            on_done=lambda pair: self._on_local_grid_ready(pair[0], pair[1], robot_ip, gen),
+            on_error=lambda err: self.state.notify(f"加载地图失败: {err.splitlines()[0]}", "warn"),
+            busy_widgets=[self.load_b], busy_text=f"正在加载地图「{m.name}」...",
+            notifier=self.state.notify, button_labels={self.load_b: "加载中..."},
+        )
+
+    def _on_local_grid_ready(self, cur: PcdMapEntity, cloud: PcdPointCloud, robot_ip: str, gen: int) -> None:
+        if gen != self._load_gen:
+            return
+        msg = f"已加载地图「{cur.name}」到 2D/3D 舞台" + ("，正在同步切换机器人..." if robot_ip else "")
+        self._activate_map(cur, cloud, notify_msg=msg, notify_tone="ok")
+        self._sync_robot_map_async(cur, robot_ip, gen)
+
+    def _sync_robot_map_async(self, cur: PcdMapEntity, robot_ip: str, gen: int) -> Optional[TaskHandle]:
+        if not robot_ip:
+            return None
+        return run_in_background(
+            lambda: sync_robot_active_map(self.state, cur, robot_ip=robot_ip, restart_localization=True),
+            on_done=lambda res: self.state.notify(res[0], res[1]) if gen == self._load_gen else None,
+            on_error=lambda _e: self.state.notify(f"地图「{cur.name}」已加载，同步机器人失败", "warn") if gen == self._load_gen else None,
+            blocking_delay_ms=-1,
         )
 
     def _activate_map(
-        self, m: PcdMapEntity, cloud: PcdPointCloud, notify_msg: str = "", notify_tone: str = "ok",
+        self, m: PcdMapEntity, cloud: Optional[PcdPointCloud], notify_msg: str = "", notify_tone: str = "ok",
     ) -> None:
         self.state.scene.active_map_id = m.id
         self.state.scene_repo.update_scene(self.state.scene)
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, m.id)
         self.state.bus.publish(StudioEvent.MAP_LOADED, m.id)
+        self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
+        self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
         self.cloudLoaded.emit(m, cloud)
         self.state.notify(notify_msg or f"已加载地图 {m.name} 到 2D/3D 舞台", notify_tone)
 
@@ -281,6 +283,7 @@ class PcdMapLibraryDock(UPanel):
         if not m or m.id is None:
             return
         grid_png = Path(m.grid_png_path) if m.grid_png_path else None
+        self.state.traj_repo.delete_trajectories_for_map(m.id)
         self.state.map_repo.delete_map(m.id, record_ignored_path=True)
         if grid_png and grid_png.exists():
             try:
@@ -290,5 +293,7 @@ class PcdMapLibraryDock(UPanel):
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, None)
         self.state.bus.publish(StudioEvent.MAP_LOADED, None)
+        self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
+        self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
         self.refresh()
-        self.state.notify(f"已删除地图 [{m.name}]", "info")
+        self.state.notify(f"已删除地图 [{m.name}] 及其绑定轨迹", "info")

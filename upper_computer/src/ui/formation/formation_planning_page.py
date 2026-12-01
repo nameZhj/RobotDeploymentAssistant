@@ -187,10 +187,12 @@ class FormationPlanningPage(QWidget):
                 cps[k].yaw = round(math.atan2(cps[k].y - cps[k - 1].y, cps[k].x - cps[k - 1].x), 4)
             traj = TrajectoryEntity(
                 group_id=grp.id or 1,
+                map_id=self.state.scene.active_map_id,
                 no=self.state.traj_repo.next_trajectory_no(track_no),
                 name=f"{gname}-{track_no}",
                 duration=dur,
                 control_points=cps,
+                interpolation_mode="linear",
             )
             sample_trajectory_50fps(traj)
             saved_traj = self.state.traj_repo.upsert_trajectory(traj)

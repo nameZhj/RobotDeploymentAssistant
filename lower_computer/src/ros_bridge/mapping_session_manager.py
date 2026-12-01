@@ -14,12 +14,9 @@ from urllib.parse import quote
 
 from src.config.agent_logger import log_agent_event
 from src.ros_bridge.map_registry import (
-    ensure_unique_map_stem,
-    link_or_copy_pcd,
-    record_active_map_meta,
-    snapshot_primary_pcds,
-    unlink_shared_primary_pcds,
-    wait_fresh_pcd_stable,
+    ensure_loc_map_present, ensure_unique_map_stem, is_primary_pcd_fresh,
+    link_or_copy_pcd, record_active_map_meta, resolve_loc_data_dir,
+    snapshot_primary_pcds, unlink_shared_primary_pcds, wait_fresh_pcd_stable,
 )
 from src.ros_bridge.pcd_preview_sampler import read_pcd_point_count
 from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
@@ -93,10 +90,7 @@ class MappingSessionManager:
         if not ok_g:
             code = 503 if ("超时" in err_g or "未回复" in err_g or "socket" in err_g.lower()) else 409
             log_agent_event("NAVCTL", f"pre-posture failed for {action_label}: {err_g}", ok=False, trace=trace)
-            return (code, {
-                "ok": False, "available": ctx.navctl.is_available(), "action": action_label,
-                "reason": err_g, "message": f"启动 {action_label} 前姿态预备失败: {err_g}", "posture_trace": trace,
-            }), trace
+            return (code, {"ok": False, "available": ctx.navctl.is_available(), "action": action_label, "reason": err_g, "message": f"启动 {action_label} 前姿态预备失败: {err_g}", "posture_trace": trace}), trace
         return None, trace
 
     def inspect_post_nav_state(self, action_label: str) -> Optional[Dict[str, Any]]:
@@ -106,15 +100,9 @@ class MappingSessionManager:
             return None
         ctx.motion_udp.sync_state(ctx.motion_exec._robot_id(), timeout_s=0.4)
         tr = ctx.motion_udp.tracker
-        post = {
-            "mode": tr.mode, "nav_input": tr.nav_input,
-            "safety_locked": tr.is_safety_locked, "last_error": tr.last_error,
-        }
+        post = {"mode": tr.mode, "nav_input": tr.nav_input, "safety_locked": tr.is_safety_locked, "last_error": tr.last_error}
         if tr.mode in ("PASSIVE", "ESTOP", "FAULT") or tr.is_safety_locked:
-            log_agent_event(
-                "NAVCTL_POST_DROP", f"{action_label} succeeded but robot in {tr.mode}",
-                ok=False, nav_input=tr.nav_input, last_error=tr.last_error,
-            )
+            log_agent_event("NAVCTL_POST_DROP", f"{action_label} succeeded but robot in {tr.mode}", ok=False, nav_input=tr.nav_input, last_error=tr.last_error)
         return post
 
     def _stop_motion_best_effort(self) -> Dict[str, Any]:
@@ -153,6 +141,7 @@ class MappingSessionManager:
                 if err_resp is not None:
                     return False, str(err_resp[1].get("message") or err_resp[1].get("reason") or "定位前姿态准备失败")
             ctx.slam_tap.stop(clear_pose=True)
+            ensure_loc_map_present(ctx)
             res = ctx.navctl.execute("restart localization", timeout_s=45.0)
             reset_inproc_publishers()
             if not res.ok:
@@ -185,7 +174,9 @@ class MappingSessionManager:
             if err_resp is not None:
                 return err_resp
 
-        unlink_shared_primary_pcds(self._pcd_search_dirs())
+        dirs = self._pcd_search_dirs()
+        unlink_shared_primary_pcds(dirs)
+        ensure_loc_map_present(ctx)
         ctx.slam_tap.stop(clear_pose=True)
         ctx.safety.set_nav_mode("mapping")
         res = ctx.navctl.execute("restart mapping", timeout_s=45.0)
@@ -248,7 +239,7 @@ class MappingSessionManager:
         saved_path, unique_stem, onboard_sha = ("", raw_name or "slam_scan", "")
         onboard_size, onboard_points = 0, 0
         if finish_ok:
-            saved_path, unique_stem, onboard_sha = self._resolve_and_alias_saved_pcd(raw_name, preferred_src=fresh)
+            saved_path, unique_stem, onboard_sha = self._resolve_and_alias_saved_pcd(raw_name, fresh, before_snap, started_wall)
             if saved_path and Path(saved_path).is_file():
                 onboard_size = Path(saved_path).stat().st_size
                 onboard_points = read_pcd_point_count(Path(saved_path))
@@ -269,14 +260,17 @@ class MappingSessionManager:
         log_agent_event("MAPPING_SAVE", msg, ok=ok, saved_path=saved_path, recovered=recovered, nav_exited=bool(res_stop.ok))
         return (200 if ok else (503 if not res_fin.available else 400)), out
 
-    def _resolve_and_alias_saved_pcd(self, raw_name: str, preferred_src: Optional[Path] = None) -> Tuple[str, str, str]:
+    def _resolve_and_alias_saved_pcd(
+        self, raw_name: str, preferred_src: Optional[Path] = None,
+        before_snap: Optional[Dict[str, Tuple[int, int]]] = None, started_wall: float = 0.0,
+    ) -> Tuple[str, str, str]:
         disc = self.ctx.discovery.discover_pcd_maps()
         maps, search_dirs = disc.get("maps") or [], [Path(d) for d in (disc.get("search_dirs") or [])]
         if self.ctx.cfg.maps_dir.exists() and self.ctx.cfg.maps_dir not in search_dirs:
             search_dirs.append(self.ctx.cfg.maps_dir)
         unique_stem = ensure_unique_map_stem(raw_name, search_dirs, reserved=("scans", "map"))
         chosen = str(preferred_src) if (preferred_src is not None and preferred_src.is_file()) else (
-            next((m["path"] for m in maps if Path(m["path"]).name in ("scans.pcd", "map.pcd")), maps[0]["path"]) if maps else ""
+            next((m["path"] for m in maps if Path(m["path"]).name in ("map.pcd", "scans.pcd")), maps[0]["path"]) if maps else ""
         )
         if not chosen:
             return "", unique_stem, ""
@@ -287,7 +281,13 @@ class MappingSessionManager:
         try:
             alias = target_dir / f"{unique_stem}.pcd"
             link_or_copy_pcd(src, alias)
-            meta = record_active_map_meta(self.ctx, unique_stem, alias, active_target=src)
+            loc_map = resolve_loc_data_dir(search_dirs, self.ctx.cfg.maps_dir) / "map.pcd"
+            need_sync = (not loc_map.is_file()) or loc_map.stat().st_size <= 0 or (
+                src.resolve() != loc_map.resolve() and not is_primary_pcd_fresh(loc_map, before_snap or {}, started_wall)
+            )
+            if need_sync and alias.is_file() and alias.resolve() != loc_map.resolve():
+                link_or_copy_pcd(alias, loc_map)
+            meta = record_active_map_meta(self.ctx, unique_stem, alias, active_target=(loc_map if loc_map.is_file() else src))
             return str(alias), unique_stem, str(meta.get("sha256") or "")
         except OSError:
             return str(src), unique_stem, ""

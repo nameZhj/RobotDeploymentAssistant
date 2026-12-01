@@ -53,18 +53,15 @@ class StageCanvas2D(QWidget):
         self._hover_world: Optional[Tuple[float, float]] = None
         self._grid_img: Optional[QImage] = None
         self._grid_meta = (0.0, 0.0, 0.05)
+        self._synced_map_key: Optional[tuple] = None
         self._last_mouse: Optional[QPointF] = None; self._drag_draft_idx: Optional[int] = None
         self._drag_robot_idx: Optional[int] = None; self._drag_robot_origin: Optional[Tuple[float, float]] = None
         self._drag_robot_offset: Tuple[float, float] = (0.0, 0.0); self._panning: bool = False
         self.highlighted_track_id: Optional[int] = None; self.live_only_mode: bool = False; self.map_calib_interactive: bool = False
         self.suppress_active_map_sync: bool = False
-        self._calib_drag: str = ""
-        self._calib_last_w: Optional[Tuple[float, float]] = None
-        self._live_robot_poses: Dict[str, Tuple[float, float, float]] = {}
-        self._live_nav = LiveNavOverlayState()
-        self.setMinimumSize(240, 180)
-        self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._calib_drag: str = ""; self._calib_last_w: Optional[Tuple[float, float]] = None
+        self._live_robot_poses: Dict[str, Tuple[float, float, float]] = {}; self._live_nav = LiveNavOverlayState()
+        self.setMinimumSize(240, 180); self.setMouseTracking(True); self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):
             state.bus.subscribe(ev, lambda _p: self.update())
         state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded)
@@ -72,20 +69,14 @@ class StageCanvas2D(QWidget):
 
     def set_draw_mode(self, mode: str) -> None:
         valid = ("view", "draw_traj", "sketch", "set_initialpose", "set_nav_goal")
-        self.draw_mode = mode if mode in valid else "view"
-        self._active_stroke.clear()
-        self._drag_draft_idx = None
-        self.setCursor(Qt.CursorShape.CrossCursor if self.draw_mode != "view" else Qt.CursorShape.ArrowCursor)
-        self.update()
+        self.draw_mode = mode if mode in valid else "view"; self._active_stroke.clear(); self._drag_draft_idx = None
+        self.setCursor(Qt.CursorShape.CrossCursor if self.draw_mode != "view" else Qt.CursorShape.ArrowCursor); self.update()
 
     def set_live_nav_overlay(self, pose=None, global_path=None, scan_xy=None, active_goal=None) -> None:
         self._live_nav.pose = pose
-        if global_path is not None:
-            self._live_nav.global_path = [(float(pt[0]), float(pt[1])) for pt in global_path if len(pt) >= 2]
-        if scan_xy is not None:
-            self._live_nav.scan_xy = [(float(pt[0]), float(pt[1])) for pt in scan_xy if len(pt) >= 2]
-        if active_goal is not None:
-            self._live_nav.active_goal = active_goal
+        if global_path is not None: self._live_nav.global_path = [(float(pt[0]), float(pt[1])) for pt in global_path if len(pt) >= 2]
+        if scan_xy is not None: self._live_nav.scan_xy = [(float(pt[0]), float(pt[1])) for pt in scan_xy if len(pt) >= 2]
+        if active_goal is not None: self._live_nav.active_goal = active_goal
         self.update()
 
     def set_live_robot_poses(self, poses: Dict[str, Tuple[float, float, float]]) -> None:
@@ -106,7 +97,7 @@ class StageCanvas2D(QWidget):
 
     def _rebuild_draft_preview(self) -> None:
         if len(self.draft_points) >= 2:
-            self._draft_samples, _ = sample_trajectory_50fps(TrajectoryEntity(control_points=self.draft_points, duration=max(2.0, len(self.draft_points) * 1.5)))
+            self._draft_samples, _ = sample_trajectory_50fps(TrajectoryEntity(control_points=self.draft_points, duration=max(2.0, len(self.draft_points) * 1.5), interpolation_mode="linear"))
         else:
             self._draft_samples = None
         self.draftPointsChanged.emit(len(self.draft_points)); self.update()
@@ -120,8 +111,7 @@ class StageCanvas2D(QWidget):
     def set_occupancy_grid(self, png_path: str, ox: float, oy: float, res: float) -> None:
         p = Path(png_path)
         img = (QImage.fromData(p.read_bytes()) if png_path and p.exists() else None)
-        if img is not None and img.isNull():
-            img = QImage(str(p))
+        if img is not None and img.isNull(): img = QImage(str(p))
         self.set_occupancy_qimage(img if (img is not None and not img.isNull()) else None, ox, oy, res)
 
     def set_occupancy_qimage(self, img: Optional[QImage], ox: float, oy: float, res: float) -> None:
@@ -134,13 +124,23 @@ class StageCanvas2D(QWidget):
     def viewport_center_world(self) -> Tuple[float, float]:
         return screen_to_world(self.width() * 0.5, self.height() * 0.5, self._origin_px(), self.ppm)
 
+    @staticmethod
+    def _map_key(m) -> Optional[tuple]:
+        return (m.id, str(m.grid_png_path or ""), round(float(m.origin_x), 4), round(float(m.origin_y), 4), round(float(m.resolution), 5)) if m else None
+
     def _sync_active_map(self) -> None:
-        m = self.state.active_map; self.set_occupancy_grid(m.grid_png_path, m.origin_x, m.origin_y, m.resolution) if (m and m.grid_png_path) else self.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
+        m = self.state.active_map
+        self._synced_map_key = self._map_key(m)
+        self.set_occupancy_grid(m.grid_png_path, m.origin_x, m.origin_y, m.resolution) if (m and m.grid_png_path) else self.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
 
     def _on_map_loaded(self, _payload) -> None:
-        if self.suppress_active_map_sync:
-            return
-        self._sync_active_map(); self.update()
+        if self.suppress_active_map_sync: return
+        self._synced_map_key = None; self._sync_active_map()
+        if self.isVisible(): self.repaint()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self.suppress_active_map_sync and self._map_key(self.state.active_map) != self._synced_map_key: self._sync_active_map()
 
     def _origin_px(self) -> QPointF:
         return QPointF(self.width() * 0.5 + self.pan_offset.x(), self.height() * 0.5 + self.pan_offset.y())

@@ -93,10 +93,11 @@ class StudioStateService:
         tid = self.task.id or 1
         self.tracks = self.scene_repo.list_tracks(tid)
         self.blocks = self.scene_repo.list_blocks(tid)
-        all_trajs = self.traj_repo.list_trajectories()
+        self.active_map = self.map_repo.get_map(self.scene.active_map_id) if self.scene.active_map_id else None
+        cur_map_id = self.active_map.id if self.active_map is not None else self.scene.active_map_id
+        all_trajs = self.traj_repo.list_trajectories(map_id=cur_map_id, filter_by_map=True)
         self.trajectories = {t.id: t for t in all_trajs if t.id is not None}
         self._rebuild_sampled_trajs()
-        self.active_map = self.map_repo.get_map(self.scene.active_map_id) if self.scene.active_map_id else None
         self._map_tf_cache.clear()
         self.recompute_collisions()
 
@@ -117,7 +118,7 @@ class StudioStateService:
     def _rebuild_sampled_trajs(self) -> None:
         self.sampled_trajs.clear()
         for tid, traj in self.trajectories.items():
-            if traj.point_data_csv:
+            if len(traj.control_points) < 2 and traj.point_data_csv:
                 arr = CsvPointCodec.decode_points(traj.point_data_csv)
                 if len(arr) >= 2:
                     self.sampled_trajs[tid] = arr

@@ -117,9 +117,12 @@ def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, 
                 color_hex = bound_tr.color_hex
         col = QColor(color_hex or "#60a5fa")
         p.setPen(QPen(col, 2.0))
-        step = max(1, len(pts) // 80)
-        poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, ppm) for r in pts[::step]])
-        poly.append(world_to_screen(float(pts[-1, 1]), float(pts[-1, 2]), origin, ppm))
+        if traj and len(traj.control_points) >= 2:
+            poly = QPolygonF([world_to_screen(cp.x, cp.y, origin, ppm) for cp in traj.control_points])
+        else:
+            step = max(1, len(pts) // 80)
+            poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, ppm) for r in pts[::step]])
+            poly.append(world_to_screen(float(pts[-1, 1]), float(pts[-1, 2]), origin, ppm))
         p.drawPolyline(poly)
         if traj and traj.bound_track_nos:
             tag = ",".join(by_no[n].target_id or f"M{n}" for n in traj.bound_track_nos if n in by_no) or ",".join(f"M{n}" for n in traj.bound_track_nos)
@@ -256,7 +259,10 @@ def paint_draft_trajectory(
     hover_world: Optional[Tuple[float, float]] = None,
 ) -> None:
     """Render active inline trajectory drawing spline, rubber-band leg, and numbered waypoints."""
-    if sampled_pts is not None and len(sampled_pts) >= 2:
+    if len(control_points) >= 2:
+        p.setPen(QPen(QColor("#f43f5e"), 2.6))
+        p.drawPolyline(QPolygonF([world_to_screen(cp.x, cp.y, origin, ppm) for cp in control_points]))
+    elif sampled_pts is not None and len(sampled_pts) >= 2:
         p.setPen(QPen(QColor("#f43f5e"), 2.6))
         step = max(1, len(sampled_pts) // 100)
         poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, ppm) for r in sampled_pts[::step]])

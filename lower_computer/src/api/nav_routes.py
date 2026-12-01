@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from src.config.agent_logger import log_agent_event
+from src.ros_bridge.map_registry import ensure_loc_map_present
 from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
 
 if TYPE_CHECKING:
@@ -29,6 +30,8 @@ def _handle_navctl(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int
 
     if low in ("start mapping", "restart mapping"):
         ctx.safety.set_nav_mode("mapping")
+    elif low in ("start localization", "restart localization", "finish-mapping"):
+        ensure_loc_map_present(ctx)
 
     res = ctx.navctl.execute(action)
     reset_inproc_publishers()

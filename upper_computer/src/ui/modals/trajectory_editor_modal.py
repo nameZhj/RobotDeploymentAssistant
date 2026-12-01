@@ -44,9 +44,11 @@ class TrajectoryEditorModal(UDialog):
         default_gid = groups[0].id if groups else 1
         default_no = state.traj_repo.next_trajectory_no(groups[0].bound_track_no or 1 if groups else 1)
         self._is_existing = traj is not None and traj.id is not None
+        cur_map_id = state.scene.active_map_id
         self.traj = copy.deepcopy(traj) if traj is not None else TrajectoryEntity(
-            group_id=default_gid or 1, no=default_no, name=state.traj_repo.next_trajectory_name("导航到点"), duration=6.0,
-            control_points=copy.deepcopy(initial_points) if initial_points else [],
+            group_id=default_gid or 1, map_id=cur_map_id, no=default_no,
+            name=state.traj_repo.next_trajectory_name("导航到点", map_id=cur_map_id, filter_by_map=True),
+            duration=6.0, control_points=copy.deepcopy(initial_points) if initial_points else [], interpolation_mode="linear",
         )
         self.saved_traj: Optional[TrajectoryEntity] = None
 
@@ -55,7 +57,7 @@ class TrajectoryEditorModal(UDialog):
         left_col = QVBoxLayout()
         left_col.setSpacing(6)
         tools = QHBoxLayout()
-        self.tool_seg = USegmented(["点击落点", "自由手绘", "拖拽调整"], default="点击落点", parent=self)
+        self.tool_seg = USegmented(["点击落点", "拖拽调整"], default="点击落点", parent=self)
         self.tool_seg.currentChanged.connect(self._on_tool_changed)
         tools.addWidget(self.tool_seg)
         self.teleop_btn = UButton("遥控打点", variant="default", size="xs", parent=self)
@@ -144,30 +146,23 @@ class TrajectoryEditorModal(UDialog):
                 )
 
     def done(self, r: int) -> None:
-        self.teleop_panel.stop_teleop()
-        self.canvas.cleanup()
-        super().done(r)
+        self.teleop_panel.stop_teleop(); self.canvas.cleanup(); super().done(r)
 
     def _on_teleop_toggled(self, checked: bool) -> None:
-        if not self.teleop_panel.set_active(checked) and checked:
-            self._sync_teleop_btn(False)
+        if not self.teleop_panel.set_active(checked) and checked: self._sync_teleop_btn(False)
 
     def _sync_teleop_btn(self, active: bool) -> None:
-        self.teleop_btn.blockSignals(True)
-        self.teleop_btn.setChecked(active)
+        self.teleop_btn.blockSignals(True); self.teleop_btn.setChecked(active)
         self.teleop_btn.setText("退出遥控打点" if active else "遥控打点")
-        self.teleop_btn.set_variant("primary" if active else "default")
-        self.teleop_btn.blockSignals(False)
+        self.teleop_btn.set_variant("primary" if active else "default"); self.teleop_btn.blockSignals(False)
 
     def _on_teleop_mark(self, x: float, y: float, yaw: float) -> None:
         self.canvas.append_waypoint(x, y, yaw, leveled_z=self.teleop_panel.latest_leveled_z)
-        self.end_yaw_spin.blockSignals(True)
-        self.end_yaw_spin.setValue(round(yaw, 4))
-        self.end_yaw_spin.blockSignals(False)
+        self.end_yaw_spin.blockSignals(True); self.end_yaw_spin.setValue(round(yaw, 4)); self.end_yaw_spin.blockSignals(False)
         self._recalc_metrics()
 
     def _on_tool_changed(self, txt: str) -> None:
-        self.canvas.set_tool({"点击落点": "click", "自由手绘": "brush", "拖拽调整": "move"}.get(txt, "click"))
+        self.canvas.set_tool({"点击落点": "click", "拖拽调整": "move"}.get(txt, "click"))
 
     def _on_point_selected(self, idx: int) -> None:
         pts = self.traj.control_points
@@ -286,7 +281,12 @@ class TrajectoryEditorModal(UDialog):
     def _on_save(self) -> None:
         was_existing = self.traj.id is not None
         self._sync_fields_and_preview()
-        self.traj.name = self.state.traj_repo.ensure_unique_name(self.traj.name, exclude_id=self.traj.id)
+        if self.traj.map_id is None:
+            self.traj.map_id = self.state.scene.active_map_id
+        self.traj.interpolation_mode = "linear"
+        self.traj.name = self.state.traj_repo.ensure_unique_name(
+            self.traj.name, exclude_id=self.traj.id, map_id=self.traj.map_id, filter_by_map=True,
+        )
         self.name_edit.setText(self.traj.name)
         sample_trajectory_50fps(self.traj)
         self.saved_traj = self.state.traj_repo.upsert_trajectory(self.traj)
