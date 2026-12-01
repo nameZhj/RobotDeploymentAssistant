@@ -204,7 +204,7 @@ class MotionCommandExecutor:
             reg = self.config_reader.read_dance_registry()
             return CommandExecutionResult(reg["available"], cmd, args, "REAL", auth, f"读取动作配置 ({reg['total_count']} 项)" if reg["available"] else reg["reason"], reg)
         if cmd in ("DANCE", "BUTTON", "MASK"):
-            return dispatch_reserved_slot(cmd, args, auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=self._stop_nav_hook)
+            return dispatch_reserved_slot(cmd, args, auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=self._stop_nav_hook, robot_id=self._robot_id())
         return CommandExecutionResult(False, cmd, args, "REJECTED", auth, f"未实现指令 {cmd}")
 
     def _execute_velocity_cmd(self, cmd: str, args: List[str], auth: str) -> CommandExecutionResult:
@@ -289,7 +289,7 @@ class MotionCommandExecutor:
                     return False, self.arbiter.safety_lock_reason or "任务已中止"
                 time.sleep(0.05)
             return True, res.message
-        res = dispatch_reserved_slot("DANCE", [cmd], auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=None)
+        res = dispatch_reserved_slot("DANCE", [cmd], auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=None, robot_id=self._robot_id(), stop_event=stop_event)
         if not res.ok:
             return False, res.message
         if self.motion_udp is not None:

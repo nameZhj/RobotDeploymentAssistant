@@ -17,7 +17,7 @@ src/commands/g1_udp_protocol.py | Wire packet builder, 8-type G1 UDP reply parse
 src/commands/host_bridge_client.py | Loopback HTTP client allowing containerized lower_computer to delegate host nmcli/docker operations. | HostBridgeClient
 src/commands/lora_serial_daemon.py | Onboard LoRa serial listener receiving TARGET|WIFI_* provisioning frames and replying with WIFI_ACK JSON. | discover_lora_serial_port, LoraSerialWifiDaemon
 src/commands/lora_wifi_agent.py | Dual-mode onboard Wi-Fi manager (HTTP :8090 & LoRa serial) with strict wired-interface read-only locks. | LoraWifiAgent
-src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, dispatch_reserved_slot
+src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, settle_exit_nav_active, dispatch_reserved_slot
 src/commands/motion_command_executor.py | Dispatches G1 LRMP/ROS/UDP commands, enforces transition convergence, and executes sequential chain actions. | CommandExecutionResult, MotionCommandExecutor
 src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
 src/commands/system_ops_service.py | Onboard system service for machine ID, license deployment, dance package hot-update, processes, and logs. | SystemOpsService

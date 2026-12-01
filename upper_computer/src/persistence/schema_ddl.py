@@ -149,7 +149,6 @@ CREATE TABLE IF NOT EXISTS fragments (
 CREATE INDEX IF NOT EXISTS idx_tasks_scene ON tasks(scene_id);
 CREATE INDEX IF NOT EXISTS idx_tracks_task ON tracks(task_id, track_no);
 CREATE INDEX IF NOT EXISTS idx_traj_group ON trajectories(group_id, no);
-CREATE INDEX IF NOT EXISTS idx_traj_map ON trajectories(map_id);
 CREATE INDEX IF NOT EXISTS idx_blocks_task_track ON track_blocks(task_id, track_id, start_time);
 CREATE INDEX IF NOT EXISTS idx_fragments_scene_slot ON fragments(scene_id, slot_no);
 """

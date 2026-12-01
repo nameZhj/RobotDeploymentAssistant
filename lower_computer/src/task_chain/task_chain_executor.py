@@ -275,7 +275,7 @@ class TaskChainExecutor:
                     self.state.current_step_index, self.state.current_node_title = idx, title
                 self.webhook.emit(self._callback_url, "STEP_STARTED", {"step_index": idx, "title": title, "node_type": ntype, "state": self.state.to_dict()})
                 if ntype == "trajectory":
-                    cleanup_fn = (lambda: self._safety_coordinator.suppress_nav_noise(3.5)) if self._safety_coordinator is not None else None
+                    cleanup_fn = (lambda: self._safety_coordinator.suppress_nav_noise(5.0)) if self._safety_coordinator is not None else None
                     ok, err = execute_nav_node(
                         self.cfg, self.ros_bridge, self.motion_exec, self.webhook, self._callback_url,
                         self.state.target_id, self._state_snapshot, self._safety_lock_status,
