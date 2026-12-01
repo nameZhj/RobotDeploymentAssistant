@@ -58,8 +58,6 @@ CREATE TABLE IF NOT EXISTS trajectory_groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scene_id INTEGER NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    robot_count INTEGER NOT NULL DEFAULT 1,
-    bound_track_no INTEGER,
     sort_order INTEGER NOT NULL DEFAULT 0
 );
 
@@ -146,9 +144,20 @@ CREATE TABLE IF NOT EXISTS fragments (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS map_robot_queues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    map_id INTEGER NOT NULL REFERENCES pcd_maps(id) ON DELETE CASCADE,
+    robot_target_id TEXT NOT NULL,
+    blocks_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    UNIQUE(task_id, map_id, robot_target_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_scene ON tasks(scene_id);
 CREATE INDEX IF NOT EXISTS idx_tracks_task ON tracks(task_id, track_no);
 CREATE INDEX IF NOT EXISTS idx_traj_group ON trajectories(group_id, no);
 CREATE INDEX IF NOT EXISTS idx_blocks_task_track ON track_blocks(task_id, track_id, start_time);
 CREATE INDEX IF NOT EXISTS idx_fragments_scene_slot ON fragments(scene_id, slot_no);
+CREATE INDEX IF NOT EXISTS idx_mrq_task_map ON map_robot_queues(task_id, map_id);
 """

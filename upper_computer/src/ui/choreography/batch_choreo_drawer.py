@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFormLayout, QLabel, QWidget
 
 from src.core.event_bus import StudioEvent
@@ -39,6 +40,7 @@ class BatchChoreoDrawer(UDrawer):
         self.body_layout.addLayout(form)
 
         apply_btn = UButton("批量加入任务链", variant="primary", size="sm", icon_name="check", parent=self)
+        apply_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         apply_btn.clicked.connect(self._apply_batch)
         self.body_layout.addWidget(apply_btn)
         self.body_layout.addStretch(1)

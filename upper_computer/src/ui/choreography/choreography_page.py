@@ -84,8 +84,6 @@ class ChoreographyPage(QWidget):
 
     def _wire_modals(self) -> None:
         hdr = self.task_editor.header
-        hdr.playToggleClicked.connect(self.playback.toggle_play)
-        hdr.stopClicked.connect(self.playback.reset_preview)
         hdr.saveClicked.connect(self.state.save_project_snapshot)
         self.preview_panel.stageSizeClicked.connect(lambda: StageSizeModal(self.state, self).exec())
         hdr.addTrackClicked.connect(lambda: AddTrackDialog(self.state, self).exec())

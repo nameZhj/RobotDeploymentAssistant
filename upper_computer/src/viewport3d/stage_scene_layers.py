@@ -30,7 +30,6 @@ def draw_trajectories(gl, state, hex_to_rgb: Callable[[str], Tuple[float, float,
     """Render visible 2D spline trajectories onto stage ground plane z=0.02m."""
     gl.glDisable(gl.GL_LIGHTING)
     gl.glLineWidth(2.2)
-    by_no = {t.track_no: t for t in state.tracks}
     for tid, pts in state.sampled_trajs.items():
         if len(pts) < 2:
             continue
@@ -40,7 +39,7 @@ def draw_trajectories(gl, state, hex_to_rgb: Callable[[str], Tuple[float, float,
         track_match = next(
             (t for t in state.tracks if any(b.track_id == t.id and b.block_type == "trajectory" and b.ref_id == tid for b in state.blocks)),
             None,
-        ) or (by_no.get(traj.bound_track_nos[0]) if traj and traj.bound_track_nos else None)
+        )
         gl.glColor3f(*hex_to_rgb(track_match.color_hex if track_match else "#60A5FA"))
         gl.glBegin(gl.GL_LINE_STRIP)
         if traj and len(traj.control_points) >= 2:

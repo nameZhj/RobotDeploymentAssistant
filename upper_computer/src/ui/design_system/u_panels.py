@@ -12,16 +12,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPushButton,
     QTableWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from src.ui.design_system.tokens import (
-    C_ACCENT_DIM,
     C_CARD,
-    C_CONTROL,
     C_PANEL,
     C_TEXT_1,
     C_TEXT_2,
@@ -99,9 +96,8 @@ class UPanel(QFrame):
 
 
 class UCollapsibleGroup(QFrame):
-    """Collapsible .group-card for Trajectory Library with track binding, rename, and delete controls."""
+    """Collapsible .group-card for Trajectory Library with category rename and delete controls."""
 
-    bindTrackClicked = Signal(int)
     renameClicked = Signal(int)
     deleteClicked = Signal(int)
 
@@ -109,9 +105,7 @@ class UCollapsibleGroup(QFrame):
         self,
         group_id: int,
         name: str,
-        robot_count: int,
         item_count: int,
-        bound_track_no: Optional[int] = None,
         expanded: bool = True,
         parent: Optional[QWidget] = None,
     ) -> None:
@@ -138,6 +132,7 @@ class UCollapsibleGroup(QFrame):
             size=H_BTN_XS,
             color=C_TEXT_2,
         )
+        self.toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.toggle_btn.clicked.connect(self.toggle)
         hl.addWidget(self.toggle_btn)
 
@@ -145,25 +140,13 @@ class UCollapsibleGroup(QFrame):
         self.name_label.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1};")
         hl.addWidget(self.name_label, 1)
 
-        hl.addWidget(UBadge(f"{robot_count}机", tone="neutral", parent=head))
         hl.addWidget(UBadge(f"{item_count}条", tone="accent", parent=head))
 
-        track_txt = f"轨道 {bound_track_no}" if bound_track_no else "绑定轨道"
-        self.bind_btn = QPushButton(track_txt, head)
-        self.bind_btn.setFixedHeight(22)
-        self.bind_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bind_btn.setToolTip("将此分组轨迹快速分配/绑定到机器人轨道")
-        self.bind_btn.setStyleSheet(
-            f"QPushButton {{ background: {C_CONTROL}; color: {C_TEXT_2}; border: 1px solid {LINE}; "
-            f"border-radius: 4px; padding: 0 6px; font-size: 11px; }} "
-            f"QPushButton:hover {{ background: {C_ACCENT_DIM}; color: {C_TEXT_1}; }}"
-        )
-        self.bind_btn.clicked.connect(lambda: self.bindTrackClicked.emit(self.group_id))
-        hl.addWidget(self.bind_btn)
-
         self.del_btn = UIconButton("trash", tooltip="删除分组", size=H_BTN_XS, color=C_TEXT_3)
+        self.del_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.del_btn.clicked.connect(lambda: self.deleteClicked.emit(self.group_id))
         self.ren_btn = UIconButton("edit", tooltip="重命名分组", size=H_BTN_XS, color=C_TEXT_3)
+        self.ren_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.ren_btn.clicked.connect(lambda: self.renameClicked.emit(self.group_id))
         hl.addWidget(self.ren_btn)
         hl.addWidget(self.del_btn)

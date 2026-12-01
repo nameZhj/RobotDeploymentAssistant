@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from src.core.paths import get_paths
@@ -83,31 +85,91 @@ class ActionRepository:
                 )
         return action
 
-    def delete_action(self, action_id: int) -> None:
+    def list_group_meta(self) -> List[Dict[str, str]]:
+        """Return ordered onboard action group metadata [{group_id, title}] persisted in schema_meta."""
         with self.db.session() as conn:
-            conn.execute("DELETE FROM actions WHERE id=?", (action_id,))
+            row = conn.execute("SELECT value FROM schema_meta WHERE key='action_group_meta'").fetchone()
+        if not row:
+            return []
+        try:
+            raw = json.loads(row["value"] or "[]")
+            if not isinstance(raw, list):
+                return []
+            out: List[Dict[str, str]] = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                gid = str(item.get("group_id") or "").strip()
+                if not gid:
+                    continue
+                title = str(item.get("title") or "").strip() or f"{gid} 动作组"
+                out.append({"group_id": gid, "title": title})
+            return out
+        except ValueError:
+            return []
+
+    @staticmethod
+    def _load_custom_motions(conn) -> Dict[str, str]:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='custom_action_motions'").fetchone()
+        if not row:
+            return {}
+        try:
+            raw = json.loads(row["value"] or "{}")
+            return {str(k).strip().upper(): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except ValueError:
+            return {}
+
+    def bind_motion_file(self, action_id: int, motion_file_path: str) -> Optional[ActionEntity]:
+        """Bind or clear a custom .npz preview file on an action and persist across serial resyncs."""
+        paths = get_paths()
+        default_csv = str(paths.g1_dance_csv) if paths.g1_dance_csv.exists() else ""
+        clean_path = str(motion_file_path or "").strip()
+        with self.db.session() as conn:
+            row = conn.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
+            if row is None:
+                return None
+            code = str(row["lrmp_code"] or "").strip().upper()
+            custom_map = self._load_custom_motions(conn)
+            if clean_path:
+                if code:
+                    custom_map[code] = clean_path
+                final_path = clean_path
+            else:
+                if code:
+                    custom_map.pop(code, None)
+                final_path = _PREVIEW_NPZ_MAP.get(code, default_csv)
+            conn.execute("UPDATE actions SET motion_file_path=? WHERE id=?", (final_path, action_id))
+            conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('custom_action_motions', ?)", (json.dumps(custom_map, ensure_ascii=False),))
+            updated = conn.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
+            return self._row_to_action(updated) if updated else None
 
     def clear_serial_actions(self) -> None:
         """Remove all serial-synced or legacy builtin actions while keeping custom local imports."""
         with self.db.session() as conn:
             conn.execute("DELETE FROM actions WHERE sync_status='serial' OR is_builtin=1")
+            conn.execute("DELETE FROM schema_meta WHERE key='action_group_meta'")
 
     def replace_serial_actions(self, groups: List[Dict[str, Any]]) -> int:
         """Replace non-custom action entries strictly with groups returned from the serial port."""
         paths = get_paths()
         default_csv = str(paths.g1_dance_csv) if paths.g1_dance_csv.exists() else ""
         count = 0
+        group_meta: List[Dict[str, str]] = []
         with self.db.session() as conn:
+            custom_map = self._load_custom_motions(conn)
             conn.execute("DELETE FROM actions WHERE sync_status='serial' OR is_builtin=1")
             seq_no = 550001
             for grp in groups:
-                gid = str(grp.get("group_id") or "G1")
+                gid = str(grp.get("group_id") or "G1").strip() or "G1"
+                title = str(grp.get("title") or "").strip() or f"{gid} 动作组"
+                grp_added = 0
                 for item in grp.get("items") or []:
                     alias = str(item.get("alias") or "").strip()
                     if not alias:
                         continue
                     name = str(item.get("name") or alias).strip()
-                    motion_path = _PREVIEW_NPZ_MAP.get(alias, default_csv)
+                    custom_p = str(custom_map.get(alias.upper()) or "").strip()
+                    motion_path = custom_p if (custom_p and Path(custom_p).is_file()) else _PREVIEW_NPZ_MAP.get(alias, default_csv)
                     conn.execute(
                         """INSERT INTO actions (no, name, category, lrmp_code, robot_model, duration,
                            motion_file_path, is_builtin, sync_status, allow_move, allow_stretch)
@@ -116,6 +178,13 @@ class ActionRepository:
                     )
                     seq_no += 1
                     count += 1
+                    grp_added += 1
+                if grp_added > 0:
+                    group_meta.append({"group_id": gid, "title": title})
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('action_group_meta', ?)",
+                (json.dumps(group_meta, ensure_ascii=False),),
+            )
         return count
 
     @staticmethod

@@ -268,7 +268,9 @@ class TrajectoryDrawCanvas(QWidget):
                     self.traj.end_yaw, self.traj.end_turn = cp.yaw, True
                 self.refresh_preview(); self.pointsChanged.emit(); self.pointSelected.emit(self._drag_idx)
             else:
-                cp.x, cp.y = round(wx, 3), round(wy, 3); self.refresh_preview(); self.pointsChanged.emit()
+                cp.x, cp.y = round(wx, 3), round(wy, 3)
+                if cp.leveled_z is None: cp.leveled_z = self.state.live_poses.get_robot_leveled_z(default=None)
+                self.refresh_preview(); self.pointsChanged.emit()
         elif self.tool_mode == "brush" and (e.buttons() & Qt.MouseButton.LeftButton):
             self._stroke_pts.append((round(wx, 3), round(wy, 3)))
             self.update()

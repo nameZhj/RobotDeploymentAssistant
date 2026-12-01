@@ -39,13 +39,23 @@ class LiveRobotRecord:
     _cb_dance_active: bool = False
 
 
-def _clean_raw_pose(p: Dict[str, Any]) -> Dict[str, Any]:
+def _clean_raw_pose(p: Dict[str, Any], prev_pose: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     raw_q = p.get("q")
     q = [float(v) for v in raw_q[:4]] if isinstance(raw_q, (list, tuple)) and len(raw_q) >= 4 else None
+    has_z = "z" in p and p.get("z") is not None
+    if has_z:
+        z_val = float(p["z"])
+    elif prev_pose and prev_pose.get("has_z"):
+        z_val, has_z = float(prev_pose.get("z", 0.0)), True
+        if q is None and isinstance(prev_pose.get("q"), list):
+            q = list(prev_pose["q"])
+    else:
+        z_val = 0.0
     return {
         "x": float(p["x"]),
         "y": float(p["y"]),
-        "z": float(p.get("z", 0.0) or 0.0),
+        "z": z_val,
+        "has_z": bool(has_z),
         "yaw": float(p.get("yaw", 0.0) or 0.0),
         "q": q,
     }
@@ -95,7 +105,7 @@ class LiveRobotPoseStore:
                 elif not rec._cb_dance_active:
                     rec.active_dance, rec.dance_start_s = "", 0.0
             if has_pose:
-                rec.raw_pose = _clean_raw_pose(p)
+                rec.raw_pose = _clean_raw_pose(p, prev_pose=rec.raw_pose)
                 rec.pose_source = "sse"
                 rec.pose_mono_s = now
             if isinstance(sse_state, dict):
@@ -160,7 +170,7 @@ class LiveRobotPoseStore:
             if isinstance(cb_pose, dict) and "x" in cb_pose and "y" in cb_pose:
                 # Fresh SSE poses include Z + full quaternion; never let stale/2D callbacks overwrite them.
                 if rec.raw_pose is None or rec.pose_source != "sse" or (now - rec.pose_mono_s) > 3.0:
-                    rec.raw_pose = _clean_raw_pose(cb_pose)
+                    rec.raw_pose = _clean_raw_pose(cb_pose, prev_pose=rec.raw_pose)
                     rec.pose_source = "callback"
                     rec.pose_mono_s = now
 
@@ -174,16 +184,16 @@ class LiveRobotPoseStore:
     def get_robot_leveled_z(
         self, target_id: Optional[str] = None, tf: Optional[MapStageTransform] = None, default: Optional[float] = 0.0
     ) -> Optional[float]:
-        """Return robot height along leveled stage Z axis using real SSE 3D pose when available."""
+        """Return robot height along leveled stage Z axis using real 3D pose (with has_z) when available."""
         with self._lock:
             rp = None
             if target_id:
                 rec = self._records.get(str(target_id).upper())
-                if rec is not None and rec.raw_pose is not None:
+                if rec is not None and rec.raw_pose is not None and rec.raw_pose.get("has_z"):
                     rp = dict(rec.raw_pose)
             if rp is None:
-                sse_rec = next((r for r in self._records.values() if r.raw_pose is not None and r.pose_source == "sse"), None)
-                any_rec = sse_rec or next((r for r in self._records.values() if r.raw_pose is not None), None)
+                sse_rec = next((r for r in self._records.values() if r.raw_pose is not None and r.raw_pose.get("has_z") and r.pose_source == "sse"), None)
+                any_rec = sse_rec or next((r for r in self._records.values() if r.raw_pose is not None and r.raw_pose.get("has_z")), None)
                 if any_rec is not None and any_rec.raw_pose is not None:
                     rp = dict(any_rec.raw_pose)
         if rp is None:

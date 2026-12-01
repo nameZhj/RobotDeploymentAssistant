@@ -165,6 +165,14 @@ class RobotHttpSystemMixin:
             payload["restart_localization"] = bool(restart_localization)
         return self._request_json("POST", robot_ip, "/api/v1/slam/map/activate", payload=payload, port=port)
 
+    def delete_slam_map(
+        self, robot_ip: str, map_name: str = "", remote_path: str = "", port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/slam/map/delete",
+            payload={"map_name": map_name, "path": remote_path}, port=port,
+        )
+
     def wifi_status(self, robot_ip: str, ifname: str = "wlan0", port: int | None = None) -> RobotHttpResponse:
         return self._request_json("GET", robot_ip, f"/api/v1/wifi/status?ifname={quote(ifname or 'wlan0')}", port=port)
 

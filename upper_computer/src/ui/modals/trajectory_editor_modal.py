@@ -42,7 +42,7 @@ class TrajectoryEditorModal(UDialog):
         self.state = state
         groups = state.list_groups()
         default_gid = groups[0].id if groups else 1
-        default_no = state.traj_repo.next_trajectory_no(groups[0].bound_track_no or 1 if groups else 1)
+        default_no = state.traj_repo.next_trajectory_no(1)
         self._is_existing = traj is not None and traj.id is not None
         cur_map_id = state.scene.active_map_id
         self.traj = copy.deepcopy(traj) if traj is not None else TrajectoryEntity(
@@ -284,9 +284,10 @@ class TrajectoryEditorModal(UDialog):
         if self.traj.map_id is None:
             self.traj.map_id = self.state.scene.active_map_id
         self.traj.interpolation_mode = "linear"
-        self.traj.name = self.state.traj_repo.ensure_unique_name(
-            self.traj.name, exclude_id=self.traj.id, map_id=self.traj.map_id, filter_by_map=True,
-        )
+        self.traj.name = self.state.traj_repo.ensure_unique_name(self.traj.name, exclude_id=self.traj.id, map_id=self.traj.map_id, filter_by_map=True)
+        if (cur_lz := self.state.live_poses.get_robot_leveled_z(default=None)) is not None:
+            for cp in self.traj.control_points:
+                if cp.leveled_z is None: cp.leveled_z = round(float(cur_lz), 4)
         self.name_edit.setText(self.traj.name)
         sample_trajectory_50fps(self.traj)
         self.saved_traj = self.state.traj_repo.upsert_trajectory(self.traj)

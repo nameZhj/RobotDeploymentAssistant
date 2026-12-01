@@ -269,7 +269,7 @@ class StudioJsonCodec:
                 init_x=float(ip.get("x", 0.0)), init_y=float(ip.get("y", 0.0)), init_yaw=float(ip.get("yaw", 0.0)),
             ))
         default_gid = _default_group_id(self.traj_repo, scene.id or 1)
-        group_map = {int(g.get("id", 0)): self.traj_repo.upsert_group(TrajectoryGroupEntity(scene_id=scene.id or 1, name=str(g.get("name", "导入分组")), robot_count=int(g.get("robotCount", 1)), bound_track_no=int(g["trackId"]) if g.get("trackId") else None)).id or 1 for g in data.get("trajectoryGroups", [])}
+        group_map = {int(g.get("id", 0)): self.traj_repo.upsert_group(TrajectoryGroupEntity(scene_id=scene.id or 1, name=str(g.get("name", "导入分组")))).id or 1 for g in data.get("trajectoryGroups", [])}
         traj_by_no = {}
         for t_raw in data.get("trajectories", []):
             no_val, pts_csv = int(t_raw.get("no", 100001)), str(t_raw.get("trajectoryPointData", ""))

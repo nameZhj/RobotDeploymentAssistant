@@ -25,13 +25,11 @@ class ControlPoint2D:
 
 @dataclass
 class TrajectoryGroupEntity:
-    """Collapsible folder/group organizing single or formation trajectories and optional track binding."""
+    """Collapsible category folder organizing trajectory assets."""
 
     id: Optional[int] = None
     scene_id: int = 1
     name: str = "默认轨迹分组"
-    robot_count: int = 1
-    bound_track_no: Optional[int] = None
     sort_order: int = 0
 
 

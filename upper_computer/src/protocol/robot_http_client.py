@@ -139,8 +139,9 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def send_command(
         self, robot_ip: str, target_id: str, command: str, params: Optional[List[str]] = None,
         port: Optional[int] = None, exit_nav: bool = False, timeout_override: Optional[float] = None,
+        teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> RobotHttpResponse:
-        body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or [], **({"exit_nav": True} if exit_nav else {})}
+        body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or [], **({"exit_nav": True} if exit_nav else {}), **(teleop_meta or {})}
         if timeout_override is None:
             head = (command or "").strip().upper().split(",", 1)[0]
             min_t = 25.0 if (exit_nav and head in ("STAND", "GAIT")) else (15.0 if head == "DANCE" else (12.0 if head in ("STAND", "GAIT", "PASSIVE") else 0.0))
@@ -184,11 +185,10 @@ class RobotHttpClient(RobotHttpSystemMixin):
 
     def send_stop(
         self, robot_ip: str, emergency: bool = False, port: Optional[int] = None, timeout_override: Optional[float] = None,
+        teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> RobotHttpResponse:
-        return self._request_json(
-            "POST", robot_ip, "/api/v1/control/stop", payload={"emergency": emergency},
-            port=port, timeout_override=timeout_override,
-        )
+        body: Dict[str, Any] = {"emergency": emergency, **(teleop_meta or {})}
+        return self._request_json("POST", robot_ip, "/api/v1/control/stop", payload=body, port=port, timeout_override=timeout_override)
 
     def navctl(
         self, robot_ip: str, action: str, prepare_posture: bool = True, port: Optional[int] = None,

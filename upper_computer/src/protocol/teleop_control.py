@@ -1,10 +1,12 @@
 # @file: src/protocol/teleop_control.py
 # @brief: Shared G1 dual-track 5Hz teleop keymap, velocity-to-command mapper, and stateful keyboard controller reused by homepage & SLAM mapping.
-# @exports: TELEOP_TICK_INTERVAL_MS, TELEOP_ONE_SHOT_KEYS, TELEOP_TRANSLATION_KEYS, TELEOP_ROTATION_KEYS, get_teleop_config_dict, map_velocity_to_g1_command, parse_teleop_command, normalize_qt_key, TeleopKeyController
+# @exports: TELEOP_TICK_INTERVAL_MS, TELEOP_ONE_SHOT_KEYS, TELEOP_TRANSLATION_KEYS, TELEOP_ROTATION_KEYS, get_teleop_config_dict, map_velocity_to_g1_command, parse_teleop_command, normalize_qt_key, TeleopSessionSequencer, TeleopKeyController
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Dict, List, Tuple
+import uuid
 
 TELEOP_TICK_INTERVAL_MS = 200
 
@@ -75,6 +77,20 @@ def normalize_qt_key(key_code: int, text: str = "") -> str:
     if t in TELEOP_ONE_SHOT_KEYS or t in TELEOP_TRANSLATION_KEYS or t in TELEOP_ROTATION_KEYS:
         return t.lower() if len(t) == 1 and t.isalpha() else t
     return ""
+
+
+class TeleopSessionSequencer:
+    """Thread-safe monotonic teleop request sequence generator paired with a per-session UUID."""
+
+    def __init__(self, session_id: str = "") -> None:
+        self.session_id = (session_id or uuid.uuid4().hex[:12]).strip()
+        self._lock = threading.Lock()
+        self._seq = 0
+
+    def next_meta(self) -> Dict[str, Any]:
+        with self._lock:
+            self._seq += 1
+            return {"teleop_session": self.session_id, "teleop_seq": self._seq}
 
 
 class TeleopKeyController:

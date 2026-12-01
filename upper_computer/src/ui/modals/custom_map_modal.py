@@ -78,9 +78,9 @@ class CustomMapModal(UDialog):
             origin_y=grid.origin_y,
         )
         saved = self.state.map_repo.upsert_map(ent)
-        self.state.scene.active_map_id = saved.id
-        self.state.scene_repo.update_scene(self.state.scene)
-        self.state.reload_all()
+        self.state.switch_active_map(saved.id)
         self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, saved.id)
         self.state.bus.publish(StudioEvent.MAP_LOADED, saved.id)
+        self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
+        self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
         self.accept()

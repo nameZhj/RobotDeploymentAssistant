@@ -42,8 +42,8 @@ def _seed_default_scene(conn: object) -> None:
         (scene_id, "主舞台编排", now, now),
     )
     conn.execute(
-        """INSERT INTO trajectory_groups (scene_id, name, robot_count, bound_track_no, sort_order)
-           VALUES (?, ?, 1, 1, 0)""",
+        """INSERT INTO trajectory_groups (scene_id, name, sort_order)
+           VALUES (?, ?, 0)""",
         (scene_id, "默认轨迹分组"),
     )
 

@@ -250,6 +250,7 @@ class HttpLowerBridge:
 
     def send_command(
         self, target: str, raw_command: str, robot_ip: str = "", port: Optional[int] = None, exit_nav: bool = False,
+        teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
@@ -257,7 +258,7 @@ class HttpLowerBridge:
         parts = [p.strip() for p in (raw_command or "").split(",") if p.strip()]
         cmd = parts[0] if parts else raw_command
         params = parts[1:] if len(parts) > 1 else []
-        resp = self.client.send_command(ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav))
+        resp = self.client.send_command(ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav), teleop_meta=teleop_meta)
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "endpoint": resp.endpoint, "target": target, "robot_ip": ip, "port": use_port,
@@ -272,6 +273,7 @@ class HttpLowerBridge:
         port: Optional[int] = None,
         targets_map: Optional[Dict[str, Any]] = None,
         exit_nav: bool = False,
+        teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip()]
         if not targets or targets == ["ALL"]:
@@ -290,7 +292,7 @@ class HttpLowerBridge:
             )
             if not ip:
                 return {"ok": False, "success": False, "http_used": True, "target": tgt, "robot_ip": "", "port": p, "msg": f"机器人 [{tgt}] 未配置设备地址"}
-            return self.send_command(tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav))
+            return self.send_command(tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav), teleop_meta=teleop_meta)
 
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
             receipts = list(pool.map(lambda t: _send_one(t, False), targets))
@@ -536,7 +538,7 @@ class HttpLowerBridge:
 
     def send_stop(
         self, target: str = "", emergency: bool = False, robot_ip: str = "", port: Optional[int] = None,
-        targets_map: Optional[Dict[str, Any]] = None,
+        targets_map: Optional[Dict[str, Any]] = None, teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         tmap = targets_map or {}
         raw_tgt = (target or "").strip().upper()
@@ -552,7 +554,7 @@ class HttpLowerBridge:
                 ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
                 if not ip:
                     return {"target": tgt, "ok": False, "success": False, "http_used": True, "msg": f"机器人 [{tgt}] 未配置设备地址"}
-                res = self.send_stop(tgt, emergency=emergency, robot_ip=ip, port=use_port)
+                res = self.send_stop(tgt, emergency=emergency, robot_ip=ip, port=use_port, teleop_meta=teleop_meta)
                 return {"target": tgt, **res}
 
             with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
@@ -568,7 +570,7 @@ class HttpLowerBridge:
         ip, use_port = self._resolve_target_from_map(raw_tgt, tmap, robot_ip, port, reg_map)
         if not ip:
             return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址", "fleet": list(self._fleet_robots)}
-        resp = self.client.send_stop(ip, emergency=emergency, port=use_port)
+        resp = self.client.send_stop(ip, emergency=emergency, port=use_port, teleop_meta=teleop_meta)
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "data": resp.data, "msg": resp.message, "fleet": list(self._fleet_robots),

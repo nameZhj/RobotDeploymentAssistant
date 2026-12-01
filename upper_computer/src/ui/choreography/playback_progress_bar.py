@@ -84,7 +84,7 @@ class PlaybackProgressBar(QWidget):
         hl.setContentsMargins(8, 0, 8, 0)
         hl.setSpacing(6)
 
-        self.play_btn = UIconButton("play", tooltip="播放 / 暂停", size=24, color=C_TEXT_1, parent=self)
+        self.play_btn = UButton("播放", variant="primary", size="xs", icon_name="play", tooltip="播放 / 暂停本地任务链预览（Space）", parent=self)
         self.play_btn.clicked.connect(playback.toggle_play)
         hl.addWidget(self.play_btn)
 
@@ -109,6 +109,8 @@ class PlaybackProgressBar(QWidget):
         self.speed_btn = UButton("1.0x", variant="ghost", size="xs", parent=self)
         self.speed_btn.clicked.connect(self._cycle_speed)
         hl.addWidget(self.speed_btn)
+        for btn in (self.play_btn, self.stop_btn, self.replay_btn, self.speed_btn):
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.coll_badge = UBadge("0 碰撞", tone="ok", parent=self)
         hl.addWidget(self.coll_badge)
@@ -127,7 +129,8 @@ class PlaybackProgressBar(QWidget):
 
     def _on_play_state(self, playing: bool) -> None:
         from src.ui.design_system.svg_icons import render_svg_icon
-        self.play_btn.setIcon(render_svg_icon("pause" if playing else "play", color=C_TEXT_1, size=13))
+        self.play_btn.setText("暂停" if playing else "播放")
+        self.play_btn.setIcon(render_svg_icon("pause" if playing else "play", color="#ffffff", size=12))
 
     def _refresh(self) -> None:
         t = self.state.playhead_s
