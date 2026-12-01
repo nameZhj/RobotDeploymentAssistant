@@ -59,7 +59,6 @@ class StudioDatabase:
             conn.execute("ALTER TABLE trajectories ADD COLUMN bound_track_nos_json TEXT NOT NULL DEFAULT '[]'")
         if "map_id" not in cols:
             conn.execute("ALTER TABLE trajectories ADD COLUMN map_id INTEGER")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_traj_map ON trajectories(map_id)")
             srow = conn.execute("SELECT active_map_id FROM scenes ORDER BY id ASC LIMIT 1").fetchone()
             def_map_id = srow["active_map_id"] if (srow and srow["active_map_id"] is not None) else None
             if def_map_id is None:
@@ -67,6 +66,7 @@ class StudioDatabase:
                 def_map_id = mrow["id"] if mrow else None
             if def_map_id is not None:
                 conn.execute("UPDATE trajectories SET map_id=? WHERE map_id IS NULL", (int(def_map_id),))
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_traj_map ON trajectories(map_id)")
 
     @contextmanager
     def session(self) -> Iterator[sqlite3.Connection]:

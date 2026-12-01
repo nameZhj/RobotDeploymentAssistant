@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from src.commands.motion_action_helpers import settle_exit_nav_active
 from src.commands.motion_command_executor import MotionCommandExecutor
 from src.config.agent_logger import log_agent_event
 from src.config.ros_env_config import RosEnvConfig
@@ -200,7 +201,13 @@ def navigate_to_pose(
                         if on_nav_cleanup is not None:
                             on_nav_cleanup()
                         ros_bridge.cancel_planning()
-                        ros_bridge.stop_cmd_vel()
+                        if udp is not None:
+                            ok_exit, err_exit = settle_exit_nav_active(udp, motion_exec._send_udp, motion_exec._robot_id(), timeout_s=3.5, stop_event=stop_event)
+                            log_agent_event("CHAIN_NAV_SETTLE", f"step={idx} exit_nav ok={ok_exit}", ok=ok_exit, mode=udp.tracker.mode, nav_input=udp.tracker.nav_input, reason=err_exit)
+                            if not ok_exit and (stop_event.is_set() or udp.tracker.is_safety_locked):
+                                return False, err_exit
+                        else:
+                            ros_bridge.stop_cmd_vel()
                     return True, ""
             elif dist > tol + 0.12:
                 xy_arrived_ts = None

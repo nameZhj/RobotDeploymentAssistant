@@ -1,10 +1,14 @@
 # @file: src/commands/motion_action_helpers.py
 # @brief: Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor.
-# @exports: parse_velocity_args, dispatch_reserved_slot
+# @exports: parse_velocity_args, settle_exit_nav_active, dispatch_reserved_slot
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from src.config.agent_logger import log_agent_event
 
 
 def parse_velocity_args(cmd: str, args: List[str], lim: Dict[str, float]) -> Tuple[float, float, float, float, str]:
@@ -26,13 +30,121 @@ def parse_velocity_args(cmd: str, args: List[str], lim: Dict[str, float]) -> Tup
     return vx, vy, vyaw, dur, f"{'BACKWARD' if cmd == 'BACK' else cmd},{dur:.2f}"
 
 
+def _is_dance_ready_from_nav(tracker: Any) -> bool:
+    mode = str(getattr(tracker, "mode", "") or "").upper()
+    has_in = bool(getattr(tracker, "has_nav_input", False))
+    nav_in = str(getattr(tracker, "nav_input", "") or "").upper()
+    return mode in ("GAIT", "STAND") and (not has_in or nav_in != "ACTIVE")
+
+
+def _is_wrong_mode(udp_res: Any) -> bool:
+    text = f"{getattr(udp_res, 'error_code', '') or ''} {getattr(udp_res, 'message', '') or ''}".upper()
+    return "WRONG_MODE" in text
+
+
+def _wait_mode_with_poll(
+    motion_udp: Any, robot_id: str, predicate: Callable[[Any], bool],
+    timeout_s: float, stop_event: Optional[threading.Event],
+) -> Tuple[bool, str]:
+    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    last_err = ""
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return False, "任务已中止"
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            return False, last_err or "等待 G1 状态收敛超时"
+        ok, err = motion_udp.wait_for_state(predicate, min(0.6, rem), stop_event)
+        if ok:
+            return True, ""
+        last_err = err
+        tr = getattr(motion_udp, "tracker", None)
+        if (stop_event is not None and stop_event.is_set()) or (tr is not None and tr.is_safety_locked):
+            return False, err
+        if time.monotonic() >= deadline:
+            return False, err
+        motion_udp.send_command(robot_id, "QUERY_STATE", wait_ack=False)
+
+
+def _aborted_or_locked(stop_event: Optional[threading.Event], tracker: Any) -> bool:
+    return (stop_event is not None and stop_event.is_set()) or bool(tracker is not None and tracker.is_safety_locked)
+
+
+def settle_exit_nav_active(
+    motion_udp: Any,
+    send_udp: Callable[[str], Any],
+    robot_id: str,
+    timeout_s: float = 3.5,
+    stop_event: Optional[threading.Event] = None,
+) -> Tuple[bool, str]:
+    """Send UDP STOP and wait for G1 to leave NAV_ACTIVE/ACTIVE into GAIT or STAND without injecting /cmd_vel."""
+    if motion_udp is None:
+        return True, ""
+    tr = getattr(motion_udp, "tracker", None)
+    m_cur = str(getattr(tr, "mode", "") or "").upper()
+    n_cur = str(getattr(tr, "nav_input", "") or "").upper()
+    if (m_cur in ("", "NAV_ACTIVE") or n_cur == "ACTIVE") and hasattr(motion_udp, "sync_state"):
+        motion_udp.sync_state(robot_id, timeout_s=0.35)
+        m_cur = str(getattr(tr, "mode", "") or "").upper()
+        n_cur = str(getattr(tr, "nav_input", "") or "").upper()
+    if m_cur == "NAV_ACTIVE" or n_cur == "ACTIVE":
+        send_udp("STOP")
+        if hasattr(motion_udp, "wait_for_state"):
+            return _wait_mode_with_poll(motion_udp, robot_id, _is_dance_ready_from_nav, timeout_s, stop_event)
+    return True, ""
+
+
+def _prepare_and_send_dance(
+    canonical: str, motion_udp: Any, ros_bridge: Any, send_udp: Callable[[str], Any],
+    stop_nav_hook: Optional[Callable[[], Dict[str, Any]]], robot_id: str, stop_event: Optional[threading.Event],
+) -> Tuple[Any, Dict[str, Any], str]:
+    prep: Dict[str, Any] = {"steps": []}
+    tr = getattr(motion_udp, "tracker", None)
+    if stop_nav_hook is None:
+        ros_bridge.cancel_planning()
+        had_active = str(getattr(tr, "mode", "") or "").upper() in ("", "NAV_ACTIVE") or str(getattr(tr, "nav_input", "") or "").upper() == "ACTIVE"
+        ok_w, err_w = settle_exit_nav_active(motion_udp, send_udp, robot_id, timeout_s=3.5, stop_event=stop_event)
+        if had_active or not ok_w:
+            prep["steps"].append("STOP_FOR_NAV_EXIT")
+            prep["exit_nav_wait_ok"] = ok_w
+        if not ok_w and _aborted_or_locked(stop_event, tr):
+            return None, prep, err_w
+
+    udp_res = send_udp(f"DANCE,{canonical}")
+    if not udp_res.ok and _is_wrong_mode(udp_res) and not _aborted_or_locked(stop_event, tr):
+        if hasattr(motion_udp, "sync_state"):
+            motion_udp.sync_state(robot_id, timeout_s=0.4)
+        was_nav_active = str(getattr(tr, "mode", "") or "").upper() == "NAV_ACTIVE" or str(getattr(tr, "nav_input", "") or "").upper() == "ACTIVE"
+        if was_nav_active:
+            ok_w, err_w = settle_exit_nav_active(motion_udp, send_udp, robot_id, timeout_s=3.0, stop_event=stop_event)
+            if not ok_w and _aborted_or_locked(stop_event, tr):
+                return None, prep, err_w
+            prep["steps"].append("WAIT_NAV_EXIT_RETRY")
+            prep["retry_exit_nav_wait_ok"] = ok_w
+            udp_res = send_udp(f"DANCE,{canonical}")
+        if not udp_res.ok and _is_wrong_mode(udp_res) and not _aborted_or_locked(stop_event, tr):
+            if str(getattr(tr, "mode", "") or "").upper() != "STAND":
+                prep["steps"].append("STAND_RETRY")
+                res_st = send_udp("STAND")
+                if res_st.ok and hasattr(motion_udp, "wait_for_state"):
+                    ok_s, err_s = _wait_mode_with_poll(motion_udp, robot_id, lambda t: str(getattr(t, "mode", "") or "").upper() == "STAND", 4.0, stop_event)
+                    prep["stand_wait_ok"] = ok_s
+                    if not ok_s and _aborted_or_locked(stop_event, tr):
+                        return None, prep, err_s
+                udp_res = send_udp(f"DANCE,{canonical}")
+    if prep["steps"]:
+        log_agent_event("DANCE_MODE_PREP", f"{canonical}: ok={udp_res.ok}", ok=udp_res.ok, steps=",".join(prep["steps"]))
+    return udp_res, prep, ""
+
+
 def dispatch_reserved_slot(
     cmd: str, args: List[str], auth: str, reg: Dict[str, Any], active_motion: Dict[str, Any],
     dds_hook: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]],
     motion_udp: Any, ros_bridge: Any, send_udp: Callable[[str], Any], fail_mode: Callable[[Any], str],
     result_cls: Any, stop_nav_hook: Optional[Callable[[], Dict[str, Any]]] = None,
+    robot_id: str = "A", stop_event: Optional[threading.Event] = None,
 ) -> Any:
-    """Resolve dance alias, automatically stop active navigation before dance, and dispatch to DDS/UDP/reserved slot."""
+    """Resolve dance alias, automatically stop active navigation or wait out NAV_ACTIVE before dance, and dispatch."""
     if cmd == "DANCE":
         if not args:
             return result_cls(False, cmd, args, "REJECTED", auth, "DANCE 指令缺少动作别名参数")
@@ -57,19 +169,18 @@ def dispatch_reserved_slot(
                 res_dds["nav_cleanup"] = nav_cleanup
             return result_cls(True, cmd, [canonical], "REAL", auth, f"已通过 DDS 钩子执行舞蹈 {canonical}", res_dds)
         if motion_udp is not None:
-            if stop_nav_hook is None:
-                mode_now = str(getattr(getattr(motion_udp, "tracker", None), "mode", "") or "").upper()
-                if mode_now != "PASSIVE":
-                    ros_bridge.cancel_planning()
-                    ros_bridge.stop_cmd_vel()
-            udp_res = send_udp(f"DANCE,{canonical}")
+            udp_res, mode_prep, abort_err = _prepare_and_send_dance(canonical, motion_udp, ros_bridge, send_udp, stop_nav_hook, robot_id, stop_event)
+            if udp_res is None:
+                return result_cls(False, cmd, [canonical], "REJECTED", auth, abort_err or "任务已中止", {"alias": canonical, "mode_prep": mode_prep})
             mode = "REAL" if udp_res.ok else fail_mode(udp_res)
             if udp_res.ok:
                 active_motion["state"] = "DANCE"
                 active_motion["active_dance"] = canonical
-            details = {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "udp": udp_res.to_dict()}
+            details: Dict[str, Any] = {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "udp": udp_res.to_dict()}
             if nav_cleanup:
                 details["nav_cleanup"] = nav_cleanup
+            if mode_prep.get("steps"):
+                details["mode_prep"] = mode_prep
             return result_cls(udp_res.ok, cmd, [canonical], mode, auth, f"已通过 UDP 下发舞蹈 {canonical}" if udp_res.ok else udp_res.message, details)
         active_motion["active_dance"] = canonical
         details = {"alias": canonical, "mapped_keys": entry["keys"] if entry else [], "slot_status": "RESERVED"}
