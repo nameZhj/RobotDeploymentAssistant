@@ -1,6 +1,6 @@
 # @file: src/ui/mapping/pcd_remote_sync.py
 # @brief: Wi-Fi HTTP PCD helpers: discovery, download/push, unique map naming, rotation save, stage sync, and dense 2D grid build.
-# @exports: list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, find_linked_local_map, load_pcd_with_grid, save_map_rotation_calibration, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
+# @exports: list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, find_linked_local_map, load_pcd_with_grid, sync_robot_active_map, save_map_rotation_calibration, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
 
 from __future__ import annotations
 
@@ -181,14 +181,13 @@ def load_pcd_with_grid(state, map_id: int | None, fallback: PcdMapEntity) -> Tup
     return cur, cloud
 
 
-def sync_and_activate_stage_map(
-    state, map_id: int | None, fallback: PcdMapEntity, robot_ip: str = "", restart_localization: Optional[bool] = True,
-) -> Tuple[PcdMapEntity, PcdPointCloud, str, str]:
-    """Load selected map cleanly and ensure the robot's active navigation map matches it."""
-    cur, cloud = load_pcd_with_grid(state, map_id, fallback)
+def sync_robot_active_map(
+    state, cur: PcdMapEntity, robot_ip: str = "", restart_localization: Optional[bool] = True,
+) -> Tuple[str, str]:
+    """Synchronize robot's onboard navigation map with cur via HTTP without blocking stage preview."""
     ip = (robot_ip or "").strip()
     if not ip:
-        return cur, cloud, f"已加载地图「{cur.name}」到 2D/3D 舞台（未连接机器人，仅本地预览）", "ok"
+        return f"已加载地图「{cur.name}」到 2D/3D 舞台（未连接机器人，仅本地预览）", "ok"
 
     cm = cur.calib_matrix if isinstance(cur.calib_matrix, dict) else {}
     onboard_name = str(cm.get("onboard_map_name") or "").strip()
@@ -208,26 +207,35 @@ def sync_and_activate_stage_map(
 
     if act.status_code == 404 and isinstance(act.data, dict) and act.data.get("code") == "MAP_NOT_FOUND":
         if is_preview:
-            return cur, cloud, f"已加载地图「{cur.name}」到舞台，但机器人端未找到对应完整地图（未上传预览文件）", "warn"
+            return f"已加载地图「{cur.name}」到舞台，但机器人端未找到对应完整地图（未上传预览文件）", "warn"
         up = state.http_rpc.upload_slam_pcd(
             ip, Path(cur.file_path), restart_localization=bool(restart_localization), activate=True,
         )
         if not up.ok:
-            return cur, cloud, f"已加载地图「{cur.name}」到舞台，同步至机器人失败", "warn"
+            return f"已加载地图「{cur.name}」到舞台，同步至机器人失败", "warn"
         act2 = state.http_rpc.activate_slam_map(ip, map_name=(stem or cur.name), restart_localization=restart_localization)
         if not act2.ok and act2.status_code != 404:
-            return cur, cloud, f"已上传地图「{cur.name}」至机器人，切换失败", "warn"
-        return cur, cloud, f"已加载地图「{cur.name}」至舞台，并同步切换机器人地图", "ok"
+            return f"已上传地图「{cur.name}」至机器人，切换失败", "warn"
+        return f"已加载地图「{cur.name}」至舞台，并同步切换机器人地图", "ok"
     if act.ok:
         if act.data.get("already_active"):
-            return cur, cloud, f"已切换至地图「{cur.name}」（机器人已在使用此地图）", "ok"
+            return f"已切换至地图「{cur.name}」（机器人已在使用此地图）", "ok"
         suffix = "并重启定位" if act.data.get("restarted") else ""
-        return cur, cloud, f"已切换上位机与机器人地图为「{cur.name}」{suffix}", "ok"
+        return f"已切换上位机与机器人地图为「{cur.name}」{suffix}", "ok"
     if act.status_code == 409:
-        return cur, cloud, str(act.data.get("message") or act.message or "当前状态不允许切换地图"), "warn"
+        return str(act.data.get("message") or act.message or "当前状态不允许切换地图"), "warn"
     if act.status_code == 404:
-        return cur, cloud, f"已加载地图「{cur.name}」至舞台", "info"
-    return cur, cloud, f"已加载地图「{cur.name}」至舞台（机器人切换未成功）", "warn"
+        return f"已加载地图「{cur.name}」至舞台", "info"
+    return f"已加载地图「{cur.name}」至舞台（机器人切换未成功）", "warn"
+
+
+def sync_and_activate_stage_map(
+    state, map_id: int | None, fallback: PcdMapEntity, robot_ip: str = "", restart_localization: Optional[bool] = True,
+) -> Tuple[PcdMapEntity, PcdPointCloud, str, str]:
+    """Load selected map cleanly and ensure the robot's active navigation map matches it."""
+    cur, cloud = load_pcd_with_grid(state, map_id, fallback)
+    msg, tone = sync_robot_active_map(state, cur, robot_ip=robot_ip, restart_localization=restart_localization)
+    return cur, cloud, msg, tone
 
 
 def save_map_rotation_calibration(

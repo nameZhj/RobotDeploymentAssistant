@@ -41,13 +41,25 @@ class FormationPlannerCanvas(QWidget):
         self._pan_last: Optional[QPointF] = None
         self._grid_img: Optional[QImage] = None
         self._grid_meta = (0.0, 0.0, 0.05)
+        self._synced_map_key: Optional[tuple] = None
         self.setMinimumSize(360, 280)
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (self._sync_active_map(), self.update()))
+        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (setattr(self, "_synced_map_key", None), self._sync_active_map(), self.update()))
         state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self.update())
         self._sync_active_map()
 
+    @staticmethod
+    def _map_key(m) -> Optional[tuple]:
+        return (m.id, str(m.grid_png_path or ""), round(float(m.origin_x), 4), round(float(m.origin_y), 4)) if m else None
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._map_key(self.state.active_map) != self._synced_map_key:
+            self._sync_active_map()
+            self.update()
+
     def _sync_active_map(self) -> None:
         m = self.state.active_map
+        self._synced_map_key = self._map_key(m)
         p = Path(m.grid_png_path) if m and m.grid_png_path else None
         img = QImage.fromData(p.read_bytes()) if p and p.exists() else None
         self._grid_img = img if (img is not None and not img.isNull()) else (QImage(str(p)) if p and p.exists() else None)

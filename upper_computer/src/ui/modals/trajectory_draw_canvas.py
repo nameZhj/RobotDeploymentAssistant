@@ -170,7 +170,10 @@ class TrajectoryDrawCanvas(QWidget):
         ox, oy, res = self._grid_meta
         paint_occupancy_map(p, self._grid_img, ox, oy, res, origin, self.ppm)
 
-        if len(self._preview_pts) >= 2:
+        if len(self.traj.control_points) >= 2:
+            p.setPen(QPen(QColor(C_ACCENT), 2.4))
+            p.drawPolyline(QPolygonF([world_to_screen(cp.x, cp.y, origin, self.ppm) for cp in self.traj.control_points]))
+        elif len(self._preview_pts) >= 2:
             p.setPen(QPen(QColor(C_ACCENT), 2.4))
             step = max(1, len(self._preview_pts) // 90)
             poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, self.ppm) for r in self._preview_pts[::step]])

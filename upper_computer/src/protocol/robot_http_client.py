@@ -140,12 +140,12 @@ class RobotHttpClient(RobotHttpSystemMixin):
         self, robot_ip: str, target_id: str, command: str, params: Optional[List[str]] = None,
         port: Optional[int] = None, exit_nav: bool = False, timeout_override: Optional[float] = None,
     ) -> RobotHttpResponse:
-        body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or []}
-        if exit_nav:
-            body["exit_nav"] = True
-        return self._request_json(
-            "POST", robot_ip, "/api/v1/control/command", payload=body, port=port, timeout_override=timeout_override,
-        )
+        body: Dict[str, Any] = {"target_id": target_id, "command": command, "params": params or [], **({"exit_nav": True} if exit_nav else {})}
+        if timeout_override is None:
+            head = (command or "").strip().upper().split(",", 1)[0]
+            min_t = 25.0 if (exit_nav and head in ("STAND", "GAIT")) else (15.0 if head == "DANCE" else (12.0 if head in ("STAND", "GAIT", "PASSIVE") else 0.0))
+            timeout_override = max(self._timeout(), min_t) if min_t else None
+        return self._request_json("POST", robot_ip, "/api/v1/control/command", payload=body, port=port, timeout_override=timeout_override)
 
     def get_control_state(self, robot_ip: str, sync: bool = False, port: Optional[int] = None) -> RobotHttpResponse:
         path = "/api/v1/control/state?sync=1" if sync else "/api/v1/control/state"
@@ -158,10 +158,9 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def send_posture(
         self, robot_ip: str, posture: str, wait_ready: bool = False, port: Optional[int] = None,
     ) -> RobotHttpResponse:
-        timeout = max(self._timeout(), 12.0) if wait_ready else None
         return self._request_json(
             "POST", robot_ip, "/api/v1/control/posture",
-            payload={"posture": posture, "wait_ready": bool(wait_ready)}, port=port, timeout_override=timeout,
+            payload={"posture": posture, "wait_ready": bool(wait_ready)}, port=port, timeout_override=max(self._timeout(), 12.0),
         )
 
     def ensure_gait(

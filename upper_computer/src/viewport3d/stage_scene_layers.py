@@ -43,9 +43,13 @@ def draw_trajectories(gl, state, hex_to_rgb: Callable[[str], Tuple[float, float,
         ) or (by_no.get(traj.bound_track_nos[0]) if traj and traj.bound_track_nos else None)
         gl.glColor3f(*hex_to_rgb(track_match.color_hex if track_match else "#60A5FA"))
         gl.glBegin(gl.GL_LINE_STRIP)
-        for row in pts[::max(1, len(pts) // 80)]:
-            gl.glVertex3f(float(row[1]), float(row[2]), 0.02)
-        gl.glVertex3f(float(pts[-1, 1]), float(pts[-1, 2]), 0.02)
+        if traj and len(traj.control_points) >= 2:
+            for cp in traj.control_points:
+                gl.glVertex3f(float(cp.x), float(cp.y), 0.02)
+        else:
+            for row in pts[::max(1, len(pts) // 80)]:
+                gl.glVertex3f(float(row[1]), float(row[2]), 0.02)
+            gl.glVertex3f(float(pts[-1, 1]), float(pts[-1, 2]), 0.02)
         gl.glEnd()
 
 

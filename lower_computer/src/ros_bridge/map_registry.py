@@ -1,17 +1,26 @@
 # @file: src/ros_bridge/map_registry.py
-# @brief: Onboard multi-map active-map metadata, >2GB fast hashing, hardlink zero-copy archival, and flush-stability checks.
-# @exports: ensure_unique_map_stem, get_active_map_meta, record_active_map_meta, activate_onboard_map, enrich_maps_payload, link_or_copy_pcd, unlink_shared_primary_pcds, snapshot_primary_pcds, wait_fresh_pcd_stable
+# @brief: Onboard multi-map active-map metadata, map.pcd self-healing, and map activation/switching.
+# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable, get_active_map_meta, record_active_map_meta, ensure_loc_map_present, activate_onboard_map, enrich_maps_payload
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 from pathlib import Path
-import re
-import shutil
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from src.config.agent_logger import log_agent_event
+from src.ros_bridge.pcd_file_ops import (
+    ensure_unique_map_stem,
+    file_sha256,
+    is_primary_pcd_fresh,
+    link_or_copy_pcd,
+    resolve_loc_data_dir,
+    sanitize_map_stem,
+    snapshot_primary_pcds,
+    unlink_shared_primary_pcds,
+    wait_fresh_pcd_stable,
+)
 
 if TYPE_CHECKING:
     from src.api.routes import LowerComputerContext
@@ -19,133 +28,19 @@ if TYPE_CHECKING:
 _ACTIVE_META_NAME = "active_map.json"
 
 
-def sanitize_map_stem(raw_name: str, default: str = "slam_scan") -> str:
-    stem = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "_", Path(raw_name or default).name.replace(".pcd", "")).strip("_")
-    return stem or default
-
-
-def ensure_unique_map_stem(
-    raw_name: str, search_dirs: Sequence[Path], reserved: Sequence[str] = (),
-) -> str:
-    """Return a filesystem-safe stem guaranteed not to collide with existing .pcd maps."""
-    stem = sanitize_map_stem(raw_name)
-    taken = {sanitize_map_stem(str(r)).lower() for r in reserved if str(r).strip()}
-    for d in search_dirs:
-        try:
-            if d.exists() and d.is_dir():
-                for fp in d.rglob("*.pcd"):
-                    taken.add(fp.stem.lower())
-        except OSError:
-            continue
-    if stem.lower() not in taken:
-        return stem
-    base = re.sub(r"_\d+$", "", stem) or stem
-    idx = 2
-    while f"{base}_{idx:02d}".lower() in taken:
-        idx += 1
-    return f"{base}_{idx:02d}"
-
-
-def _file_sha256(path: Path) -> str:
-    size = path.stat().st_size
-    h = hashlib.sha256()
-    if size <= 64 * 1024 * 1024:
-        with path.open("rb") as fp:
-            while chunk := fp.read(65536):
-                h.update(chunk)
-        return h.hexdigest()
-    win = 4 * 1024 * 1024
-    h.update(str(size).encode("ascii"))
-    with path.open("rb") as fp:
-        for pos in (0, max(0, (size - win) // 2), max(0, size - win)):
-            fp.seek(pos)
-            h.update(fp.read(win))
-    return f"fast:{h.hexdigest()}"
-
-
-def link_or_copy_pcd(src: Path, dst: Path) -> None:
-    """Zero-copy atomic hardlink on the same filesystem, falling back to shutil.copy2 across filesystems."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() and dst.resolve() == src.resolve():
-        return
-    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
-    if tmp.exists():
-        tmp.unlink()
-    try:
-        os.link(src, tmp)
-    except OSError:
-        shutil.copy2(src, tmp)
-    tmp.replace(dst)
-
-
-def _iter_primary_pcds(dirs: Sequence[Path]):
-    for d in dirs:
-        for nm in ("scans.pcd", "map.pcd"):
-            yield d / nm
-
-
-def unlink_shared_primary_pcds(dirs: Sequence[Path]) -> None:
-    """Break hardlink sharing on scans.pcd/map.pcd before mapping so new writes cannot overwrite archived maps."""
-    for p in _iter_primary_pcds(dirs):
-        try:
-            if p.is_file() and p.stat().st_nlink > 1:
-                p.unlink()
-        except OSError:
-            pass
-
-
-def snapshot_primary_pcds(dirs: Sequence[Path]) -> Dict[str, Tuple[int, int]]:
-    snap: Dict[str, Tuple[int, int]] = {}
-    for p in _iter_primary_pcds(dirs):
-        try:
-            if p.is_file():
-                st = p.stat()
-                snap[str(p)] = (st.st_size, st.st_mtime_ns)
-        except OSError:
-            pass
-    return snap
-
-
-def _is_valid_pcd_header(path: Path) -> bool:
-    try:
-        with path.open("rb") as fp:
-            head = fp.read(1024).decode("ascii", errors="ignore").upper()
-        return ("FIELDS" in head and "POINTS" in head and "DATA" in head)
-    except OSError:
-        return False
-
-
-def wait_fresh_pcd_stable(
-    dirs: Sequence[Path], before_snap: Dict[str, Tuple[int, int]], started_wall: float, max_wait_s: float = 45.0,
-) -> Optional[Path]:
-    """Wait for a freshly written >0B scans.pcd/map.pcd to stabilize in size after finish-mapping."""
-    deadline = time.monotonic() + max(1.0, float(max_wait_s))
-    prev_sizes: Dict[str, int] = {}
-    while True:
-        best: Optional[Tuple[int, int, Path]] = None
-        for p in _iter_primary_pcds(dirs):
-            try:
-                if not p.is_file():
-                    continue
-                st = p.stat()
-                prev = before_snap.get(str(p))
-                fresh = prev is None or (st.st_size, st.st_mtime_ns) != prev or (st.st_mtime >= started_wall - 2.0)
-                if st.st_size > 0 and fresh and (best is None or (st.st_mtime_ns, st.st_size) > (best[0], best[1])):
-                    best = (st.st_mtime_ns, st.st_size, p)
-            except OSError:
-                continue
-        if best is not None:
-            key, sz, cand = str(best[2]), best[1], best[2]
-            if prev_sizes.get(key) == sz and _is_valid_pcd_header(cand):
-                return cand
-            prev_sizes[key] = sz
-        if time.monotonic() >= deadline:
-            return best[2] if (best is not None and _is_valid_pcd_header(best[2])) else None
-        time.sleep(1.2)
-
-
 def _meta_file(ctx: LowerComputerContext) -> Path:
     return ctx.cfg.cache_dir / _ACTIVE_META_NAME
+
+
+def _read_raw_meta(ctx: LowerComputerContext) -> Optional[Dict[str, Any]]:
+    mf = _meta_file(ctx)
+    if not mf.is_file():
+        return None
+    try:
+        raw = json.loads(mf.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 def record_active_map_meta(
@@ -160,7 +55,7 @@ def record_active_map_meta(
         "name": sanitize_map_stem(name),
         "path": str(path),
         "active_target": str(active_target or path),
-        "sha256": sha256 or (_file_sha256(path) if path.is_file() else ""),
+        "sha256": sha256 or (file_sha256(path) if path.is_file() else ""),
         "updated_at": time.time(),
     }
     mf = _meta_file(ctx)
@@ -174,26 +69,64 @@ def record_active_map_meta(
 def get_active_map_meta(
     ctx: LowerComputerContext, discovered: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Return active onboard map metadata from cache, falling back to primary scans.pcd/map.pcd."""
-    mf = _meta_file(ctx)
-    if mf.is_file():
-        try:
-            raw = json.loads(mf.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                p = Path(str(raw.get("path") or ""))
-                tgt = Path(str(raw.get("active_target") or p))
-                if p.is_file() or tgt.is_file():
-                    return raw
-        except (OSError, ValueError):
-            pass
+    """Return active onboard map metadata from cache, falling back to primary map.pcd/scans.pcd."""
+    raw = _read_raw_meta(ctx)
+    if raw is not None:
+        p = Path(str(raw.get("path") or ""))
+        tgt = Path(str(raw.get("active_target") or p))
+        if p.is_file() or tgt.is_file():
+            return raw
     disc = discovered if discovered is not None else ctx.discovery.discover_pcd_maps()
     maps = disc.get("maps") or []
-    preferred = next((m for m in maps if Path(str(m.get("path", ""))).name in ("scans.pcd", "map.pcd")), None)
+    preferred = next((m for m in maps if Path(str(m.get("path", ""))).name == "map.pcd"), None)
+    if preferred is None:
+        preferred = next((m for m in maps if Path(str(m.get("path", ""))).name == "scans.pcd"), None)
     pick = preferred or (maps[0] if maps else None)
     if not pick:
         return None
     p = Path(str(pick["path"]))
     return {"name": str(pick.get("name") or p.stem), "path": str(p), "active_target": str(p), "sha256": ""}
+
+
+def ensure_loc_map_present(
+    ctx: LowerComputerContext, discovered: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    """Ensure Open3D localization data/map.pcd exists and is non-empty, restoring from active/scans/latest map if missing."""
+    disc = discovered if discovered is not None else ctx.discovery.discover_pcd_maps()
+    search_dirs = [Path(d) for d in (disc.get("search_dirs") or [])]
+    loc_data_dir = resolve_loc_data_dir(search_dirs, ctx.cfg.maps_dir)
+    loc_map = loc_data_dir / "map.pcd"
+    try:
+        if loc_map.is_file() and loc_map.stat().st_size > 0:
+            return loc_map
+    except OSError:
+        pass
+
+    candidates: List[Path] = []
+    raw_meta = _read_raw_meta(ctx)
+    if raw_meta:
+        for key in ("path", "active_target"):
+            val = str(raw_meta.get(key) or "").strip()
+            if val:
+                candidates.append(Path(val))
+    candidates.append(loc_data_dir / "scans.pcd")
+    for item in disc.get("maps") or []:
+        p_str = str(item.get("path") or "").strip()
+        if p_str:
+            candidates.append(Path(p_str))
+
+    for cand in candidates:
+        try:
+            if not cand.is_file() or cand.stat().st_size <= 0:
+                continue
+            if loc_map.exists() and cand.resolve() == loc_map.resolve():
+                continue
+            link_or_copy_pcd(cand, loc_map)
+            log_agent_event("LOC_MAP_RESTORED", f"restored missing {loc_map} from {cand}", src=str(cand), dst=str(loc_map))
+            return loc_map
+        except OSError:
+            continue
+    return None
 
 
 def enrich_maps_payload(ctx: LowerComputerContext, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -247,7 +180,7 @@ def activate_onboard_map(
     remote_path: str = "",
     restart_localization: Optional[bool] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Switch active navigation .pcd (scans.pcd) to an onboard map and restart localization when needed."""
+    """Switch active navigation .pcd (data/map.pcd + scans.pcd) to an onboard map and restart localization when needed."""
     if ctx.navctl.active_mode == "mapping":
         return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "遥控建图进行中，请先保存或取消建图后再切换地图"}
     discovered = ctx.discovery.discover_pcd_maps()
@@ -256,18 +189,19 @@ def activate_onboard_map(
         label = map_name or remote_path or "未指定"
         return 404, {"ok": False, "code": "MAP_NOT_FOUND", "message": f"机载未找到地图 {label}"}
 
-    digest = _file_sha256(src)
-    search_dirs = discovered.get("search_dirs") or []
-    primary_dir = Path(search_dirs[0]) if search_dirs else ctx.cfg.maps_dir
-    primary_dir.mkdir(parents=True, exist_ok=True)
-    scans_path = primary_dir / "scans.pcd"
+    digest = file_sha256(src)
+    search_dirs = [Path(d) for d in (discovered.get("search_dirs") or [])]
+    loc_data_dir = resolve_loc_data_dir(search_dirs, ctx.cfg.maps_dir)
+    loc_data_dir.mkdir(parents=True, exist_ok=True)
+    map_path = loc_data_dir / "map.pcd"
+    scans_path = loc_data_dir / "scans.pcd"
     ros_up = ctx.ros_bridge.is_ros_master_reachable()
     should_restart = bool(restart_localization) if restart_localization is not None else (ctx.navctl.active_mode == "localization" or ros_up)
 
     cur = get_active_map_meta(ctx, discovered=discovered)
     same_map = (
         cur and str(cur.get("name") or "").lower() == src.stem.lower()
-        and str(cur.get("sha256") or "") == digest and scans_path.is_file() and _file_sha256(scans_path) == digest
+        and str(cur.get("sha256") or "") == digest and map_path.is_file() and file_sha256(map_path) == digest
     )
     if same_map and (not should_restart or (ros_up and ctx.navctl.active_mode == "localization")):
         return 200, {
@@ -275,9 +209,12 @@ def activate_onboard_map(
             "active_map": cur, "restarted": False, "message": f"导航已在使用地图 {src.stem}",
         }
 
-    if src.resolve() != scans_path.resolve():
+    src_resolved = src.resolve()
+    if src_resolved != map_path.resolve():
+        link_or_copy_pcd(src, map_path)
+    if scans_path.is_file() and src_resolved != scans_path.resolve():
         link_or_copy_pcd(src, scans_path)
-    meta = record_active_map_meta(ctx, src.stem, src, active_target=scans_path, sha256=digest)
+    meta = record_active_map_meta(ctx, src.stem, src, active_target=map_path, sha256=digest)
     navctl_res, restarted = None, False
     if should_restart:
         ctx.slam_tap.stop(clear_pose=True)

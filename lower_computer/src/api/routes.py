@@ -82,10 +82,10 @@ class LowerComputerContext:
 
     def stop_navigation_for_dance(self, reason: str = "dance") -> Dict[str, Any]:
         """Cancel active ROS planning, zero cmd_vel, stop SLAM tap, and stop navctl if running."""
-        self.safety.set_nav_mode("stopped"); self.safety.suppress_nav_noise(4.0)
+        self.safety.set_nav_mode("stopped"); self.safety.suppress_nav_noise(15.0)
         ros_cancel = self.ros_bridge.cancel_planning(); cmd_stop = self.ros_bridge.stop_cmd_vel()
         self.mapping_mgr.remember_last_ros_pose(); self.slam_tap.stop(); reset_inproc_publishers()
-        nav_stop = self.navctl.stop_if_running()
+        nav_stop = self.navctl.stop_if_running(); self.safety.suppress_nav_noise(6.0)
         log_agent_event(
             "DANCE_STOP_NAV",
             f"auto-stopped navigation for {reason}",

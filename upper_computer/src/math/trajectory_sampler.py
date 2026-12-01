@@ -48,17 +48,8 @@ def sample_trajectory_50fps(
     total_time = max(0.1, float(traj.duration))
     t_frames = build_time_frames(total_time, dt)
 
-    if traj.interpolation_mode == "linear":
-        arc_len = compute_polyline_length(ctrl)
-        pts_xy = _sample_linear(ctrl, t_frames, total_time)
-    else:
-        table = build_arc_length_table_2d(ctrl)
-        arc_len = table.total_length
-        profile = build_smooth_profile(arc_len, total_time=total_time)
-        pts_xy = [
-            catmull_rom_point_2d(ctrl, u_from_s(table, profile.s_at(t)))
-            for t in t_frames
-        ]
+    arc_len = compute_polyline_length(ctrl)
+    pts_xy = _sample_linear(ctrl, t_frames, total_time)
 
     yaws = _build_yaw_sequence(pts_xy, traj, t_frames, total_time)
     arr = np.column_stack(

@@ -57,6 +57,7 @@ class TrackLibPanel(UPanel):
         self.body_layout.addWidget(self.scroll, 1)
 
         state.bus.subscribe(StudioEvent.TRAJECTORY_LIB_UPDATED, lambda _p: self.refresh())
+        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.SCENE_CHANGED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.TASK_SWITCHED, lambda _p: self.refresh())
         self.refresh()

@@ -54,6 +54,7 @@ class StageViewport3D(QOpenGLWidget):
         self._last_pos: Optional[QPoint] = None
         self._pcd_xyz: Optional[np.ndarray] = None
         self._pcd_rgb: Optional[np.ndarray] = None
+        self._synced_map_key: Optional[tuple] = None
         self._live_pose: Optional[Tuple[float, float, float]] = None
         self._live_path: list = []
         self.live_only_mode: bool = False
@@ -69,8 +70,26 @@ class StageViewport3D(QOpenGLWidget):
         self.setMinimumSize(240, 180)
         for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):
             state.bus.subscribe(ev, lambda _p: self.update())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.suppress_active_map_sync else self.sync_active_map_cloud())
+        state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded)
         self.sync_active_map_cloud()
+
+    @staticmethod
+    def _map_key(m) -> Optional[tuple]:
+        return (m.id, str(m.file_path or ""), str(m.calib_matrix or "")) if m else None
+
+    def _on_map_loaded(self, _p) -> None:
+        if not self.suppress_active_map_sync:
+            self._synced_map_key = None; self.sync_active_map_cloud()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self.suppress_active_map_sync and self._map_key(self.state.active_map) != self._synced_map_key:
+            self.sync_active_map_cloud()
+
+    def sync_active_map_cloud(self) -> None:
+        self._synced_map_key = self._map_key(self.state.active_map)
+        pts, rgb = load_calibrated_map_cloud(self.state.active_map)
+        self.set_point_cloud(pts, rgb)
 
     @property
     def _live_robot_poses(self) -> Dict[str, Tuple[float, float, float]]:
@@ -81,13 +100,8 @@ class StageViewport3D(QOpenGLWidget):
         return self._motion_ctrl.live_states
 
     def _resolve_live_robot_motion(self, tid: str, st: Dict[str, object], now_mono: float):
-        if st:
-            self._motion_ctrl.live_states[tid] = st
+        if st: self._motion_ctrl.live_states[tid] = st
         return self._motion_ctrl.resolve_live_motion(tid, now_mono)
-
-    def sync_active_map_cloud(self) -> None:
-        pts, rgb = load_calibrated_map_cloud(self.state.active_map)
-        self.set_point_cloud(pts, rgb)
 
     def reset_view(self, preset: str = "iso") -> None:
         self.camera.reset_preset(preset)
@@ -108,30 +122,22 @@ class StageViewport3D(QOpenGLWidget):
 
     def set_live_nav_pose(self, pose: Optional[Tuple[float, float, float]], global_path=None) -> None:
         self._live_pose = pose
-        if global_path is not None:
-            self._live_path = [(float(pt[0]), float(pt[1])) for pt in global_path if len(pt) >= 2]
+        if global_path is not None: self._live_path = [(float(pt[0]), float(pt[1])) for pt in global_path if len(pt) >= 2]
         self.update()
 
     def set_live_robot_poses(self, poses: Dict[str, Tuple[float, float, float]]) -> None:
-        self._motion_ctrl.set_poses(poses)
-        self._sync_live_timer()
-        self.update()
+        self._motion_ctrl.set_poses(poses); self._sync_live_timer(); self.update()
 
     def set_live_robot_states(self, states: Dict[str, Dict[str, object]]) -> None:
-        self._motion_ctrl.set_states(states)
-        self._sync_live_timer()
-        self.update()
+        self._motion_ctrl.set_states(states); self._sync_live_timer(); self.update()
 
     def _sync_live_timer(self) -> None:
         active = self._motion_ctrl.decay_and_check_active()
-        if active and not self._live_anim_timer.isActive():
-            self._live_anim_timer.start()
-        elif not active and self._live_anim_timer.isActive():
-            self._live_anim_timer.stop()
+        if active and not self._live_anim_timer.isActive(): self._live_anim_timer.start()
+        elif not active and self._live_anim_timer.isActive(): self._live_anim_timer.stop()
 
     def _on_live_anim_tick(self) -> None:
-        self._sync_live_timer()
-        self.update()
+        self._sync_live_timer(); self.update()
 
     def initializeGL(self) -> None:
         if not _HAS_GL:

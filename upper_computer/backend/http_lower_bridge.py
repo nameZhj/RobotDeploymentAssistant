@@ -294,7 +294,10 @@ class HttpLowerBridge:
 
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
             receipts = list(pool.map(lambda t: _send_one(t, False), targets))
-        failed = [r["target"] for r in receipts if not r.get("ok") and r.get("status_code", 0) == 0]
+        failed = [
+            r["target"] for r in receipts
+            if not r.get("ok") and r.get("status_code", 0) == 0 and "timed out" not in str(r.get("msg", "")).lower()
+        ]
         rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
         if rebound:
             receipts = [_send_one(r["target"], True) if r["target"] in rebound else r for r in receipts]

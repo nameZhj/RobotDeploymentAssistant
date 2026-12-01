@@ -777,8 +777,11 @@ const RobotControl = {
         if (!nextCodes.has(code)) this.logTerminal('rx', `[FAULT CLEAR ${tid}] ${code} 已清除`);
       });
       if (cur.nav_status === 'FAILED') {
-        const reason = cur.nav_reason || 'FAILED';
-        if (this._notifiedNavFail[tid] !== reason) {
+        const reason = String(cur.nav_reason || 'FAILED').trim().toUpperCase();
+        const isBenign = ['CMD_VEL_TIMEOUT', 'TIMEOUT', 'USER_CANCEL'].includes(reason) || (reason === 'FAULT' && !cur.safety_locked);
+        if (isBenign) {
+          delete this._notifiedNavFail[tid];
+        } else if (this._notifiedNavFail[tid] !== reason) {
           this._notifiedNavFail[tid] = reason;
           this.logTerminal('error', `[NAV FAIL ${tid}] ${reason}`);
           if (reason === 'LOC_LOST' && typeof showToast === 'function') showToast(`机器人 ${tid} 定位丢失，请前往表演监测重定位`, 'error');

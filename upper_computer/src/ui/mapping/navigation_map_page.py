@@ -205,7 +205,8 @@ class NavigationMapPage(QWidget):
     def _apply_existing_map_visibility(self) -> None:
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
         if self._show_existing_map:
-            self.vp3d.sync_active_map_cloud(); self.map2d._sync_active_map(); self.map2d.update()
+            self.map2d._synced_map_key = None; self.map2d._sync_active_map(); self.map2d.repaint()
+            self.vp3d._synced_map_key = None; self.vp3d.sync_active_map_cloud(); self.vp3d.update()
         else:
             self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
 

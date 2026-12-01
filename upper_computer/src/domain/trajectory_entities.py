@@ -41,11 +41,12 @@ class TrajectoryEntity:
 
     id: Optional[int] = None
     group_id: int = 1
+    map_id: Optional[int] = None
     no: int = 100001
     name: str = "未命名轨迹"
     duration: float = 5.0
     control_points: List[ControlPoint2D] = field(default_factory=list)
-    interpolation_mode: str = "uniform"  # "uniform" (S-curve arc-length) | "linear"
+    interpolation_mode: str = "linear"  # linear straight-line segments (legacy values also sampled linearly)
     hold_direction: bool = False
     hold_yaw: float = 0.0
     end_turn: bool = False
