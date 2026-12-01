@@ -1202,6 +1202,15 @@ def scan_http_lan_robots():
     return jsonify(res)
 
 
+def _extract_teleop_meta(data: dict) -> dict:
+    sess = str(data.get("teleop_session") or "").strip()
+    try:
+        seq = int(data.get("teleop_seq") or 0)
+    except (ValueError, TypeError):
+        seq = 0
+    return {"teleop_session": sess, "teleop_seq": seq} if (sess and seq > 0) else {}
+
+
 @app.route("/api/http/command", methods=["POST"])
 def send_http_cmd():
     """纯 Wi-Fi 局域网 HTTP 运控指令下发（严禁回退串口）"""
@@ -1212,9 +1221,10 @@ def send_http_cmd():
     port = data.get("port")
     targets_map = data.get("targets_map") if isinstance(data.get("targets_map"), dict) else None
     exit_nav = bool(data.get("exit_nav", False))
+    teleop_meta = _extract_teleop_meta(data)
     if not command:
         return jsonify({"success": False, "ok": False, "msg": "指令不能为空"})
-    return jsonify(http_lower_bridge.send_command_multi(target, command, robot_ip=robot_ip, port=port, targets_map=targets_map, exit_nav=exit_nav))
+    return jsonify(http_lower_bridge.send_command_multi(target, command, robot_ip=robot_ip, port=port, targets_map=targets_map, exit_nav=exit_nav, teleop_meta=teleop_meta))
 
 
 @app.route("/api/http/state", methods=["GET"])
@@ -1272,6 +1282,7 @@ def send_http_stop():
         robot_ip=str(data.get("robot_ip", "")),
         port=data.get("port"),
         targets_map=tmap,
+        teleop_meta=_extract_teleop_meta(data),
     ))
 
 

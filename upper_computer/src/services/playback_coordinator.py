@@ -27,6 +27,11 @@ class PlaybackCoordinator(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(20)
         self._timer.timeout.connect(self._on_tick)
+        self.state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self._on_map_loaded())
+
+    def _on_map_loaded(self) -> None:
+        if self.is_playing or self.state.playhead_s > 1e-6:
+            self._finish_to_origin(notice=None)
 
     def toggle_play(self) -> bool:
         if self.is_playing:

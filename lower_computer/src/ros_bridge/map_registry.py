@@ -1,10 +1,11 @@
 # @file: src/ros_bridge/map_registry.py
-# @brief: Onboard multi-map active-map metadata, map.pcd self-healing, and map activation/switching.
-# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable, get_active_map_meta, record_active_map_meta, ensure_loc_map_present, activate_onboard_map, enrich_maps_payload
+# @brief: Onboard multi-map active-map metadata, map.pcd self-healing, activation/switching, and physical deletion.
+# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable, get_active_map_meta, record_active_map_meta, ensure_loc_map_present, activate_onboard_map, delete_onboard_map, enrich_maps_payload
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -229,3 +230,51 @@ def activate_onboard_map(
         "restarted": restarted, "navctl_result": navctl_res,
         "message": f"已切换导航地图为 {src.stem}" + ("（已重启定位）" if restarted else ""),
     }
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.is_file() and b.is_file() and (a.resolve() == b.resolve() or os.path.samefile(a, b))
+    except OSError:
+        return False
+
+
+def delete_onboard_map(
+    ctx: LowerComputerContext,
+    map_name: str = "",
+    remote_path: str = "",
+) -> Tuple[int, Dict[str, Any]]:
+    """Permanently delete an onboard .pcd map from disk, refusing if active in navigation or mapping."""
+    if ctx.navctl.active_mode == "mapping":
+        return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "遥控建图进行中，请先保存或取消建图后再删除地图"}
+    discovered = ctx.discovery.discover_pcd_maps()
+    src = _locate_requested_map(ctx, discovered, map_name, remote_path)
+    if src is None:
+        label = map_name or remote_path or "未指定"
+        return 404, {"ok": False, "code": "MAP_NOT_FOUND", "message": f"机载未找到地图 {label}"}
+
+    search_dirs = [Path(d) for d in (discovered.get("search_dirs") or [])]
+    loc_data_dir = resolve_loc_data_dir(search_dirs, ctx.cfg.maps_dir)
+    loc_map, scans_path = loc_data_dir / "map.pcd", loc_data_dir / "scans.pcd"
+    raw_meta = _read_raw_meta(ctx)
+    cur_active = get_active_map_meta(ctx, discovered=discovered)
+
+    in_use = src.name.lower() in ("map.pcd", "scans.pcd") or _same_file(src, loc_map) or _same_file(src, scans_path)
+    if not in_use and cur_active:
+        act_name = str(cur_active.get("name") or "").strip().lower()
+        in_use = bool(
+            (act_name and act_name == src.stem.lower())
+            or (cur_active.get("path") and _same_file(src, Path(str(cur_active["path"]))))
+            or (cur_active.get("active_target") and _same_file(src, Path(str(cur_active["active_target"]))))
+        )
+    if not in_use and raw_meta is None and loc_map.is_file():
+        in_use = file_sha256(src) == file_sha256(loc_map)
+    if in_use:
+        return 409, {"ok": False, "code": "MAP_IN_USE", "message": f"当前导航正在使用的地图「{src.stem}」无法删除"}
+
+    try:
+        src.unlink()
+    except OSError as ex:
+        return 500, {"ok": False, "code": "DELETE_FAILED", "message": f"删除机载地图失败: {ex}"}
+    log_agent_event("MAP_DELETED", f"physically deleted onboard map {src}", ok=True, path=str(src))
+    return 200, {"ok": True, "deleted": True, "deleted_path": str(src), "map_name": src.stem, "message": f"已永久删除机载地图 {src.stem}"}

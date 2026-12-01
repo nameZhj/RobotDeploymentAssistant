@@ -290,7 +290,7 @@ class RosTopicServiceBridge:
             return {"ok": False, "ros_available": False, "reason": err}
         srv = ROS_SERVICES["cancel_planning"]
         if self._use_inproc_ros():
-            ok_w, _, _ = post_nav_web_api("/cancel", {})
+            ok_w, _, _ = post_nav_web_api("/cancel", {}, timeout_s=0.35)
             ok, out, err_s = call_service_inproc(srv, 0.4)
             return {"ok": ok or ok_w, "ros_available": True, "service": srv, "stdout": out, "reason": "" if (ok or ok_w) else err_s}
         rc, out, err_s = self.diagnostics.run_ros_cmd(f"rosservice call {srv}", 4.0)

@@ -38,6 +38,13 @@ const RobotControl = {
   },
   ROTATION_KEYS: { 'q': 'TURN_LEFT,1', 'Q': 'TURN_LEFT,1', 'e': 'TURN_RIGHT,1', 'E': 'TURN_RIGHT,1' },
   teleopTickIntervalMs: 200,
+  _teleopSession: 'web_' + Math.random().toString(16).slice(2, 10),
+  _teleopSeq: 0,
+
+  _nextTeleopMeta() {
+    this._teleopSeq += 1;
+    return { teleop_session: this._teleopSession, teleop_seq: this._teleopSeq };
+  },
 
   async syncTeleopConfig() {
     try {
@@ -894,8 +901,10 @@ const RobotControl = {
     const target = effective.join(',');
     const head = command.split(',')[0];
     const shouldExitNav = !!exitNav || head === 'STAND' || head === 'GAIT';
+    const isMove = ['FORWARD', 'BACK', 'BACKWARD', 'MOVE_LEFT', 'MOVE_RIGHT', 'TURN_LEFT', 'TURN_RIGHT', 'MOVE'].includes(head);
+    const teleopMeta = isMove ? this._nextTeleopMeta() : null;
     try {
-      const res = await API.sendHttpCommand(target, command, '', null, this.getTargetsMap(), silent, shouldExitNav);
+      const res = await API.sendHttpCommand(target, command, '', null, this.getTargetsMap(), silent, shouldExitNav, teleopMeta);
       if (res && res.success) {
         const list = Array.isArray(res.results) ? res.results : [];
         const hasReserved = list.some(r => r?.data?.execution_mode === 'RESERVED_SLOT');
@@ -966,10 +975,11 @@ const RobotControl = {
       return;
     }
     const tmap = this.getTargetsMap();
+    const teleopMeta = this._nextTeleopMeta();
     await Promise.all(effective.map(async (tid) => {
       const ep = tmap && tmap[tid] ? tmap[tid] : {};
       try {
-        const stopRes = await API.stopHttpRobot(tid, emergency, ep.ip || '', ep.port || null, silent);
+        const stopRes = await API.stopHttpRobot(tid, emergency, ep.ip || '', ep.port || null, silent, teleopMeta);
         const stopOk = !!(stopRes && stopRes.success);
         const stopMsg = (stopRes && stopRes.msg) ? stopRes.msg : (stopOk ? 'OK' : '下位机 HTTP 不可达');
         if (!emergency) {

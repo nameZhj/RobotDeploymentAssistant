@@ -500,20 +500,20 @@ const API = {
     });
   },
 
-  sendHttpCommand(target, command, robotIp = '', port = null, targetsMap = null, silent = false, exitNav = false) {
+  sendHttpCommand(target, command, robotIp = '', port = null, targetsMap = null, silent = false, exitNav = false, teleopMeta = null) {
     return this.request('/api/http/command', {
       method: 'POST',
       silent: !!silent,
-      body: JSON.stringify({ target, command, robot_ip: robotIp, port, targets_map: targetsMap, exit_nav: !!exitNav })
+      body: JSON.stringify({ target, command, robot_ip: robotIp, port, targets_map: targetsMap, exit_nav: !!exitNav, ...(teleopMeta || {}) })
     });
   },
 
   // W-10: 急停/停止改走结构化端点 /api/http/stop（emergency 标志位），不再用自由文本 'STOP' 指令。
-  stopHttpRobot(target, emergency = false, robotIp = '', port = null, silent = false) {
+  stopHttpRobot(target, emergency = false, robotIp = '', port = null, silent = false, teleopMeta = null) {
     return this.request('/api/http/stop', {
       method: 'POST',
       silent: !!silent,
-      body: JSON.stringify({ target, emergency, robot_ip: robotIp, port })
+      body: JSON.stringify({ target, emergency, robot_ip: robotIp, port, ...(teleopMeta || {}) })
     });
   },
 

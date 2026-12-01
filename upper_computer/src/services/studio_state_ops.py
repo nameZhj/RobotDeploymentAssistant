@@ -1,6 +1,6 @@
 # @file: src/services/studio_state_ops.py
 # @brief: Transactional CRUD, Undo/Redo, collision validation, serial sync, and settings helpers for StudioStateService.
-# @exports: commit_block_change_op, delete_track_with_undo_op, load_fragment_at_op, apply_settings_update_op, upsert_track_validated_op, validate_init_points_op, clamp_robot_drag_xy_op, sync_actions_from_serial_op, bind_trajectory_tracks_op
+# @exports: commit_block_change_op, delete_track_with_undo_op, load_fragment_at_op, apply_settings_update_op, upsert_track_validated_op, validate_init_points_op, clamp_robot_drag_xy_op, sync_actions_from_serial_op
 
 from __future__ import annotations
 
@@ -260,41 +260,3 @@ def sync_actions_from_serial_op(svc: StudioStateService, timeout: float = 3.0) -
     msg = f"已从串口同步 {cnt} 个真实机载动作"
     svc.notify(msg, "ok")
     return True, cnt, msg
-
-
-def bind_trajectory_tracks_op(
-    svc: StudioStateService,
-    traj_id: int,
-    track_nos: List[int],
-    sync_to_timeline: bool = True,
-) -> int:
-    """Bind a saved trajectory to one or more robot track numbers and optionally place non-overlapping blocks."""
-    traj = svc.trajectories.get(traj_id) or svc.traj_repo.get_trajectory(traj_id)
-    if traj is None:
-        return 0
-    clean_nos = sorted({int(n) for n in track_nos if int(n) > 0})
-    traj.bound_track_nos = clean_nos
-    svc.traj_repo.upsert_trajectory(traj)
-
-    added = 0
-    if sync_to_timeline:
-        by_no = {t.track_no: t for t in svc.tracks}
-        for rno in clean_nos:
-            tr = by_no.get(rno)
-            if tr is None or tr.id is None or tr.locked:
-                continue
-            already = any(b.track_id == tr.id and b.block_type == "trajectory" and b.ref_id == traj_id for b in svc.blocks)
-            if already:
-                continue
-            t0 = svc.next_track_end_time(tr.id)
-            blk = TimelineBlockEntity(
-                task_id=svc.task.id or 1, track_id=tr.id, block_type="trajectory",
-                ref_id=traj.id or 0, code_no=str(traj.no), title=traj.name,
-                start_time=t0, duration=traj.duration,
-            )
-            svc.commit_block_change(None, blk, f"绑定轨迹 {traj.name} -> {tr.name}")
-            added += 1
-
-    svc.reload_all()
-    svc.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, traj_id)
-    return added

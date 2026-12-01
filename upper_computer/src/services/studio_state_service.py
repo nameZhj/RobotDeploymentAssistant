@@ -21,6 +21,7 @@ from src.persistence import (
     ActionRepository, CsvPointCodec, MapFragmentRepository, SceneTaskRepository,
     StudioDatabase, TrajectoryRepository, StudioJsonCodec, get_database,
 )
+from src.persistence.map_queue_store import restore_map_robot_queues, save_map_robot_queues
 from src.protocol import (
     AuthorityStateMachine, HttpCallbackListener, HttpTrajectoryClient,
     RobotHttpClient, RobotHttpResponse, SlamMappingClient,
@@ -35,7 +36,7 @@ from src.services.studio_http_ops import (
 )
 from src.services.timeline_reorder_ops import commit_track_layout_change_op
 from src.services.studio_state_ops import (
-    apply_settings_update_op, bind_trajectory_tracks_op, clamp_robot_drag_xy_op,
+    apply_settings_update_op, clamp_robot_drag_xy_op,
     commit_block_change_op, delete_track_with_undo_op, load_fragment_at_op,
     sync_actions_from_serial_op, upsert_track_validated_op, validate_init_points_op,
 )
@@ -169,7 +170,7 @@ class StudioStateService:
                 blk.track_id == track.id and not blk.is_ignored
                 and blk.block_type == "action" and blk.start_time <= t <= blk.end_time
             ):
-                return self.action_repo.get_action(blk.ref_id)
+                return self.action_repo.get_action(blk.ref_id) or (self.action_repo.find_by_code_or_no(blk.code_no) if blk.code_no else None)
         return None
 
     def notify(self, message: str, tone: str = "info") -> None:
@@ -212,45 +213,17 @@ class StudioStateService:
     def sync_actions_from_serial(self, timeout: float = 3.0) -> Tuple[bool, int, str]:
         return sync_actions_from_serial_op(self, timeout=timeout)
 
-    def sync_actions_from_http(self) -> Tuple[bool, int, str]:
-        return sync_actions_from_http_op(self)
-
-    def dispatch_command_http(
-        self, target_id: str, command: str, params: Optional[List[str]] = None
-    ) -> Dict[str, Any]:
-        return dispatch_command_http_op(self, target_id, command, params)
-
-    def compile_and_upload_chains_http(
-        self, plan_id: str = "8001", run_id: str = "9001", prep: bool = True
-    ) -> List[Dict[str, Any]]:
-        return compile_and_upload_chains_http_op(self, plan_id=plan_id, run_id=run_id, prep=prep)
-
-    def start_task_chains_http(self, run_id: str = "9001") -> List[Dict[str, Any]]:
-        return start_task_chains_http_op(self, run_id=run_id)
-
-    def launch_show_chains_http(self, plan_id: str = "8001", run_id: str = "9001") -> List[Dict[str, Any]]:
-        return launch_show_chains_http_op(self, plan_id=plan_id, run_id=run_id)
-
-    def pause_show_chains_http(self) -> List[Dict[str, Any]]:
-        return pause_show_chains_http_op(self)
-
-    def resume_show_chains_http(self) -> List[Dict[str, Any]]:
-        return resume_show_chains_http_op(self)
-
-    def barrier_task_chains_http(self, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]:
-        return barrier_task_chains_http_op(self, run_id, barrier_id)
-
-    def dispatch_targets_http(
-        self, commands: List[Tuple[str, str, List[str]]]
-    ) -> List[Dict[str, Any]]:
-        return dispatch_targets_http_op(self, commands)
-
-    def fleet_health(self, timeout_s: float = 1.2) -> Dict[str, RobotHttpResponse]:
-        """Blocking parallel /api/v1/health probe of all tracks (call from a background task)."""
-        return fleet_health_op(self, timeout_s=timeout_s)
-
-    def stop_all_robots_and_return_origin_http(self, return_to_origin: bool = False) -> List[Dict[str, Any]]:
-        return stop_all_robots_to_origin_http_op(self, return_to_origin=return_to_origin)
+    def sync_actions_from_http(self) -> Tuple[bool, int, str]: return sync_actions_from_http_op(self)
+    def dispatch_command_http(self, target_id: str, command: str, params: Optional[List[str]] = None) -> Dict[str, Any]: return dispatch_command_http_op(self, target_id, command, params)
+    def compile_and_upload_chains_http(self, plan_id: str = "8001", run_id: str = "9001", prep: bool = True) -> List[Dict[str, Any]]: return compile_and_upload_chains_http_op(self, plan_id=plan_id, run_id=run_id, prep=prep)
+    def start_task_chains_http(self, run_id: str = "9001") -> List[Dict[str, Any]]: return start_task_chains_http_op(self, run_id=run_id)
+    def launch_show_chains_http(self, plan_id: str = "8001", run_id: str = "9001") -> List[Dict[str, Any]]: return launch_show_chains_http_op(self, plan_id=plan_id, run_id=run_id)
+    def pause_show_chains_http(self) -> List[Dict[str, Any]]: return pause_show_chains_http_op(self)
+    def resume_show_chains_http(self) -> List[Dict[str, Any]]: return resume_show_chains_http_op(self)
+    def barrier_task_chains_http(self, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]: return barrier_task_chains_http_op(self, run_id, barrier_id)
+    def dispatch_targets_http(self, commands: List[Tuple[str, str, List[str]]]) -> List[Dict[str, Any]]: return dispatch_targets_http_op(self, commands)
+    def fleet_health(self, timeout_s: float = 1.2) -> Dict[str, RobotHttpResponse]: return fleet_health_op(self, timeout_s=timeout_s)
+    def stop_all_robots_and_return_origin_http(self, return_to_origin: bool = False) -> List[Dict[str, Any]]: return stop_all_robots_to_origin_http_op(self, return_to_origin=return_to_origin)
 
     def set_trajectory_visibility(self, traj_id: int, visible: bool) -> None:
         traj = self.trajectories.get(traj_id) or self.traj_repo.get_trajectory(traj_id)
@@ -261,14 +234,27 @@ class StudioStateService:
         self.reload_all()
         self.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, traj_id)
 
-    def bind_trajectory_tracks(self, traj_id: int, track_nos: List[int], sync_to_timeline: bool = True) -> int:
-        return bind_trajectory_tracks_op(self, traj_id, track_nos, sync_to_timeline=sync_to_timeline)
+    def switch_active_map(self, map_id: Optional[int]) -> bool:
+        """Switch active map, replacing live playback queue with that map's saved queue (or empty if unsaved)."""
+        changed = self.scene.active_map_id != map_id
+        self.scene.active_map_id = map_id
+        self.scene_repo.update_scene(self.scene)
+        if changed:
+            sync_studio_tracks_from_fleet(self.db)
+            tracks = self.scene_repo.list_tracks(self.task.id or 1)
+            restore_map_robot_queues(self.db, self.task.id or 1, map_id, tracks)
+            self.undo_stack.clear(); self.playhead_s = 0.0
+        self.reload_all()
+        return changed
 
     def save_project_snapshot(self) -> str:
         self.scene_repo.update_scene(self.scene)
+        if self.scene.active_map_id is not None:
+            save_map_robot_queues(self.db, self.task.id or 1, int(self.scene.active_map_id), self.tracks, self.blocks)
         self.recompute_collisions()
         self.bus.publish(StudioEvent.SCENE_CHANGED, self.scene.id)
-        msg = f"工程 [{self.task.name}] 已保存 ({len(self.tracks)} 轨道 / {len(self.blocks)} 任务节点)"
+        map_hint = f" · 已绑定地图 [{self.active_map.name}]" if self.active_map is not None else ""
+        msg = f"工程 [{self.task.name}] 已保存 ({len(self.tracks)} 轨道 / {len(self.blocks)} 任务节点{map_hint})"
         self.notify(msg, "ok")
         return msg
 

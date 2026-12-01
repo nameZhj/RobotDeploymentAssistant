@@ -39,16 +39,16 @@ class TrajectoryRepository:
         with self.db.session() as conn:
             if grp.id is None:
                 cur = conn.execute(
-                    """INSERT INTO trajectory_groups (scene_id, name, robot_count, bound_track_no, sort_order)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (grp.scene_id, grp.name, grp.robot_count, grp.bound_track_no, grp.sort_order),
+                    """INSERT INTO trajectory_groups (scene_id, name, sort_order)
+                       VALUES (?, ?, ?)""",
+                    (grp.scene_id, grp.name, grp.sort_order),
                 )
                 grp.id = cur.lastrowid
             else:
                 conn.execute(
-                    """UPDATE trajectory_groups SET name=?, robot_count=?, bound_track_no=?, sort_order=?
+                    """UPDATE trajectory_groups SET name=?, sort_order=?
                        WHERE id=?""",
-                    (grp.name, grp.robot_count, grp.bound_track_no, grp.sort_order, grp.id),
+                    (grp.name, grp.sort_order, grp.id),
                 )
         return grp
 
@@ -204,21 +204,10 @@ class TrajectoryRepository:
                 conn.execute("DELETE FROM track_blocks WHERE block_type='trajectory' AND ref_id=?", (int(r["id"]),))
             conn.execute("DELETE FROM trajectories WHERE map_id=?", (int(map_id),))
 
-    def sort_trajectories_by_track(self, scene_id: int) -> List[TrajectoryGroupEntity]:
-        """Sort groups so bound track numbers appear in ascending order."""
-        groups = self.list_groups(scene_id)
-        groups.sort(key=lambda g: (g.bound_track_no is None, g.bound_track_no or 9999, g.id or 0))
-        with self.db.session() as conn:
-            for idx, g in enumerate(groups):
-                g.sort_order = idx
-                conn.execute("UPDATE trajectory_groups SET sort_order=? WHERE id=?", (idx, g.id))
-        return groups
-
     @staticmethod
     def _row_to_group(r: object) -> TrajectoryGroupEntity:
         return TrajectoryGroupEntity(
-            id=r["id"], scene_id=r["scene_id"], name=r["name"], robot_count=r["robot_count"],
-            bound_track_no=r["bound_track_no"], sort_order=r["sort_order"],
+            id=r["id"], scene_id=r["scene_id"], name=r["name"], sort_order=r["sort_order"],
         )
 
     @staticmethod

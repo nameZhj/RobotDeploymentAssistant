@@ -158,12 +158,13 @@ class DanceMotionPlayer:
             return ""
         p = Path(raw)
         paths = get_paths()
-        for cand in ([p] if p.is_absolute() else [paths.root_dir / p, paths.preview_dir / p.name, paths.motions_dir / p.name]):
+        custom_dir = paths.runtime_dir / "custom_motions"
+        for cand in ([p] if p.is_absolute() else [paths.root_dir / p, custom_dir / p.name, paths.preview_dir / p.name, paths.motions_dir / p.name]):
             if cand.exists() and cand.is_file():
                 return str(cand)
         key = p.stem.upper()
         candidates = []
-        for d in (paths.preview_dir, paths.motions_dir):
+        for d in (custom_dir, paths.preview_dir, paths.motions_dir):
             if d.exists():
                 candidates.extend(sorted(f for f in d.iterdir() if f.suffix.lower() in (".npz", ".csv")))
         for cand in candidates:
@@ -193,16 +194,16 @@ class DanceMotionPlayer:
 
     def get_clip(self, file_path: str) -> DanceMotionClip:
         key = self.resolve_dance_file(file_path) or file_path
-        if key and key in self._clips:
-            return self._clips[key]
         if key:
             p = Path(key)
             if p.exists():
+                st = p.stat()
+                ckey = f"{key}|{st.st_mtime_ns}|{st.st_size}"
+                if ckey in self._clips:
+                    return self._clips[ckey]
                 clip = self._load_file(p)
                 if clip is not None:
-                    self._clips[key] = clip
-                    if file_path and file_path != key:
-                        self._clips[file_path] = clip
+                    self._clips[ckey] = clip
                     return clip
         if self._default_clip is None:
             self._default_clip = self._load_file(get_paths().g1_dance_csv) or self._fallback_wave_clip()

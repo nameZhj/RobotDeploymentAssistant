@@ -12,7 +12,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
-from src.ros_bridge.map_registry import activate_onboard_map, enrich_maps_payload, get_active_map_meta
+from src.ros_bridge.map_registry import activate_onboard_map, delete_onboard_map, enrich_maps_payload, get_active_map_meta
 from src.ros_bridge.pcd_preview_sampler import sample_pcd_preview
 
 if TYPE_CHECKING:
@@ -207,6 +207,15 @@ def dispatch_slam_route(
             map_name=str(data.get("map_name") or ""),
             remote_path=str(data.get("path") or ""),
             restart_localization=(bool(restart_opt) if restart_opt is not None else None),
+        )
+        return code, res, "application/json"
+    if m in ("POST", "DELETE") and path in ("/api/v1/slam/map/delete", "/api/v1/slam/map"):
+        q_name = (query.get("map_name") or [""])[0]
+        q_path = (query.get("path") or [""])[0]
+        code, res = delete_onboard_map(
+            ctx,
+            map_name=str(data.get("map_name") or q_name or ""),
+            remote_path=str(data.get("path") or q_path or ""),
         )
         return code, res, "application/json"
     if m == "GET" and path == "/api/v1/navigation/discovery":

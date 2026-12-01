@@ -17,6 +17,7 @@ from src.commands.host_bridge_client import HostBridgeClient
 from src.commands.lora_wifi_agent import LoraWifiAgent
 from src.commands.motion_command_executor import MotionCommandExecutor
 from src.commands.system_ops_service import SystemOpsService
+from src.commands.teleop_order_guard import extract_teleop_meta
 from src.config.agent_logger import configure_agent_logger, log_agent_event
 from src.config.robot_config_reader import RobotConfigReader
 from src.config.ros_env_config import ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, ROS_SERVICES, ROS_TOPICS, RosEnvConfig
@@ -241,7 +242,8 @@ def dispatch_http_request(
             vx, vy, vyaw = (float(data[k]) if k in data else None for k in ("vx", "vy", "vyaw"))
         except (ValueError, TypeError):
             return 400, {"ok": False, "message": "速度参数 vx/vy/vyaw/duration 必须为数值"}, "application/json"
-        res = ctx.motion_exec.execute_velocity(str(data.get("direction", "")), dur, vx, vy, vyaw)
+        ts, tq = extract_teleop_meta(data)
+        res = ctx.motion_exec.execute_velocity(str(data.get("direction", "")), dur, vx, vy, vyaw, teleop_session=ts, teleop_seq=tq)
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         return _ctrl_http_code(res), res.to_dict(), "application/json"
 
@@ -253,11 +255,11 @@ def dispatch_http_request(
         return _ctrl_http_code(res), res.to_dict(), "application/json"
 
     if m == "POST" and path == "/api/v1/control/stop":
-        emergency = bool(data.get("emergency", False))
+        emergency = bool(data.get("emergency", False)); ts, tq = extract_teleop_meta(data)
         ctx.task_chain.abort_running_chain(reason="EMERGENCY" if emergency else "STOP")
-        res = ctx.motion_exec.execute_stop(emergency=emergency)
+        res = ctx.motion_exec.execute_stop(emergency=emergency, teleop_session=ts, teleop_seq=tq)
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
-        log_agent_event("HTTP_STOP", f"emergency={emergency}: {res.message}", ok=res.ok)
+        log_agent_event("HTTP_STOP", f"emergency={emergency}: {res.message}", ok=res.ok, mode=res.execution_mode, teleop_seq=tq or None)
         return _ctrl_http_code(res), res.to_dict(), "application/json"
 
     if m == "POST" and path == "/api/v1/control/command":
@@ -268,10 +270,8 @@ def dispatch_http_request(
         if "," in cmd and not params:
             parts = [p.strip() for p in cmd.split(",") if p.strip()]
             cmd, params = (parts[0] if parts else ""), parts[1:]
-        cu = cmd.upper()
-        nav_stop = None
-        exit_nav = bool(data.get("exit_nav", False))
-        if exit_nav and cu in ("STAND", "GAIT"):
+        cu = cmd.upper(); nav_stop = None; ts, tq = extract_teleop_meta(data)
+        if bool(data.get("exit_nav", False)) and cu in ("STAND", "GAIT"):
             ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER")
             nav_stop = ctx.stop_navigation_for_dance("teleop")
         elif cu in ("STOP", "EMERGENCY"):
@@ -280,7 +280,7 @@ def dispatch_http_request(
             b_id = params[1] if len(params) > 1 else "1"
             rel_ms = int(params[2]) if len(params) > 2 and params[2].isdigit() else 0
             ctx.task_chain.release_barrier(params[0], b_id, rel_ms)
-        res = ctx.motion_exec.execute(cmd, params)
+        res = ctx.motion_exec.execute(cmd, params, teleop_session=ts, teleop_seq=tq)
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         out = res.to_dict()
         out["local_robot_id"] = ctx.config_reader.read_robot_id()["robot_id"]

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from typing import Optional
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -16,15 +17,17 @@ from PySide6.QtWidgets import (
 
 from src.ui.design_system.tokens import (
     C_CARD,
+    C_CONTROL_HOVER,
     C_FLOAT,
     C_FLOAT_EDGE,
     C_PANEL,
     C_TEXT_1,
+    C_TEXT_2,
     H_BTN,
     LINE,
     R_CARD,
 )
-from src.ui.design_system.u_buttons import UButton, UHelpIcon
+from src.ui.design_system.u_buttons import UButton, UHelpIcon, UIconButton
 from src.ui.design_system.u_message_dialog import (
     UMessageDialog,
     show_alert_dialog,
@@ -105,12 +108,15 @@ class UDialog(QDialog):
 class UDrawer(QFrame):
     """Collapsible right-side push drawer for AI / batch choreography tools."""
 
+    closed = Signal()
+
     def __init__(
         self,
         title: str,
         width: int = 300,
         parent: Optional[QWidget] = None,
         help_text: str = "",
+        show_close: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setFixedWidth(width)
@@ -120,16 +126,28 @@ class UDrawer(QFrame):
         root.setSpacing(0)
 
         head = QFrame(self)
+        head.setObjectName("uDrawerHeader")
         head.setFixedHeight(34)
-        head.setStyleSheet(f"background: {C_CARD}; border-bottom: 1px solid {LINE};")
+        head.setStyleSheet(f"QFrame#uDrawerHeader {{ background: {C_CARD}; border-bottom: 1px solid {LINE}; }}")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(10, 0, 8, 0)
+        hl.setContentsMargins(10, 0, 6, 0)
+        hl.setSpacing(6)
         lbl = QLabel(title, head)
-        lbl.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1};")
+        lbl.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1}; border: none;")
         hl.addWidget(lbl)
         hl.addStretch(1)
         if help_text:
             hl.addWidget(UHelpIcon(help_text, parent=head))
+        self.close_btn: Optional[UIconButton] = None
+        if show_close:
+            self.close_btn = UIconButton("close", tooltip="关闭", size=22, color=C_TEXT_2, variant="ghost", parent=head)
+            self.close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.close_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none; border-radius: 4px; padding: 0px; }} "
+                f"QPushButton:hover {{ background: {C_CONTROL_HOVER}; }}"
+            )
+            self.close_btn.clicked.connect(self._on_close_clicked)
+            hl.addWidget(self.close_btn)
         root.addWidget(head)
 
         self.body_widget = QWidget(self)
@@ -137,6 +155,10 @@ class UDrawer(QFrame):
         self.body_layout.setContentsMargins(10, 10, 10, 10)
         self.body_layout.setSpacing(8)
         root.addWidget(self.body_widget, 1)
+
+    def _on_close_clicked(self) -> None:
+        self.hide()
+        self.closed.emit()
 
 
 class UFloatBar(QFrame):

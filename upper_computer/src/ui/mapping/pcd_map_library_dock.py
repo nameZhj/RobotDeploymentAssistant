@@ -17,12 +17,11 @@ from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
-from src.ui.design_system.u_dialog import show_item_select_dialog, show_text_input_dialog
+from src.ui.design_system.u_dialog import show_confirm_dialog, show_item_select_dialog, show_text_input_dialog
 from src.ui.design_system.u_inputs import USearchInput
 from src.ui.design_system.u_panels import UPanel
-from src.ui.mapping.pcd_remote_sync import (
-    download_remote_pcd, find_linked_local_map, import_pcd_entity, list_remote_pcds, load_pcd_with_grid, sync_robot_active_map,
-)
+from src.ui.mapping.pcd_map_delete_ops import delete_remote_and_local_map
+from src.ui.mapping.pcd_remote_sync import download_remote_pcd, find_linked_local_map, import_pcd_entity, list_remote_pcds, load_pcd_with_grid, sync_robot_active_map
 from src.ui.modals.coord_transform_modal import CoordTransformModal
 
 
@@ -254,46 +253,45 @@ class PcdMapLibraryDock(UPanel):
     def _activate_map(
         self, m: PcdMapEntity, cloud: Optional[PcdPointCloud], notify_msg: str = "", notify_tone: str = "ok",
     ) -> None:
-        self.state.scene.active_map_id = m.id
-        self.state.scene_repo.update_scene(self.state.scene)
-        self.state.reload_all()
-        self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, m.id)
-        self.state.bus.publish(StudioEvent.MAP_LOADED, m.id)
-        self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
-        self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
+        self.state.switch_active_map(m.id)
+        for ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED):
+            self.state.bus.publish(ev, m.id)
+        for ev in (StudioEvent.TRAJECTORY_LIB_UPDATED, StudioEvent.TIMELINE_UPDATED):
+            self.state.bus.publish(ev, None)
         self.cloudLoaded.emit(m, cloud)
         self.state.notify(notify_msg or f"已加载地图 {m.name} 到 2D/3D 舞台", notify_tone)
 
     def rename_selected(self) -> None:
         m = self._selected_entity()
-        if not m:
-            return
-        new_name, ok = show_text_input_dialog(
-            self, "重命名地图", "请输入新的地图名称：", text=m.name, placeholder="输入地图显示名称", confirm_text="确定", cancel_text="取消",
-        )
+        if not m: return
+        new_name, ok = show_text_input_dialog(self, "重命名地图", "请输入新的地图名称：", text=m.name, placeholder="输入地图显示名称", confirm_text="确定", cancel_text="取消")
         clean = new_name.strip()
         if ok and clean:
-            dup = any(x.id != m.id and x.name.strip().lower() == clean.lower() for x in self.state.map_repo.list_maps())
-            if dup:
+            if any(x.id != m.id and x.name.strip().lower() == clean.lower() for x in self.state.map_repo.list_maps()):
                 self.state.notify(f"地图名称 {clean} 已存在，请使用不重复的名称", "warn"); return
             m.name = clean; self.state.map_repo.upsert_map(m); self.refresh()
 
-    def delete_selected(self) -> None:
+    def delete_selected(self) -> Optional[TaskHandle]:
+        if getattr(self.state.slam_client.state, "active", False):
+            self.state.notify("遥控建图进行中，请先保存或取消建图后再删除地图", "warn"); return None
         m = self._selected_entity()
-        if not m or m.id is None:
-            return
-        grid_png = Path(m.grid_png_path) if m.grid_png_path else None
-        self.state.traj_repo.delete_trajectories_for_map(m.id)
-        self.state.map_repo.delete_map(m.id, record_ignored_path=True)
-        if grid_png and grid_png.exists():
-            try:
-                grid_png.unlink()
-            except OSError:
-                pass
-        self.state.reload_all()
-        self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, None)
-        self.state.bus.publish(StudioEvent.MAP_LOADED, None)
-        self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
-        self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
-        self.refresh()
-        self.state.notify(f"已删除地图 [{m.name}] 及其绑定轨迹", "info")
+        if not m or m.id is None: return None
+        if self.state.scene.active_map_id == m.id:
+            self.state.notify(f"当前导航正在使用的地图「{m.name}」无法删除，请先切换至其他地图", "warn"); return None
+        if not show_confirm_dialog(self, "确认删除", "删除地图后无法恢复，是否确认删除。", confirm_text="确认删除", cancel_text="取消", danger=True, tone="danger"):
+            return None
+        robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
+        return run_in_background(
+            lambda: delete_remote_and_local_map(self.state, m, robot_ip=robot_ip),
+            on_done=self._on_delete_done, on_error=lambda err: self.state.notify(f"删除地图失败: {err.splitlines()[0]}", "warn"),
+            busy_widgets=[self.del_b], busy_text=f"正在删除地图「{m.name}」...", notifier=self.state.notify, button_labels={self.del_b: "删除中..."},
+        )
+
+    def _on_delete_done(self, result: Tuple[bool, str, str]) -> None:
+        ok, msg, tone = result
+        if ok:
+            self.state.reload_all()
+            for ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED, StudioEvent.TRAJECTORY_LIB_UPDATED, StudioEvent.TIMELINE_UPDATED):
+                self.state.bus.publish(ev, None)
+            self.refresh()
+        self.state.notify(msg, tone)

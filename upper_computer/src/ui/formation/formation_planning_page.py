@@ -174,15 +174,14 @@ class FormationPlanningPage(QWidget):
             TrajectoryGroupEntity(
                 scene_id=self.state.scene.id or 1,
                 name=gname,
-                robot_count=len(self._last_result.simplified_knots),
-                bound_track_no=self.state.tracks[0].track_no if self.state.tracks else 1,
             )
         )
         dur = max(3.0, round(self._last_result.total_sim_time, 1))
         for idx, knots in enumerate(self._last_result.simplified_knots):
             tr = self.state.tracks[idx] if idx < len(self.state.tracks) else None
             track_no = tr.track_no if tr else (idx + 1)
-            cps = [ControlPoint2D(round(x, 3), round(y, 3), 0.0) for x, y in knots]
+            lz = self.state.live_poses.get_robot_leveled_z(target_id=(tr.target_id if tr else None), default=None)
+            cps = [ControlPoint2D(round(x, 3), round(y, 3), 0.0, lz) for x, y in knots]
             for k in range(1, len(cps)):
                 cps[k].yaw = round(math.atan2(cps[k].y - cps[k - 1].y, cps[k].x - cps[k - 1].x), 4)
             traj = TrajectoryEntity(

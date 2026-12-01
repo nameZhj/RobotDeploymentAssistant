@@ -10,13 +10,10 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QDialog, QLineEdit, QPlainTextEdit, QTextEdit
 
+from src.core.diag_logger import log_diag_event
 from src.protocol.teleop_control import (
-    TELEOP_ROTATION_KEYS,
-    TELEOP_TICK_INTERVAL_MS,
-    TELEOP_TRANSLATION_KEYS,
-    TeleopKeyController,
-    normalize_qt_key,
-    parse_teleop_command,
+    TELEOP_ROTATION_KEYS, TELEOP_TICK_INTERVAL_MS, TELEOP_TRANSLATION_KEYS,
+    TeleopKeyController, TeleopSessionSequencer, normalize_qt_key, parse_teleop_command,
 )
 
 _TEXT_INPUT_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
@@ -68,6 +65,7 @@ class UnifiedQtTeleopController(QObject):
         self._shutting_down = False
 
         self._cmd_gen: int = 0
+        self._seq = TeleopSessionSequencer()
         self._track_busy: Dict[str, bool] = {"translation": False, "rotation": False}
         self._track_gen: Dict[str, int] = {"translation": 0, "rotation": 0}
         self._track_started: Dict[str, float] = {"translation": 0.0, "rotation": 0.0}
@@ -96,38 +94,32 @@ class UnifiedQtTeleopController(QObject):
 
     def _dispatch_cmd(
         self, tid: str, ip: str, cmd_str: str, exit_nav: bool, timeout_s: float, notify_fail: bool,
+        teleop_meta: Optional[Dict[str, Any]] = None,
     ) -> None:
         try:
             cmd, params = parse_teleop_command(cmd_str)
-            resp = self._http.send_command(ip, tid, cmd, params, exit_nav=exit_nav, timeout_override=timeout_s)
-            if resp.ok and self._on_frame_sent is not None:
-                self._on_frame_sent(f"{tid}|{cmd_str}")
-            elif not resp.ok and (notify_fail or resp.status_code):
-                self.errorOccurred.emit(f"遥控指令 {cmd_str} 下发失败: {resp.message}")
+            resp = self._http.send_command(ip, tid, cmd, params, exit_nav=exit_nav, timeout_override=timeout_s, teleop_meta=teleop_meta)
+            if resp.ok and self._on_frame_sent is not None: self._on_frame_sent(f"{tid}|{cmd_str}")
+            elif not resp.ok and (notify_fail or resp.status_code): self.errorOccurred.emit(f"遥控指令 {cmd_str} 下发失败: {resp.message}")
         except Exception as ex:
-            if notify_fail:
-                self.errorOccurred.emit(f"遥控指令异常: {ex}")
+            if notify_fail: self.errorOccurred.emit(f"遥控指令异常: {ex}")
 
     def _send_track_cmd(self, track: str, cmd_str: str, force: bool = False) -> None:
-        if not force and self._is_track_busy(track):
-            return
+        if not force and self._is_track_busy(track): return
         tid, ip = self._target_resolver()
         if not ip:
-            if force:
-                self.errorOccurred.emit("请先添加并配置机器人设备地址")
+            if force: self.errorOccurred.emit("请先添加并配置机器人设备地址")
             return
-        gen = self._cmd_gen
-        self._track_gen[track] += 1
-        tgen = self._track_gen[track]
+        gen, tmeta = self._cmd_gen, self._seq.next_meta()
+        self._track_gen[track] += 1; tgen = self._track_gen[track]
         self._track_busy[track], self._track_started[track] = True, time.monotonic()
 
         def _bg() -> None:
             try:
-                if force or gen == self._cmd_gen:
-                    self._dispatch_cmd(tid, ip, cmd_str, False, 1.8, force)
+                if gen == self._cmd_gen:
+                    self._dispatch_cmd(tid, ip, cmd_str, False, 1.8, force, teleop_meta=tmeta)
             finally:
-                if self._track_gen.get(track) == tgen:
-                    self._track_busy[track] = False
+                if self._track_gen.get(track) == tgen: self._track_busy[track] = False
 
         self._submit(_bg)
 
@@ -146,32 +138,25 @@ class UnifiedQtTeleopController(QObject):
     def send_stop_async(self, emergency: bool = False) -> None:
         self._cmd_gen += 1
         for trk in ("translation", "rotation"):
-            self._track_gen[trk] += 1
-            self._track_busy[trk] = False
+            self._track_gen[trk] += 1; self._track_busy[trk] = False
         tid, ip = self._target_resolver()
-        if not ip:
-            return
-        gen = self._cmd_gen
+        if not ip: return
+        gen, tmeta = self._cmd_gen, self._seq.next_meta()
+        log_diag_event("TELEOP_INPUT", f"send_stop emergency={emergency}", session=tmeta["teleop_session"], seq=tmeta["teleop_seq"], target=tid)
 
         def _bg() -> None:
             try:
-                if not emergency and gen != self._cmd_gen:
-                    return
-                stop_res = self._http.send_stop(ip, emergency=emergency, timeout_override=2.0)
+                if not emergency and gen != self._cmd_gen: return
+                stop_res = self._http.send_stop(ip, emergency=emergency, timeout_override=2.0, teleop_meta=tmeta)
                 if not emergency:
-                    if self._on_frame_sent is not None and stop_res.ok:
-                        self._on_frame_sent(f"{tid}|STOP")
-                    if not stop_res.ok:
-                        self.errorOccurred.emit(stop_res.message or "STOP 下发失败")
+                    if self._on_frame_sent is not None and stop_res.ok: self._on_frame_sent(f"{tid}|STOP")
+                    if not stop_res.ok: self.errorOccurred.emit(stop_res.message or "STOP 下发失败")
                     return
                 if not stop_res.ok and stop_res.status_code == 0:
-                    self.errorOccurred.emit(f"急停 STOP 失败: {stop_res.message}")
-                    return
+                    self.errorOccurred.emit(f"急停 STOP 失败: {stop_res.message}"); return
                 stand_res = self._http.send_command(ip, tid, "STAND", [], exit_nav=self._exit_nav, timeout_override=2.0)
-                if self._on_frame_sent is not None and stop_res.ok and stand_res.ok:
-                    self._on_frame_sent(f"{tid}|STOP->STAND")
-                elif not (stop_res.ok and stand_res.ok):
-                    self.errorOccurred.emit(stand_res.message or stop_res.message or "急停失败")
+                if self._on_frame_sent is not None and stop_res.ok and stand_res.ok: self._on_frame_sent(f"{tid}|STOP->STAND")
+                elif not (stop_res.ok and stand_res.ok): self.errorOccurred.emit(stand_res.message or stop_res.message or "急停失败")
             except Exception as ex:
                 self.errorOccurred.emit(f"遥控停止异常: {ex}")
 
@@ -198,6 +183,7 @@ class UnifiedQtTeleopController(QObject):
         if not res["handled"] or is_repeat:
             return bool(res["handled"])
         self._set_btn_active(tok, True)
+        log_diag_event("TELEOP_INPUT", f"press src={'pad' if bypass_focus_check else 'key'} tok={tok}", key_code=key_code, active=self.ctrl.active_tokens())
         if res["emergency_stop"]:
             self.timer.stop()
             for k in list(self._pad_buttons):
@@ -224,6 +210,7 @@ class UnifiedQtTeleopController(QObject):
         if not res["handled"]:
             return False
         self._set_btn_active(tok, False)
+        log_diag_event("TELEOP_INPUT", f"release src={'pad' if bypass_focus_check else 'key'} tok={tok}", stop=res["send_soft_stop"], active=self.ctrl.active_tokens())
         if res["stop_timer"]:
             self.timer.stop()
         if res["send_soft_stop"] and self._is_active():
@@ -234,6 +221,7 @@ class UnifiedQtTeleopController(QObject):
         self._cmd_gen += 1
         self.timer.stop()
         had = self.ctrl.clear()
+        if had: log_diag_event("TELEOP_INPUT", f"release_all send_stop={send_stop}", session=self._seq.session_id)
         for k in list(self._pad_buttons):
             self._set_btn_active(k, False)
         if send_stop and had and self._is_active():
@@ -275,6 +263,8 @@ class UnifiedTeleopKeyFilter(QObject):
         if self._allow_sub_modals and modal is not None:
             is_msg = getattr(modal, "choice_key", None) is not None or modal.metaObject().className() in ("QFileDialog", "QMessageBox", "UMessageDialog")
             if is_msg or not modal.isActiveWindow():
+                if not self._teleop.ctrl.is_idle() or self._teleop.timer.isActive():
+                    self._teleop.release_all(send_stop=True)
                 return False
         elif (win is not None and not win.isActiveWindow()) or (self._modal is None and modal is not None) or (self._modal is not None and modal is not None and modal is not self._modal):
             return False

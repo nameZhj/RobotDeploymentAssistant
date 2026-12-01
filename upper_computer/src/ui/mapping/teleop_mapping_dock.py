@@ -290,10 +290,10 @@ class TeleopMappingDock(UPanel):
 
     def _on_map_saved(self, payload: Tuple[PcdMapEntity, Any]) -> None:
         saved = payload[0] if isinstance(payload, tuple) else payload
-        self.state.scene.active_map_id = saved.id
-        self.state.scene_repo.update_scene(self.state.scene); self.state.reload_all()
+        self.state.switch_active_map(saved.id)
         self._clear_input_focus(); self.status_badge.setText("已保存·导航退出"); self.status_badge.set_tone("ok")
         self._sync_mapping_buttons(False); self.mappingActiveChanged.emit(False)
-        self.state.bus.publish(StudioEvent.MAP_LIST_UPDATED, saved.id); self.state.bus.publish(StudioEvent.MAP_LOADED, saved.id)
+        for ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED): self.state.bus.publish(ev, saved.id)
+        for ev in (StudioEvent.TRAJECTORY_LIB_UPDATED, StudioEvent.TIMELINE_UPDATED): self.state.bus.publish(ev, None)
         self.map_name_edit.setText(suggest_unique_map_name(self.state))
         self.state.notify(f"已保存建图「{saved.name}」并自动加载至舞台", "ok")

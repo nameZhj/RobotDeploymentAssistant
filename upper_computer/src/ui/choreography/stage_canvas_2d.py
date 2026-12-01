@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
 from src.core.event_bus import StudioEvent
@@ -177,7 +177,7 @@ class StageCanvas2D(QWidget):
             self.set_draw_mode("view")
             self.exitDrawModeRequested.emit()
             return
-        if (e.matches(e.StandardKey.Undo) or (e.modifiers() & Qt.KeyboardModifier.ControlModifier and e.key() == Qt.Key.Key_Z)) and self.undo_draw_step():
+        if (e.matches(QKeySequence.StandardKey.Undo) or (e.modifiers() & Qt.KeyboardModifier.ControlModifier and e.key() == Qt.Key.Key_Z)) and self.undo_draw_step():
             return
         super().keyPressEvent(e)
 
@@ -248,7 +248,7 @@ class StageCanvas2D(QWidget):
             self.pan_offset += pos - self._last_mouse; self._last_mouse = pos; self.update(); return
         if self._drag_draft_idx is not None:
             cp = self.draft_points[self._drag_draft_idx]
-            cp.x, cp.y = round(wx, 3), round(wy, 3); self._rebuild_draft_preview(); return
+            cp.x, cp.y = round(wx, 3), round(wy, 3); cp.leveled_z = cp.leveled_z if cp.leveled_z is not None else self.state.live_poses.get_robot_leveled_z(default=None); self._rebuild_draft_preview(); return
         if self._live_nav.drag_start is not None:
             self._live_nav.drag_end = (round(wx, 3), round(wy, 3)); self.update(); return
         if self.draw_mode == "sketch" and (event.buttons() & Qt.MouseButton.LeftButton):

@@ -1,10 +1,10 @@
 # @file: src/ui/choreography/timeline_header.py
-# @brief: 38px stage task-chain top control bar with local preview controls, track/task dialogs, and HTTP deploy.
+# @brief: 38px stage task-chain top control bar with track/task dialogs, precheck, and HTTP deploy.
 # @exports: TimelineHeader
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QWidget
 
 from src.core.event_bus import StudioEvent
@@ -14,11 +14,9 @@ from src.ui.design_system.u_buttons import UBadge, UButton
 
 
 class TimelineHeader(QFrame):
-    """Top toolbar above task-chain lanes housing core play/stop-to-origin/track/deploy controls with zero overlap."""
+    """Top toolbar above task-chain lanes housing core save/track/task/deploy controls without duplicate play/reset."""
 
     addTrackClicked = Signal()
-    playToggleClicked = Signal()
-    stopClicked = Signal()
     saveClicked = Signal()
     switchTaskClicked = Signal()
     saveFragmentClicked = Signal()
@@ -38,8 +36,6 @@ class TimelineHeader(QFrame):
         hl.setSpacing(6)
 
         specs = (
-            ("播放", "default", "play", "播放 / 暂停本地任务链预览", self.playToggleClicked),
-            ("复位", "default", "stop", "停止本地预览并重置游标（不触发真机移动）", self.stopClicked),
             ("保存", "default", "save", "保存当前工程", self.saveClicked),
             ("轨道", "primary", "plus", "添加真实机器人轨道", self.addTrackClicked),
             ("任务", "default", "folder", "切换或新建编排任务", self.switchTaskClicked),
@@ -47,16 +43,15 @@ class TimelineHeader(QFrame):
             ("预检", "default", "check", "演出前安全与在线设备预检", self.preCheckClicked),
             ("下发", "default", "upload", "发送任务链到机器人", self.httpDeployClicked),
         )
-        self._play_btn: UButton | None = None
         for text, var, icon, tip, sig in specs:
             b = UButton(text, variant=var, size="xs", icon_name=icon, tooltip=tip, parent=self)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setFixedHeight(H_BTN_XS)
             b.clicked.connect(sig.emit)
-            if text == "播放":
-                self._play_btn = b
             hl.addWidget(b)
 
         more_btn = UButton("更多", variant="ghost", size="xs", tooltip="任务片段与工程导出工具", parent=self)
+        more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         more_btn.setFixedHeight(H_BTN_XS)
         more_menu = QMenu(more_btn)
         more_menu.addAction("任务片段管理", self.saveFragmentClicked.emit)
@@ -77,12 +72,7 @@ class TimelineHeader(QFrame):
         state.bus.subscribe(StudioEvent.SCENE_CHANGED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.TASK_SWITCHED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.TIMELINE_UPDATED, lambda _p: self.refresh())
-        state.bus.subscribe(StudioEvent.PLAYBACK_STATE_CHANGED, self._on_play_state)
         self.refresh()
-
-    def _on_play_state(self, playing: object) -> None:
-        if self._play_btn is not None:
-            self._play_btn.setText("暂停" if playing else "播放")
 
     def refresh(self) -> None:
         self.task_lbl.setText(f"当前: {self.state.task.name}")

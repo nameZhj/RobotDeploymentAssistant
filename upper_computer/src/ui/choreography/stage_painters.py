@@ -95,7 +95,6 @@ def paint_occupancy_map(
 def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, ppm: float, show_all: bool) -> None:
     if not show_all:
         return
-    by_no = {t.track_no: t for t in state.tracks}
     track_colors: Dict[int, str] = {}
     for blk in state.blocks:
         if blk.block_type == "trajectory":
@@ -103,19 +102,13 @@ def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, 
             if tr:
                 track_colors[blk.ref_id] = tr.color_hex
 
-    font = QFont("Consolas", 8)
     for tid, pts in state.sampled_trajs.items():
         if len(pts) < 2:
             continue
         traj = state.trajectories.get(tid)
         if traj is not None and not traj.visible_on_map:
             continue
-        color_hex = track_colors.get(tid, "")
-        if not color_hex and traj and traj.bound_track_nos:
-            bound_tr = by_no.get(traj.bound_track_nos[0])
-            if bound_tr:
-                color_hex = bound_tr.color_hex
-        col = QColor(color_hex or "#60a5fa")
+        col = QColor(track_colors.get(tid, "") or "#60a5fa")
         p.setPen(QPen(col, 2.0))
         if traj and len(traj.control_points) >= 2:
             poly = QPolygonF([world_to_screen(cp.x, cp.y, origin, ppm) for cp in traj.control_points])
@@ -124,13 +117,6 @@ def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, 
             poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, ppm) for r in pts[::step]])
             poly.append(world_to_screen(float(pts[-1, 1]), float(pts[-1, 2]), origin, ppm))
         p.drawPolyline(poly)
-        if traj and traj.bound_track_nos:
-            tag = ",".join(by_no[n].target_id or f"M{n}" for n in traj.bound_track_nos if n in by_no) or ",".join(f"M{n}" for n in traj.bound_track_nos)
-            if tag:
-                p.setFont(font)
-                p.setPen(col)
-                p0 = world_to_screen(float(pts[0, 1]), float(pts[0, 2]), origin, ppm)
-                p.drawText(QPointF(p0.x() + 6, p0.y() - 6), f"[{tag}]")
 
 
 def _draw_robot_marker(
