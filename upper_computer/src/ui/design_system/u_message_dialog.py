@@ -1,12 +1,12 @@
 # @file: src/ui/design_system/u_message_dialog.py
-# @brief: Dark-themed frameless Chinese modal message/confirm dialogs aligned with UGC v3 design tokens.
-# @exports: UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog
+# @brief: Dark-themed frameless Chinese modal message, confirmation, text-input, and item-select dialogs.
+# @exports: UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 
 from __future__ import annotations
 
 from typing import Optional, Sequence, Tuple
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from src.ui.design_system.tokens import (
     C_ACCENT_BRIGHT,
@@ -35,10 +35,12 @@ class UMessageDialog(QDialog):
         buttons: Sequence[Tuple[str, str, str]],
         tone: str = "info",
         parent: Optional[QWidget] = None,
+        input_widget: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.choice_key: str = "cancel"
         self._drag_pos: Optional[QPoint] = None
+        self._input_widget: Optional[QWidget] = input_widget
         self.setProperty("uDialog", True)
         self.setWindowTitle(title)
         self.setModal(True)
@@ -84,11 +86,15 @@ class UMessageDialog(QDialog):
         body = QWidget(card)
         bl = QVBoxLayout(body)
         bl.setContentsMargins(20, 18, 20, 18)
+        bl.setSpacing(10)
         msg_lbl = QLabel(message, body)
         msg_lbl.setWordWrap(True)
         msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         msg_lbl.setStyleSheet(f"color: {C_TEXT_1}; font-size: 13px; line-height: 1.5; background: transparent; border: none;")
         bl.addWidget(msg_lbl)
+        if input_widget is not None:
+            input_widget.setParent(body)
+            bl.addWidget(input_widget)
         cl.addWidget(body)
 
         foot = QFrame(card)
@@ -124,6 +130,10 @@ class UMessageDialog(QDialog):
         if win is not None and win.isVisible():
             geo = win.frameGeometry()
             self.move(geo.center() - self.rect().center())
+        if self._input_widget is not None:
+            self._input_widget.setFocus()
+            if isinstance(self._input_widget, QLineEdit):
+                self._input_widget.selectAll()
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= 52:
@@ -194,3 +204,55 @@ def show_choice_dialog(
         tone=tone, parent=parent,
     )
     return dlg.choice_key if dlg.exec() == QDialog.DialogCode.Accepted else "cancel"
+
+
+_FIELD_CSS = (
+    f"background: {C_CARD}; color: {C_TEXT_1}; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 10px; font-size: 13px;"
+)
+
+
+def show_text_input_dialog(
+    parent: Optional[QWidget],
+    title: str,
+    label: str,
+    text: str = "",
+    placeholder: str = "",
+    confirm_text: str = "确定",
+    cancel_text: str = "取消",
+) -> Tuple[str, bool]:
+    """Display dark-themed Chinese single-line input modal and return (text, ok)."""
+    edit = QLineEdit(text)
+    if placeholder:
+        edit.setPlaceholderText(placeholder)
+    edit.setMinimumHeight(34)
+    edit.setStyleSheet(_FIELD_CSS)
+    dlg = UMessageDialog(
+        title, label, [("cancel", cancel_text, "default"), ("primary", confirm_text, "primary")],
+        parent=parent, input_widget=edit,
+    )
+    ok = dlg.exec() == QDialog.DialogCode.Accepted and dlg.choice_key == "primary"
+    return edit.text(), ok
+
+
+def show_item_select_dialog(
+    parent: Optional[QWidget],
+    title: str,
+    label: str,
+    items: Sequence[str],
+    current_index: int = 0,
+    confirm_text: str = "确定",
+    cancel_text: str = "取消",
+) -> Tuple[str, bool]:
+    """Display dark-themed Chinese dropdown selection modal and return (selected_text, ok)."""
+    combo = QComboBox()
+    combo.addItems(list(items))
+    if 0 <= current_index < len(items):
+        combo.setCurrentIndex(current_index)
+    combo.setMinimumHeight(34)
+    combo.setStyleSheet(_FIELD_CSS)
+    dlg = UMessageDialog(
+        title, label, [("cancel", cancel_text, "default"), ("primary", confirm_text, "primary")],
+        parent=parent, input_widget=combo,
+    )
+    ok = dlg.exec() == QDialog.DialogCode.Accepted and dlg.choice_key == "primary"
+    return combo.currentText(), ok

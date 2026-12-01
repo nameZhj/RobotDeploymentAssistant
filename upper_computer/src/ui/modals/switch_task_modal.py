@@ -4,13 +4,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QListWidget, QListWidgetItem, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.domain.scene_entities import TaskEntity
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.u_buttons import UButton
-from src.ui.design_system.u_dialog import UDialog
+from src.ui.design_system.u_dialog import UDialog, show_text_input_dialog
 
 
 class SwitchTaskModal(UDialog):
@@ -51,7 +51,7 @@ class SwitchTaskModal(UDialog):
                 self.list_w.setCurrentItem(item)
 
     def _create_task(self) -> None:
-        name, ok = QInputDialog.getText(self, "新建空白编排任务", "任务名称:")
+        name, ok = show_text_input_dialog(self, "新建空白编排任务", "请输入任务名称：", placeholder="输入任务名称")
         if not ok or not name.strip():
             return
         task = self.state.scene_repo.create_task(
@@ -66,7 +66,7 @@ class SwitchTaskModal(UDialog):
         if not cur:
             return
         tid = int(cur.data(256))
-        new_name, ok = QInputDialog.getText(self, "重命名任务", "新任务名称:")
+        new_name, ok = show_text_input_dialog(self, "重命名任务", "请输入新的任务名称：", placeholder="输入新任务名称")
         if ok and new_name.strip():
             self.state.scene_repo.rename_task(tid, new_name.strip())
             self.state.reload_all()

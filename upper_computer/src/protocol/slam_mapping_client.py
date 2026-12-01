@@ -18,6 +18,30 @@ from src.protocol.robot_http_client import RobotHttpClient
 from src.protocol.teleop_control import map_velocity_to_g1_command, parse_teleop_command
 
 
+def _write_xyz_binary_pcd(out_path: Path, pts_xyz: np.ndarray) -> int:
+    """Atomically write finite float32 XYZ points as a standard binary PCD v0.7 file."""
+    arr = np.asarray(pts_xyz, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] < 3:
+        return 0
+    arr = arr[:, :3]
+    arr = np.ascontiguousarray(arr[np.isfinite(arr).all(axis=1)], dtype="<f4")
+    cnt = int(len(arr))
+    if cnt <= 0:
+        return 0
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    header = (
+        "# .PCD v0.7 - Point Cloud Data file format\n"
+        "VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n"
+        f"WIDTH {cnt}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS {cnt}\nDATA binary\n"
+    ).encode("ascii")
+    tmp = out_path.with_name(f".{out_path.name}.tmp")
+    with tmp.open("wb") as fp:
+        fp.write(header)
+        fp.write(arr.tobytes())
+    tmp.replace(out_path)
+    return cnt
+
+
 @dataclass
 class MappingSessionState:
     """Live state of an interactive real-robot teleop SLAM mapping session."""
@@ -31,6 +55,7 @@ class MappingSessionState:
     cloud_seq: int = 0
     last_frame_sent: str = ""
     discovered_topics: Dict[str, Any] = field(default_factory=dict)
+    last_save_meta: Dict[str, Any] = field(default_factory=dict)
 
 
 class SlamMappingClient:
@@ -154,13 +179,21 @@ class SlamMappingClient:
             return pts, seq
         return None, since_seq
 
-    def save_live_map(self, map_name: str = "", finish_mapping: bool = True, remote_path: str = "") -> Path:
-        """Finalize mapping, exit navigation mode via lower computer, and download the .pcd file."""
+    def save_live_map(
+        self,
+        map_name: str = "",
+        finish_mapping: bool = True,
+        remote_path: str = "",
+        max_preview_points: int = 180000,
+        local_raw_points: Optional[np.ndarray] = None,
+    ) -> Path:
+        """Finalize mapping on lower computer and save local cached cloud directly (0 Wi-Fi download) or fallback preview."""
         if not self.state.robot_ip:
-            raise RuntimeError("未配置机器人 Wi-Fi IP，无法拉取机载真实 .pcd 地图")
+            raise RuntimeError("未配置机器人 Wi-Fi IP，无法保存并关联机载地图")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         clean_name = (map_name or f"slam_{self.state.target_id}_{stamp}").replace(".pcd", "")
         saved_remote = remote_path
+        save_pts, save_sz, save_sha = 0, 0, ""
         if finish_mapping and not remote_path:
             save_res = self._http.save_mapping_session(self.state.robot_ip, map_name=clean_name)
             if save_res.status_code == 404:
@@ -173,17 +206,50 @@ class SlamMappingClient:
             else:
                 saved_remote = str(save_res.data.get("saved_path") or "")
                 remote_name = str(save_res.data.get("map_name") or "").strip()
+                save_pts = int(save_res.data.get("onboard_point_count") or 0)
+                save_sz = int(save_res.data.get("onboard_size_bytes") or 0)
+                save_sha = str(save_res.data.get("onboard_sha256") or "").strip()
                 if remote_name:
                     clean_name = remote_name.replace(".pcd", "")
             self.arbiter.apply_command(self.state.target_id, "RELEASE")
             self.state.active = False
+
         out_path = get_paths().maps_dir / f"{clean_name}.pcd"
-        dl = self._http.download_slam_pcd(self.state.robot_ip, out_path, remote_path=saved_remote)
+        written = _write_xyz_binary_pcd(out_path, local_raw_points) if (not remote_path and local_raw_points is not None) else 0
+        if written >= 100:
+            self.state.last_save_meta = {
+                "map_name": clean_name,
+                "saved_path": saved_remote,
+                "onboard_sha256": save_sha,
+                "robot_ip": self.state.robot_ip,
+                "original_point_count": int(save_pts or written),
+                "original_size_bytes": int(save_sz or out_path.stat().st_size),
+                "is_preview": True,
+                "source": "local_live_cache",
+            }
+            self.arbiter.apply_command(self.state.target_id, "RELEASE")
+            self.state.active = False
+            log_diag_event("MAPPING_SAVE", f"saved {out_path.name} from local live cache ({written} pts, 0B transfer)", ok=True, ip=self.state.robot_ip)
+            return out_path
+
+        dl = self._http.download_slam_pcd(
+            self.state.robot_ip, out_path, remote_path=saved_remote, max_points=max_preview_points,
+        )
         if not dl.ok:
-            raise RuntimeError(f"下载机载真实 .pcd 失败: {dl.message}")
+            raise RuntimeError(f"获取机载预览地图失败: {dl.message}")
+        self.state.last_save_meta = {
+            "map_name": clean_name,
+            "saved_path": saved_remote,
+            "onboard_sha256": save_sha,
+            "robot_ip": self.state.robot_ip,
+            "original_point_count": int(dl.data.get("original_point_count") or save_pts or 0),
+            "original_size_bytes": int(dl.data.get("original_size_bytes") or save_sz or 0),
+            "is_preview": bool(dl.data.get("is_preview", False)),
+            "source": "robot_preview_fallback",
+        }
         self.arbiter.apply_command(self.state.target_id, "RELEASE")
         self.state.active = False
-        log_diag_event("MAPPING_SAVE", f"saved {out_path.name} and exited nav", ok=True, ip=self.state.robot_ip)
+        log_diag_event("MAPPING_SAVE", f"saved {out_path.name} (preview_fallback={self.state.last_save_meta['is_preview']}) and exited nav", ok=True, ip=self.state.robot_ip)
         return out_path
 
     def cancel_mapping(self) -> Tuple[bool, str]:

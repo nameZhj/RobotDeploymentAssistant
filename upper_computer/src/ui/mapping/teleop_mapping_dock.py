@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QWidget
 
@@ -32,13 +32,12 @@ class TeleopMappingDock(UPanel):
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
         super().__init__(
             title="遥控建图", header_widgets=[], parent=parent,
-            help_text="与主页移动转向控制一致：W/S 前后、A/D 左右、Q/E 转向、空格急停、1站/2步/0卸力。完成后可取消或保存建图并退出导航。",
+            help_text="与主页移动转向控制一致：W/S 前后、A/D 左右、Q/E 转向、空格急停、1站/2步。开启右上角「启动遥控」后也可在任意页面控制。",
         )
         self.state = state
         self.setFixedWidth(296)
         self.body_layout.setSpacing(8)
-        self._teleop_lock = threading.Lock()
-        self._pad_buttons: Dict[str, UButton] = {}
+        self._teleop_lock, self._pad_buttons, self._raw_cloud_provider = threading.Lock(), {}, None
 
         row1 = QHBoxLayout()
         self.target_sel = USelect([], self.body_widget)
@@ -63,7 +62,7 @@ class TeleopMappingDock(UPanel):
         row2.addWidget(self.cancel_b)
         self.body_layout.addLayout(row2)
 
-        hint = QLabel("键盘遥控: W/S 前后 · A/D 左右 · Q/E 转向 · 空格急停 · 1站 2步 0卸", self.body_widget)
+        hint = QLabel("键盘遥控: W/S 前后 · A/D 左右 · Q/E 转向 · 空格急停 · 1站 2步", self.body_widget)
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
         self.body_layout.addWidget(hint)
@@ -111,6 +110,9 @@ class TeleopMappingDock(UPanel):
         self.start_b.setEnabled(not active)
         self.cancel_b.setEnabled(active)
         self.save_b.setEnabled(active)
+
+    def set_raw_cloud_provider(self, provider: Optional[Callable[[], Any]]) -> None:
+        self._raw_cloud_provider = provider
 
     def is_mapping_active(self) -> bool:
         return bool(self.state.slam_client.state.active)
@@ -161,25 +163,32 @@ class TeleopMappingDock(UPanel):
         self.status_badge.set_tone("ok" if ok else "danger")
         self._sync_mapping_buttons(bool(ok))
         if ok:
-            self.targetChanged.emit(tgt, ip)
-            self.mappingActiveChanged.emit(True)
+            self.targetChanged.emit(tgt, ip); self.mappingActiveChanged.emit(True)
+            if (gt := getattr(self.state, "global_teleop", None)) is not None:
+                gt.set_preferred_target(tgt, ip); gt.set_active(True, silent=True)
             if pts is not None and len(pts) > 0:
                 self.slamCloudUpdated.emit(pts, None)
         self.state.notify("已开启遥控建图" if ok else f"启动建图失败: {msg}", "ok" if ok else "warn")
 
     def _on_estop_click(self) -> None:
         self._clear_input_focus()
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
+            gt.handle_pad_press("Space"); return
         if not self.is_mapping_active():
-            return self.state.notify("请先点击「启动建图」", "warn")
+            return self.state.notify("请先点击右上角「启动遥控」或「启动建图」", "warn")
         self.key_bridge.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)
 
     def _on_pad_press(self, tok: str) -> None:
         self._clear_input_focus()
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
+            gt.handle_pad_press(tok); return
         if not self.is_mapping_active():
-            return self.state.notify("请先点击「启动建图」", "warn")
+            return self.state.notify("请先点击右上角「启动遥控」或「启动建图」", "warn")
         self.key_bridge.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def _on_pad_release(self, tok: str) -> None:
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
+            gt.handle_pad_release(tok); return
         self.key_bridge.handle_key_release(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def handle_key_press(self, key_code: int, text: str = "", is_repeat: bool = False) -> bool:
@@ -258,32 +267,25 @@ class TeleopMappingDock(UPanel):
         self.state.notify(msg, "info" if ok else "warn")
 
     def save_and_register_map(self) -> Optional[TaskHandle]:
-        self._clear_input_focus()
-        self.release_all_teleop_keys(send_stop=False)
-        self._sync_target_if_missing()
+        self._clear_input_focus(); self.release_all_teleop_keys(send_stop=False); self._sync_target_if_missing()
         raw_name = self.map_name_edit.text().strip()
         final_name, renamed = resolve_unique_map_name(self.state, raw_name)
         if renamed:
             self.map_name_edit.setText(final_name)
             if raw_name:
                 self.state.notify(f"地图名称 {raw_name} 已存在，已自动调整为 {final_name}", "info")
+        cached_pts = self._raw_cloud_provider() if self._raw_cloud_provider is not None else None
         return run_in_background(
-            lambda: persist_slam_pcd_map(self.state, final_name),
-            on_done=self._on_map_saved,
-            on_error=self._on_save_error,
-            busy_widgets=[self.start_b, self.cancel_b, self.save_b],
-            busy_text="正在保存建图并退出导航模式...",
-            notifier=self.state.notify,
-            button_labels={self.save_b: "保存中..."},
+            lambda: persist_slam_pcd_map(self.state, final_name, cached_raw_points=cached_pts),
+            on_done=self._on_map_saved, on_error=self._on_save_error,
+            busy_widgets=[self.start_b, self.cancel_b, self.save_b], busy_text="正在保存建图并关联机载地图...",
+            notifier=self.state.notify, button_labels={self.save_b: "保存中..."},
         )
 
     def _on_save_error(self, err: str) -> None:
-        self._clear_input_focus()
-        self._sync_mapping_buttons(self.is_mapping_active())
+        self._clear_input_focus(); self._sync_mapping_buttons(self.is_mapping_active())
         if not self.is_mapping_active():
-            self.status_badge.setText("已退出·下载失败")
-            self.status_badge.set_tone("warn")
-            self.mappingActiveChanged.emit(False)
+            self.status_badge.setText("已退出·保存失败"); self.status_badge.set_tone("warn"); self.mappingActiveChanged.emit(False)
         self.state.notify(f"保存建图失败: {err.splitlines()[0]}", "warn")
 
     def _on_map_saved(self, payload: Tuple[PcdMapEntity, Any]) -> None:

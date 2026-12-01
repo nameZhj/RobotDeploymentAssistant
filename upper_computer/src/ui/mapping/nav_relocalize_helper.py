@@ -170,6 +170,11 @@ class MappingCloudAccumulator:
         with self._lock:
             return self._level_tf
 
+    def get_raw_points(self) -> np.ndarray:
+        """Return a copy of accumulated ROS-frame XYZ points prior to floor leveling."""
+        with self._lock:
+            return self._pts.copy()
+
     def clear(self) -> None:
         with self._lock:
             self._voxel = self._init_voxel
@@ -202,29 +207,51 @@ class MappingCloudAccumulator:
         idx.sort()
         return pts[idx]
 
+    @staticmethod
+    def _clean_points(pts: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        if pts is None or len(pts) == 0:
+            return None
+        raw = np.asarray(pts, dtype=np.float32)
+        if raw.ndim != 2 or raw.shape[1] < 3:
+            return None
+        raw = raw[:, :3]
+        valid = np.isfinite(raw).all(axis=1) & (np.abs(raw[:, 0]) <= 80.0) & (np.abs(raw[:, 1]) <= 80.0) & (np.abs(raw[:, 2]) <= 15.0)
+        raw = raw[valid]
+        return raw if len(raw) > 0 else None
+
+    def _maybe_update_level_tf(self) -> None:
+        cnt = len(self._pts)
+        for th in (400, 2000, 8000, 25000, 60000):
+            if cnt >= th and self._level_locked_at < th:
+                self._level_tf = estimate_floor_leveling(self._pts)
+                self._level_locked_at = th
+
+    def _cap_points(self, pts: np.ndarray) -> np.ndarray:
+        merged = self._dedup(pts, self._voxel) if len(pts) > self._max_points else pts
+        while len(merged) > self._max_points and self._voxel < 2.0:
+            self._voxel *= 1.3
+            merged = self._dedup(merged, self._voxel)
+        if len(merged) > self._max_points:
+            step = (len(merged) + self._max_points - 1) // self._max_points
+            merged = merged[::step][: self._max_points]
+        return np.ascontiguousarray(merged, dtype=np.float32)
+
+    def set_points(self, pts: Optional[np.ndarray]) -> np.ndarray:
+        arr = self._clean_points(pts)
+        with self._lock:
+            if arr is None:
+                return self._level_tf.transform_points(self._pts)
+            self._pts = self._cap_points(arr)
+            self._maybe_update_level_tf()
+            return self._level_tf.transform_points(self._pts)
+
     def add_points(self, pts: Optional[np.ndarray]) -> np.ndarray:
-        arr: Optional[np.ndarray] = None
-        if pts is not None and len(pts) > 0:
-            raw = np.asarray(pts, dtype=np.float32)
-            if raw.ndim == 2 and raw.shape[1] >= 3:
-                raw = raw[:, :3]
-                raw = raw[np.isfinite(raw).all(axis=1)]
-                if len(raw) > 0:
-                    arr = raw
+        arr = self._clean_points(pts)
         with self._lock:
             if arr is None:
                 return self._level_tf.transform_points(self._pts)
             combined = arr if len(self._pts) == 0 else np.vstack((self._pts, arr))
             merged = self._dedup(combined, self._voxel)
-            while len(merged) > self._max_points and self._voxel < 2.0:
-                self._voxel *= 1.3
-                merged = self._dedup(merged, self._voxel)
-            if len(merged) > self._max_points:
-                step = (len(merged) + self._max_points - 1) // self._max_points
-                merged = merged[::step][: self._max_points]
-            self._pts = np.ascontiguousarray(merged, dtype=np.float32)
-            cnt = len(self._pts)
-            if (cnt >= 400 and self._level_locked_at < 400) or (cnt >= 3000 and self._level_locked_at < 3000):
-                self._level_tf = estimate_floor_leveling(self._pts)
-                self._level_locked_at = cnt
+            self._pts = self._cap_points(merged)
+            self._maybe_update_level_tf()
             return self._level_tf.transform_points(self._pts)

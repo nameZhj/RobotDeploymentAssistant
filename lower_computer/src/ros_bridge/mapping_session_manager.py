@@ -21,6 +21,7 @@ from src.ros_bridge.map_registry import (
     unlink_shared_primary_pcds,
     wait_fresh_pcd_stable,
 )
+from src.ros_bridge.pcd_preview_sampler import read_pcd_point_count
 from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
 
 if TYPE_CHECKING:
@@ -244,9 +245,13 @@ class MappingSessionManager:
         fresh = wait_fresh_pcd_stable(dirs, before_snap, started_wall, max_wait_s=(20.0 if res_fin.ok else 45.0))
         recovered = (not res_fin.ok) and (fresh is not None)
         finish_ok = bool(res_fin.ok or recovered)
-        saved_path, unique_stem = ("", raw_name or "slam_scan")
+        saved_path, unique_stem, onboard_sha = ("", raw_name or "slam_scan", "")
+        onboard_size, onboard_points = 0, 0
         if finish_ok:
-            saved_path, unique_stem = self._resolve_and_alias_saved_pcd(raw_name, preferred_src=fresh)
+            saved_path, unique_stem, onboard_sha = self._resolve_and_alias_saved_pcd(raw_name, preferred_src=fresh)
+            if saved_path and Path(saved_path).is_file():
+                onboard_size = Path(saved_path).stat().st_size
+                onboard_points = read_pcd_point_count(Path(saved_path))
 
         ok = bool(finish_ok and res_stop.ok)
         if not finish_ok:
@@ -257,13 +262,14 @@ class MappingSessionManager:
         out: Dict[str, Any] = {
             **res_fin.to_dict(), "ok": ok, "finish_ok": finish_ok, "recovered_from_rc1": recovered,
             "nav_exited": bool(res_stop.ok), "stop_result": res_stop.to_dict(), "saved_path": saved_path,
+            "onboard_size_bytes": onboard_size, "onboard_point_count": onboard_points, "onboard_sha256": onboard_sha,
             "download_url": f"/api/v1/slam/map.pcd?path={quote(saved_path)}" if saved_path else "",
             "map_name": unique_stem, "motion_stop": stop_diag, "message": msg,
         }
         log_agent_event("MAPPING_SAVE", msg, ok=ok, saved_path=saved_path, recovered=recovered, nav_exited=bool(res_stop.ok))
         return (200 if ok else (503 if not res_fin.available else 400)), out
 
-    def _resolve_and_alias_saved_pcd(self, raw_name: str, preferred_src: Optional[Path] = None) -> Tuple[str, str]:
+    def _resolve_and_alias_saved_pcd(self, raw_name: str, preferred_src: Optional[Path] = None) -> Tuple[str, str, str]:
         disc = self.ctx.discovery.discover_pcd_maps()
         maps, search_dirs = disc.get("maps") or [], [Path(d) for d in (disc.get("search_dirs") or [])]
         if self.ctx.cfg.maps_dir.exists() and self.ctx.cfg.maps_dir not in search_dirs:
@@ -273,15 +279,15 @@ class MappingSessionManager:
             next((m["path"] for m in maps if Path(m["path"]).name in ("scans.pcd", "map.pcd")), maps[0]["path"]) if maps else ""
         )
         if not chosen:
-            return "", unique_stem
+            return "", unique_stem, ""
         src = Path(chosen)
         if not src.exists():
-            return str(src), unique_stem
+            return str(src), unique_stem, ""
         target_dir = self.ctx.cfg.maps_dir if self.ctx.cfg.maps_dir.exists() else src.parent
         try:
             alias = target_dir / f"{unique_stem}.pcd"
             link_or_copy_pcd(src, alias)
-            record_active_map_meta(self.ctx, unique_stem, alias, active_target=src)
-            return str(alias), unique_stem
+            meta = record_active_map_meta(self.ctx, unique_stem, alias, active_target=src)
+            return str(alias), unique_stem, str(meta.get("sha256") or "")
         except OSError:
-            return str(src), unique_stem
+            return str(src), unique_stem, ""

@@ -247,7 +247,7 @@ class UnifiedQtTeleopController(QObject):
 
 
 class UnifiedTeleopKeyFilter(QObject):
-    """Window/modal-safe application key & focus filter shared across SLAM mapping and waypoint teleop."""
+    """Window/modal-safe application key & focus filter shared across global teleop, SLAM mapping, and waypoints."""
 
     def __init__(
         self,
@@ -255,31 +255,32 @@ class UnifiedTeleopKeyFilter(QObject):
         teleop: UnifiedQtTeleopController,
         is_teleop_active: Callable[[], bool],
         modal_owner: Optional[QDialog] = None,
+        allow_non_message_modals: bool = False,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent or host_widget)
-        self._host, self._teleop, self._is_active, self._modal = host_widget, teleop, is_teleop_active, modal_owner
+        self._host, self._teleop, self._is_active = host_widget, teleop, is_teleop_active
+        self._modal, self._allow_sub_modals = modal_owner, bool(allow_non_message_modals)
 
     def eventFilter(self, _obj, event) -> bool:
         et = event.type()
         win = self._modal or self._host.window()
-        if (et == QEvent.Type.WindowDeactivate and (win is None or _obj is win)) or et == QEvent.Type.ApplicationDeactivate:
-            self._teleop.release_all(send_stop=True)
-            return False
+        if et == QEvent.Type.ApplicationDeactivate or (not self._allow_sub_modals and et == QEvent.Type.WindowDeactivate and (win is None or _obj is win)):
+            self._teleop.release_all(send_stop=True); return False
         if not self._host.isVisible() or not self._is_active():
             return False
         if et == QEvent.Type.WindowActivate and (win is None or _obj is win):
-            clear_stray_input_focus()
-            return False
-        if win is not None and not win.isActiveWindow():
+            clear_stray_input_focus(); return False
+        modal = QApplication.activeModalWidget()
+        if self._allow_sub_modals and modal is not None:
+            is_msg = getattr(modal, "choice_key", None) is not None or modal.metaObject().className() in ("QFileDialog", "QMessageBox", "UMessageDialog")
+            if is_msg or not modal.isActiveWindow():
+                return False
+        elif (win is not None and not win.isActiveWindow()) or (self._modal is None and modal is not None) or (self._modal is not None and modal is not None and modal is not self._modal):
             return False
         if et == QEvent.Type.MouseButtonPress and not _is_text_input_widget(_obj):
-            clear_stray_input_focus()
-            return False
+            clear_stray_input_focus(); return False
         if et not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            return False
-        modal = QApplication.activeModalWidget()
-        if (self._modal is None and modal is not None) or (self._modal is not None and modal is not None and modal is not self._modal):
             return False
         if isinstance(QApplication.focusWidget(), _TEXT_INPUT_TYPES):
             if not self._teleop.ctrl.is_idle() or self._teleop.timer.isActive():
@@ -287,11 +288,8 @@ class UnifiedTeleopKeyFilter(QObject):
             return False
         if et == QEvent.Type.ShortcutOverride:
             if not (event.modifiers() & _BLOCK_MODS) and normalize_qt_key(event.key(), event.text()):
-                event.accept()
-                return True
+                event.accept(); return True
             return False
         if et == QEvent.Type.KeyPress:
-            if event.modifiers() & _BLOCK_MODS:
-                return False
-            return self._teleop.handle_key_press(event.key(), event.text(), is_repeat=event.isAutoRepeat())
+            return False if (event.modifiers() & _BLOCK_MODS) else self._teleop.handle_key_press(event.key(), event.text(), is_repeat=event.isAutoRepeat())
         return self._teleop.handle_key_release(event.key(), event.text(), is_repeat=event.isAutoRepeat())

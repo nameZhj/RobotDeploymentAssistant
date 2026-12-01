@@ -33,6 +33,7 @@ class StudioEvent(str, Enum):
     LIVE_POSE_UPDATED = "live_pose_updated"
     ROBOT_TELEMETRY_UPDATED = "robot_telemetry_updated"
     GLOBAL_STATUS_UPDATED = "global_status_updated"
+    GLOBAL_TELEOP_CHANGED = "global_teleop_changed"
     STATUS_NOTIFICATION = "status_notification"
     PAGE_NAVIGATION_REQUESTED = "page_navigation_requested"
 

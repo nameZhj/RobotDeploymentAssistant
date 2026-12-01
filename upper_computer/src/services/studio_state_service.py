@@ -81,6 +81,7 @@ class StudioStateService:
         self.active_map: Optional[PcdMapEntity] = None
         self._map_tf_cache: Dict[str, Any] = {}
         self.live_poses = LiveRobotPoseStore(self)
+        self.global_teleop: Optional[Any] = None
         self.playhead_s: float = 0.0
         self.reload_all()
 

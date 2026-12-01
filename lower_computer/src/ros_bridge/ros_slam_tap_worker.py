@@ -131,6 +131,9 @@ def on_scan(msg):
 def on_cloud(msg):
     if not mapping_mode:
         return
+    fid = (getattr(getattr(msg, "header", None), "frame_id", "") or "").lstrip("/").lower()
+    if fid in ("body", "base_link", "livox_frame", "velodyne", "lidar", "laser"):
+        return
     with cloud_lock:
         now = time.monotonic()
         if now - last_cloud_ts[0] < 0.35:
@@ -157,6 +160,8 @@ def on_cloud(msg):
             y = struct.unpack_from(fmt, data, base + oy)[0]
             z = struct.unpack_from(fmt, data, base + oz)[0]
             if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                continue
+            if abs(x) > 80.0 or abs(y) > 80.0 or abs(z) > 15.0:
                 continue
             if len(accum_voxels) >= max_accum_voxels:
                 voxel_size[0] *= 1.35

@@ -26,6 +26,7 @@ class UTitlebar(QFrame):
     pageSelected = Signal(str)
     deviceOverviewClicked = Signal()
     sceneMenuClicked = Signal()
+    teleopToggleRequested = Signal(bool)
     helpMenuClicked = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -43,6 +44,7 @@ class UTitlebar(QFrame):
             btn = QPushButton(label, self)
             btn.setProperty("uNavTab", True)
             btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setFixedHeight(H_HEADER)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setMinimumWidth(btn.sizeHint().width() + 8)
@@ -54,18 +56,36 @@ class UTitlebar(QFrame):
         layout.addStretch(1)
 
         self.btn_devices = UButton("设备总览", variant="default", size="xs", icon_name="robots", parent=self)
+        self.btn_devices.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_devices.clicked.connect(self.deviceOverviewClicked.emit)
         layout.addWidget(self.btn_devices)
 
         self.btn_scene = UButton("场景配置", variant="default", size="xs", icon_name="map", parent=self)
+        self.btn_scene.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_scene.clicked.connect(self.sceneMenuClicked.emit)
         layout.addWidget(self.btn_scene)
 
+        self.btn_teleop = UButton(
+            "启动遥控", variant="default", size="xs", tooltip="开启/关闭全局键盘遥控（W/A/S/D/Q/E/空格/1/2）", parent=self,
+        )
+        self.btn_teleop.setCheckable(True)
+        self.btn_teleop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_teleop.clicked.connect(lambda checked: self.teleopToggleRequested.emit(bool(checked)))
+        layout.addWidget(self.btn_teleop)
+
         self.btn_help = UButton("帮助", variant="ghost", size="xs", parent=self)
+        self.btn_help.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_help.clicked.connect(self.helpMenuClicked.emit)
         layout.addWidget(self.btn_help)
 
         self.set_active_page("choreography")
+
+    def set_teleop_active(self, active: bool) -> None:
+        self.btn_teleop.blockSignals(True)
+        self.btn_teleop.setChecked(bool(active))
+        self.btn_teleop.setText("关闭遥控" if active else "启动遥控")
+        self.btn_teleop.set_variant("danger" if active else "default")
+        self.btn_teleop.blockSignals(False)
 
     def set_active_page(self, page_key: str) -> None:
         btn = self._tab_buttons.get(page_key)

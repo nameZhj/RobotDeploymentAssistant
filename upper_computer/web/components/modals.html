@@ -102,5 +102,28 @@
     </div>
   </div>
 
+  <!-- 趴下卸力危险操作二次确认弹窗 -->
+  <div id="modal-confirm-passive" class="custom-modal-overlay" style="display: none;">
+    <div class="custom-modal-container" style="max-width: 440px;">
+      <div class="custom-modal-header">
+        <div class="custom-modal-title">
+          <span class="icon">⚠️</span>
+          <span>危险操作确认</span>
+        </div>
+        <button class="custom-modal-close" id="btn-close-passive-modal" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="custom-modal-body">
+        <p style="margin: 0; font-size: 0.96rem; line-height: 1.6; color: var(--text-primary);">
+          请确保机器人处于可以卸力的状态。是否卸力？
+        </p>
+      </div>
+      <div class="custom-modal-footer" style="display: flex; justify-content: flex-end; gap: 10px;">
+        <button class="btn btn-secondary" id="btn-cancel-passive">取消</button>
+        <button class="btn btn-danger" id="btn-confirm-passive"
+          style="background: #e53935; border-color: #e53935; color: #ffffff;">确认卸力</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 全局 Toast 容器 -->
   <div class="toast-container" id="toast-container"></div>

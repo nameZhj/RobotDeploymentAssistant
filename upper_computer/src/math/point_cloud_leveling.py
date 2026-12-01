@@ -95,12 +95,12 @@ def _rodrigues_align_to_z(normal: np.ndarray) -> np.ndarray:
 
 def estimate_floor_leveling(
     pts_xyz: Optional[np.ndarray],
-    max_tilt_deg: float = 60.0,
+    max_tilt_deg: float = 35.0,
     min_tilt_deg: float = 3.0,
     inlier_thresh: float = 0.08,
     min_points: int = 40,
 ) -> PlaneLevelingTransform:
-    """Estimate dominant tilted ground plane via fixed-seed RANSAC and level it onto Z=0."""
+    """Estimate dominant tilted ground plane via RANSAC + PCA/SVD refit and level it onto Z=0."""
     if pts_xyz is None or len(pts_xyz) == 0:
         return PlaneLevelingTransform.identity()
     arr = np.asarray(pts_xyz, dtype=np.float64)
@@ -115,11 +115,11 @@ def estimate_floor_leveling(
     sub = arr[::step]
     rng = np.random.default_rng(42)
     n_sub = len(sub)
-    best_cnt = 0
+    best_score, best_cnt, best_tilt = 0.0, 0, 0.0
     best_normal: Optional[np.ndarray] = None
-    best_tilt = 0.0
+    best_p0: Optional[np.ndarray] = None
 
-    for _ in range(220):
+    for _ in range(240):
         idx = rng.choice(n_sub, 3, replace=False)
         p0, p1, p2 = sub[idx]
         n = np.cross(p1 - p0, p2 - p0)
@@ -132,23 +132,40 @@ def estimate_floor_leveling(
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(n[2])))))
         if tilt > max_tilt_deg:
             continue
-        dist = np.abs((sub - p0) @ n)
-        cnt = int((dist <= inlier_thresh).sum())
-        if cnt > best_cnt:
-            best_cnt = cnt
-            best_normal = n
-            best_tilt = tilt
+        proj = sub @ n
+        plane_h = float(p0 @ n)
+        med_h = float(np.median(proj))
+        cnt = int((np.abs(proj - plane_h) <= inlier_thresh).sum())
+        score = float(cnt) * (0.65 if plane_h > (med_h + 0.15) else 1.0)
+        if score > best_score:
+            best_score, best_cnt, best_tilt = score, cnt, tilt
+            best_normal, best_p0 = n, p0
 
-    if best_normal is None or best_cnt < max(12, int(0.08 * n_sub)):
+    if best_normal is None or best_p0 is None or best_cnt < max(12, int(0.08 * n_sub)):
         return PlaneLevelingTransform.identity()
+
+    inliers = sub[np.abs((sub - best_p0) @ best_normal) <= inlier_thresh]
+    if len(inliers) >= 20:
+        centered = inliers - inliers.mean(axis=0)
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        refined_n = vt[-1].astype(np.float64)
+        if refined_n[2] < 0.0:
+            refined_n = -refined_n
+        refined_tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(refined_n[2])))))
+        if refined_tilt <= max_tilt_deg:
+            best_normal, best_tilt = refined_n, refined_tilt
 
     use_rot = best_tilt >= min_tilt_deg
     rot = _rodrigues_align_to_z(best_normal) if use_rot else np.eye(3, dtype=np.float64)
     z_rot = (sub @ rot.T)[:, 2]
-    p5 = float(np.percentile(z_rot, 5))
-    p95 = float(np.percentile(z_rot, 95))
-    floor_pts = z_rot[(z_rot >= p5 - 0.08) & (z_rot <= p5 + 0.14)]
-    floor_z = float(np.median(floor_pts)) if len(floor_pts) > 0 else p5
+    p5, p50, p95 = float(np.percentile(z_rot, 5)), float(np.percentile(z_rot, 50)), float(np.percentile(z_rot, 95))
+    inlier_z = ((inliers @ rot.T)[:, 2]) if len(inliers) >= 20 else np.empty((0,), dtype=np.float64)
+    inlier_med = float(np.median(inlier_z)) if len(inlier_z) >= 20 else p95
+    if len(inlier_z) >= 20 and inlier_med <= p50 + 0.08:
+        floor_z = inlier_med
+    else:
+        floor_pts = z_rot[(z_rot >= p5 - 0.08) & (z_rot <= p5 + 0.14)]
+        floor_z = float(np.median(floor_pts)) if len(floor_pts) > 0 else p5
     shift_floor = use_rot or (floor_z < -0.25 and (p95 - p5) > 0.6)
     z_offset = -floor_z if shift_floor else 0.0
     applied = bool(use_rot or abs(z_offset) > 1e-4)

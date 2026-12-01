@@ -4,14 +4,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLabel, QTableWidgetItem, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidgetItem, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.domain.track_entities import InitPointConfig, InitPointItem
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_DANGER, C_TEXT_3
 from src.ui.design_system.u_buttons import UButton
-from src.ui.design_system.u_dialog import UDialog
+from src.ui.design_system.u_dialog import UDialog, show_text_input_dialog
 from src.ui.design_system.u_inputs import USelect
 from src.ui.design_system.u_panels import UTable
 
@@ -94,7 +94,7 @@ class InitPointModal(UDialog):
         if not self.state.tracks:
             self.state.notify("暂无真实轨道可保存为站位预设", "warn")
             return
-        name, ok = QInputDialog.getText(self, "保存站位预设", "预设名称:")
+        name, ok = show_text_input_dialog(self, "保存站位预设", "请输入预设名称：", placeholder="输入预设名称")
         if not ok or not name.strip():
             return
         items = [
