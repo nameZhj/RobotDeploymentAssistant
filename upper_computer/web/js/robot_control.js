@@ -31,7 +31,7 @@ const RobotControl = {
   _danceRequestId: 0,
   currentDanceGroups: [],
 
-  ONE_SHOT_KEYS: { '1': 'STAND', '2': 'GAIT', 'Space': 'STOP', '0': 'PASSIVE' },
+  ONE_SHOT_KEYS: { '1': 'STAND', '2': 'GAIT', 'Space': 'STOP' },
   TRANSLATION_KEYS: {
     'w': 'FORWARD,2', 'W': 'FORWARD,2', 's': 'BACKWARD,2', 'S': 'BACKWARD,2',
     'a': 'MOVE_LEFT,2', 'A': 'MOVE_LEFT,2', 'd': 'MOVE_RIGHT,2', 'D': 'MOVE_RIGHT,2'
@@ -43,7 +43,10 @@ const RobotControl = {
     try {
       const cfg = await API.getTeleopConfig();
       if (!cfg || !cfg.success) return;
-      if (cfg.one_shot_keys) this.ONE_SHOT_KEYS = cfg.one_shot_keys;
+      if (cfg.one_shot_keys) {
+        this.ONE_SHOT_KEYS = { ...cfg.one_shot_keys };
+        delete this.ONE_SHOT_KEYS['0'];
+      }
       if (cfg.translation_keys) this.TRANSLATION_KEYS = cfg.translation_keys;
       if (cfg.rotation_keys) this.ROTATION_KEYS = cfg.rotation_keys;
       if (cfg.tick_interval_ms) this.teleopTickIntervalMs = cfg.tick_interval_ms;
@@ -383,6 +386,30 @@ const RobotControl = {
       inputField.addEventListener('keydown', onEnter);
     }
     if (ipField) ipField.addEventListener('keydown', onEnter);
+
+    const pModal = document.getElementById('modal-confirm-passive');
+    const pClose = document.getElementById('btn-close-passive-modal');
+    const pCancel = document.getElementById('btn-cancel-passive');
+    const pConfirm = document.getElementById('btn-confirm-passive');
+    if (pClose) pClose.addEventListener('click', () => this.closePassiveConfirmModal());
+    if (pCancel) pCancel.addEventListener('click', () => this.closePassiveConfirmModal());
+    if (pModal) pModal.addEventListener('click', (e) => { if (e.target === pModal) this.closePassiveConfirmModal(); });
+    if (pConfirm) {
+      pConfirm.addEventListener('click', () => {
+        this.closePassiveConfirmModal();
+        this.sendCommand('PASSIVE');
+      });
+    }
+  },
+
+  openPassiveConfirmModal() {
+    const m = document.getElementById('modal-confirm-passive');
+    if (m) m.style.display = 'flex';
+  },
+
+  closePassiveConfirmModal() {
+    const m = document.getElementById('modal-confirm-passive');
+    if (m) m.style.display = 'none';
   },
 
   validateInputId(showIfInvalid = false) {
@@ -996,6 +1023,9 @@ const RobotControl = {
             if (cmd === 'STOP') {
               this.clearAllMovement(false);
               this.sendStopCommand(true);
+            } else if (cmd === 'PASSIVE') {
+              this.clearAllMovement(false);
+              this.openPassiveConfirmModal();
             } else {
               this.sendCommand(cmd);
             }
@@ -1010,6 +1040,11 @@ const RobotControl = {
   bindKeyboardListeners() {
     document.addEventListener('keydown', (e) => {
       if (App.activeTab !== 'tab-robot-control') return;
+      const pModal = document.getElementById('modal-confirm-passive');
+      if (pModal && pModal.style.display !== 'none') {
+        if (e.key === 'Escape') { e.preventDefault(); this.closePassiveConfirmModal(); }
+        return;
+      }
       const activeEl = document.activeElement;
       if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
       if (e.ctrlKey && !e.shiftKey && !e.altKey) {

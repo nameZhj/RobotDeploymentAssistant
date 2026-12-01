@@ -33,6 +33,7 @@ class TeleopWaypointPanel(QWidget):
         super().__init__(parent)
         self.state, self._owner = state, owner
         self._active = False
+        self._started_global_teleop = False
         self._active_tid, self._active_ip = "A", ""
         self._latest_pose: Optional[Tuple[float, float, float]] = None
         self._latest_leveled_z: Optional[float] = None
@@ -106,12 +107,16 @@ class TeleopWaypointPanel(QWidget):
 
     def _on_pad_press(self, tok: str) -> None:
         clear_stray_input_focus()
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
+            gt.handle_pad_press(tok); return
         if tok == "Space":
             self.teleop.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)
         else:
             self.teleop.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def _on_pad_release(self, tok: str) -> None:
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
+            gt.handle_pad_release(tok); return
         self.teleop.handle_key_release(0, tok, is_repeat=False, bypass_focus_check=True)
 
     def is_active(self) -> bool:
@@ -149,7 +154,12 @@ class TeleopWaypointPanel(QWidget):
         self._active, self._active_tid, self._active_ip = True, tid, ip
         self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
         self.show()
-        if (app := QApplication.instance()) is not None:
+        gt = getattr(self.state, "global_teleop", None)
+        if gt is not None:
+            self._started_global_teleop = not gt.is_active()
+            gt.set_preferred_target(tid, ip)
+            gt.set_active(True, silent=True)
+        elif (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter); app.installEventFilter(self._key_filter)
         if self._pose_sub is None:
             self._pose_sub = self.state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, self._on_bus_pose_updated)
@@ -177,6 +187,10 @@ class TeleopWaypointPanel(QWidget):
     def stop_teleop(self) -> None:
         was_active = self._active or self.isVisible()
         self._active = False; self.teleop.release_all(send_stop=True)
+        gt = getattr(self.state, "global_teleop", None)
+        if gt is not None and self._started_global_teleop:
+            gt.set_active(False, silent=True)
+        self._started_global_teleop = False
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
         if self._pose_sub is not None:
@@ -197,6 +211,8 @@ class TeleopWaypointPanel(QWidget):
             self.stop_teleop()
             return
         self._active_tid, self._active_ip = tid, ip
+        if (gt := getattr(self.state, "global_teleop", None)) is not None:
+            gt.set_preferred_target(tid, ip)
         self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
         run_in_background(lambda: self._prepare_teleop_and_loc(ip), on_done=self._on_gait_ready)
 

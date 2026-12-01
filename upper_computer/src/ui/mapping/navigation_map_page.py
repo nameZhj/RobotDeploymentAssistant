@@ -64,6 +64,7 @@ class NavigationMapPage(QWidget):
         self.center_panel.body_layout.addWidget(self.stack, 1)
 
         self.teleop_dock = TeleopMappingDock(state, self)
+        self.teleop_dock.set_raw_cloud_provider(self._mapping_cloud_acc.get_raw_points)
         lay.addWidget(self.lib_dock); lay.addWidget(self.center_panel, 1); lay.addWidget(self.teleop_dock)
 
         self.mode_switch.currentChanged.connect(self._on_view_mode_changed)
@@ -103,37 +104,34 @@ class NavigationMapPage(QWidget):
     def _active_robot_ip(self) -> str:
         return self._active_target_and_ip()[1]
 
-    def _on_target_switched(self, _tid: str, ip: str) -> None:
-        clean = ip.strip()
-        self.lib_dock.active_robot_ip = clean
+    def _on_target_switched(self, tid: str, ip: str) -> None:
+        clean = ip.strip(); self.lib_dock.active_robot_ip = clean
+        if (gt := getattr(self.state, "global_teleop", None)) is not None: gt.set_preferred_target(tid, clean)
         if self.teleop_dock.is_mapping_active():
             self.live_worker.start_stream(clean) if clean else self.live_worker.stop_stream()
         else:
-            self.live_worker.stop_stream()
-            self._sync_live_pose_views()
-            self._ensure_live_loc_bg(clean)
+            self.live_worker.stop_stream(); self._sync_live_pose_views(); self._ensure_live_loc_bg(clean)
 
     def _ensure_live_loc_bg(self, ip: str) -> None:
         if ip and self.isVisible() and not self.teleop_dock.is_mapping_active():
             run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
 
     def sync_active_robot_stream(self) -> None:
-        ip = self._active_robot_ip()
-        self.lib_dock.active_robot_ip = ip
-        if self.teleop_dock.is_mapping_active() and ip:
-            self.live_worker.start_stream(ip)
-        else:
-            self.live_worker.stop_stream()
+        tid, ip = self._active_target_and_ip(); self.lib_dock.active_robot_ip = ip
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and ip: gt.set_preferred_target(tid, ip)
+        self.live_worker.start_stream(ip) if (self.teleop_dock.is_mapping_active() and ip) else self.live_worker.stop_stream()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if (app := QApplication.instance()) is not None: app.installEventFilter(self._key_filter)
+        if getattr(self.state, "global_teleop", None) is None and (app := QApplication.instance()) is not None: app.installEventFilter(self._key_filter)
         self._sync_live_pose_views(); self.sync_active_robot_stream()
         if not self.state.live_poses.get_all_stage_poses(): self._ensure_live_loc_bg(self._active_robot_ip())
 
     def hideEvent(self, event) -> None:
-        super().hideEvent(event); self.teleop_dock.release_all_teleop_keys(send_stop=True)
-        if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
+        super().hideEvent(event)
+        if getattr(self.state, "global_teleop", None) is None:
+            self.teleop_dock.release_all_teleop_keys(send_stop=True)
+            if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
         if not self.teleop_dock.is_mapping_active(): self.live_worker.stop_stream()
 
     def _cleanup_page(self, _=None) -> None:
@@ -282,7 +280,7 @@ class NavigationMapPage(QWidget):
             self._cloud_builder.reset(); self._mapping_cloud_acc.clear()
         if seq > 0:
             self._last_mapping_cloud_seq = seq
-        self._cloud_builder.submit(pts)
+        self._cloud_builder.submit(pts, replace=(seq > 0))
 
     def _on_cloud_frame_ready(self, merged, rgb, img, ox: float, oy: float, res: float) -> None:
         if not self.teleop_dock.is_mapping_active():

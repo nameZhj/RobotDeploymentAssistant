@@ -12,7 +12,6 @@ TELEOP_ONE_SHOT_KEYS: Dict[str, str] = {
     "1": "STAND",
     "2": "GAIT",
     "Space": "STOP",
-    "0": "PASSIVE",
 }
 
 TELEOP_TRANSLATION_KEYS: Dict[str, str] = {

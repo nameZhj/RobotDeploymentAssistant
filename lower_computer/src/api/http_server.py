@@ -112,7 +112,12 @@ class LowerComputerHttpServer:
 
             def _send(self, code: int, payload: object, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
                 is_file = isinstance(payload, Path)
-                body = b"" if is_file else (payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                hdrs = dict(extra or {})
+                if not is_file and hasattr(payload, "body") and hasattr(payload, "headers"):
+                    hdrs.update(getattr(payload, "headers") or {})
+                    body = bytes(getattr(payload, "body") or b"")
+                else:
+                    body = b"" if is_file else (payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload, ensure_ascii=False).encode("utf-8"))
                 total_len = payload.stat().st_size if is_file else len(body)
                 self.send_response(code)
                 self.send_header("Access-Control-Allow-Origin", "*")
@@ -120,7 +125,7 @@ class LowerComputerHttpServer:
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LRMP-Target")
                 self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ctype == "application/json" else ctype)
                 self.send_header("Content-Length", str(total_len))
-                for k, v in (extra or {}).items():
+                for k, v in hdrs.items():
                     self.send_header(k, v)
                 self.end_headers()
                 if is_file:

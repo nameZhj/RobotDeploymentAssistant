@@ -25,6 +25,7 @@ from src.ui.design_system.u_dialog import show_alert_dialog
 from src.ui.design_system.ugc_v3_qss import build_ugc_v3_stylesheet
 from src.ui.shell.fleet_live_pose_coordinator import FleetLivePoseCoordinator
 from src.ui.shell.global_status_monitor import GlobalStatusMonitor
+from src.ui.shell.global_teleop_manager import GlobalTeleopManager
 from src.ui.shell.shortcut_manager import ShortcutManager
 from src.ui.shell.u_statusbar import UStatusBar
 from src.ui.shell.u_titlebar import PAGE_DEFS, UTitlebar
@@ -93,6 +94,8 @@ class StudioAppShell(QMainWindow):
         self.statusbar = UStatusBar(version=cfg.version, parent=central)
         self.status_monitor = GlobalStatusMonitor(self.state, self.statusbar, self)
         self.live_pose_coordinator = FleetLivePoseCoordinator(self.state, self)
+        self.global_teleop = GlobalTeleopManager(self.state, self, parent=self)
+        self.state.global_teleop = self.global_teleop
 
         root_layout.addWidget(self.titlebar)
         root_layout.addWidget(self.stack, 1)
@@ -146,6 +149,8 @@ class StudioAppShell(QMainWindow):
         self.titlebar.pageSelected.connect(self.switch_page)
         self.titlebar.deviceOverviewClicked.connect(lambda: self._invoke_hook("device_overview"))
         self.titlebar.sceneMenuClicked.connect(lambda: self._invoke_hook("stage_size"))
+        self.titlebar.teleopToggleRequested.connect(self.global_teleop.set_active)
+        self.global_teleop.activeChanged.connect(self.titlebar.set_teleop_active)
         self.titlebar.helpMenuClicked.connect(self._show_help_dialog)
         self.statusbar.initPointsClicked.connect(lambda: self._invoke_hook("init_points"))
 
@@ -249,16 +254,17 @@ class StudioAppShell(QMainWindow):
         show_alert_dialog(
             self,
             "使用说明与快捷键",
-            "【通用快捷键】Space：本地预演播放/暂停 | Ctrl+S：保存工程 | Ctrl+Z/Y：撤销/重做 | Ctrl+1..4：切换工作区\n"
+            "【通用快捷键】Space：本地预演播放/暂停（开启全局遥控后为空格急停） | Ctrl+S：保存工程 | Ctrl+Z/Y：撤销/重做 | Ctrl+1..4：切换工作区\n"
+            "【全局遥控】点击右上角「启动遥控 / 关闭遥控」后，可在任意界面使用 W/A/S/D/Q/E/空格/1/2 控制机器人。\n"
             "【舞蹈编排】在舞台点击「绘制轨迹」后左键落点、右键完成保存，按 Esc 可切回选择模式拖拽机器人初始站位。\n"
             "【遥控建图】在「遥控建图」支持建图、自由旋转校准舞台方向、已有地图管理与 2D/3D 预览。\n"
-            "【表演监测】在「表演监测」执行一键演出（开始/暂停/继续/急停）、重定位及 2D 地图指点前往。\n"
-            "【网络管理】机器人无线配网与授权管理请在主页「网络管理」中完成。",
+            "【表演监测】在「表演监测」执行一键演出（开始/暂停/继续/急停）、重定位及 2D 地图指点前往。",
             confirm_text="我知道了",
             tone="info",
         )
 
     def closeEvent(self, event) -> None:
+        self.global_teleop.shutdown()
         self.status_monitor.stop()
         self.live_pose_coordinator.stop()
         self.playback.pause()

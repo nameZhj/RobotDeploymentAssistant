@@ -7,9 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QFileDialog, QGridLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QWidget,
-)
+from PySide6.QtWidgets import QFileDialog, QGridLayout, QLabel, QListWidget, QListWidgetItem, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.core.paths import get_paths
@@ -19,11 +17,11 @@ from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
-from src.ui.design_system.u_dialog import show_choice_dialog
+from src.ui.design_system.u_dialog import show_choice_dialog, show_item_select_dialog, show_text_input_dialog
 from src.ui.design_system.u_inputs import USearchInput
 from src.ui.design_system.u_panels import UPanel
 from src.ui.mapping.pcd_remote_sync import (
-    download_remote_pcd, import_pcd_entity, list_remote_pcds, push_pcd_to_robot, sync_and_activate_stage_map,
+    download_remote_pcd, find_linked_local_map, import_pcd_entity, list_remote_pcds, push_pcd_to_robot, sync_and_activate_stage_map,
 )
 from src.ui.modals.coord_transform_modal import CoordTransformModal
 
@@ -50,7 +48,10 @@ class PcdMapLibraryDock(UPanel):
         self.body_layout.addWidget(self.search)
 
         self.list_w = QListWidget(self.body_widget)
-        self.list_w.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.list_w.currentRowChanged.connect(self._on_selection_changed)
+        self.list_w.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.list_w.setToolTip("双击列表中的地图可同时切换上位机舞台和机器人当前使用的地图")
+        self.list_w.currentRowChanged.connect(self._on_selection_changed)
+        self.list_w.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.body_layout.addWidget(self.list_w, 1)
 
         # Spacious multi-row action grid (never cramped onto one line!)
@@ -134,20 +135,16 @@ class PcdMapLibraryDock(UPanel):
         """Push selected local .pcd file to the active robot in the background (large upload)."""
         m = self._selected_entity()
         if not m or not m.file_path or not Path(m.file_path).exists():
-            self.state.notify("请先选择有效的本地地图", "warn")
-            return None
+            self.state.notify("请先选择有效的本地地图", "warn"); return None
+        if isinstance(m.calib_matrix, dict) and m.calib_matrix.get("onboard_preview_only"):
+            self.state.notify("该地图完整版已保存在机器人端，双击列表即可直接切换", "info"); return None
         robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
         if not robot_ip:
-            self.state.notify("请先添加并选择机器人", "warn")
-            return None
+            self.state.notify("请先添加并选择机器人", "warn"); return None
         if restart_localization is None:
             choice = show_choice_dialog(
-                self,
-                "发送地图至机器人",
-                f"将地图「{m.name}」发送到机器人后，是否立即重新定位？",
-                primary_text="发送并重定位",
-                secondary_text="仅发送地图",
-                cancel_text="取消",
+                self, "发送地图至机器人", f"将地图「{m.name}」发送到机器人后，是否立即重新定位？",
+                primary_text="发送并重定位", secondary_text="仅发送地图", cancel_text="取消",
             )
             if choice == "cancel":
                 return None
@@ -156,10 +153,8 @@ class PcdMapLibraryDock(UPanel):
         return run_in_background(
             lambda: push_pcd_to_robot(self.state.http_rpc, ip_final, pcd_path, restart_final),
             on_done=lambda res: self.state.notify("已发送地图至机器人" if res.ok else "发送地图失败，请检查网络连接", "ok" if res.ok else "warn"),
-            busy_widgets=[self.push_b],
-            busy_text=f"正在发送地图「{m.name}」至机器人...",
-            notifier=self.state.notify,
-            button_labels={self.push_b: "发送中..."},
+            busy_widgets=[self.push_b], busy_text=f"正在发送地图「{m.name}」至机器人...",
+            notifier=self.state.notify, button_labels={self.push_b: "发送中..."},
         )
 
     def upload_pcd_dialog(self) -> Optional[TaskHandle]:
@@ -168,78 +163,80 @@ class PcdMapLibraryDock(UPanel):
             return None
         src = Path(path)
         return run_in_background(
-            lambda: import_pcd_entity(self.state, src),
-            on_done=self._on_remote_imported,
+            lambda: import_pcd_entity(self.state, src), on_done=self._on_remote_imported,
             on_error=lambda _err: self.state.notify("导入地图失败，请检查文件格式", "warn"),
-            busy_widgets=[self.up_b],
-            busy_text=f"正在导入地图「{src.stem}」...",
-            notifier=self.state.notify,
-            button_labels={self.up_b: "导入中..."},
+            busy_widgets=[self.up_b], busy_text=f"正在导入地图「{src.stem}」...",
+            notifier=self.state.notify, button_labels={self.up_b: "导入中..."},
         )
 
     def sync_remote_pcd_dialog(self) -> Optional[TaskHandle]:
-        """Discover onboard .pcd maps over Wi-Fi HTTP and download the selected real map."""
+        """Discover onboard .pcd maps over Wi-Fi HTTP and download compact preview."""
         robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
         if not robot_ip:
-            self.state.notify("请先添加并选择机器人", "warn")
-            return None
+            self.state.notify("请先添加并选择机器人", "warn"); return None
         return run_in_background(
             lambda: list_remote_pcds(self.state.http_rpc, robot_ip),
             on_done=lambda payload: self._on_remote_listed(robot_ip, payload),
             on_error=lambda _err: self.state.notify("获取机载地图列表失败，请检查网络连接", "warn"),
-            busy_widgets=[self.pull_b],
-            busy_text="正在获取机器人地图列表...",
-            notifier=self.state.notify,
-            button_labels={self.pull_b: "获取中..."},
+            busy_widgets=[self.pull_b], busy_text="正在获取机器人地图列表...",
+            notifier=self.state.notify, button_labels={self.pull_b: "获取中..."},
         )
 
     def _on_remote_listed(self, robot_ip: str, payload: Tuple[Any, List[Dict[str, Any]]]) -> None:
         res, maps = payload
         if not maps:
-            self.state.notify("未在机器人端发现可用地图，请检查连接或先建图", "warn")
-            return
-        choices = [
-            f"{m['name']} ({round(m['size_bytes'] / (1024 * 1024), 2)}MB)"
-            f"{' [当前使用]' if m.get('is_active') else ''}"
-            for m in maps
-        ]
+            self.state.notify("未在机器人端发现可用地图，请检查连接或先建图", "warn"); return
+        choices = [f"{m['name']} ({round(m['size_bytes'] / (1024 * 1024), 2)}MB){' [当前使用]' if m.get('is_active') else ''}" for m in maps]
         if len(choices) == 1:
             idx = 0
         else:
-            picked, ok = QInputDialog.getItem(self, "选择机载地图", "机器人上的可用地图:", choices, 0, False)
+            picked, ok = show_item_select_dialog(self, "选择机载地图", "请选择要获取的机器人地图：", choices, current_index=0)
             if not ok or picked not in choices:
                 return
             idx = choices.index(picked)
-        remote_p = str(maps[idx]["path"])
+        remote_p, remote_name = str(maps[idx]["path"]), str(maps[idx].get("name") or "")
+        act_sha = str((((res.data or {}).get("active_map") or {}).get("sha256") or "") if maps[idx].get("is_active") else "")
         run_in_background(
-            lambda: self._download_and_import(robot_ip, remote_p),
-            on_done=self._on_remote_imported,
+            lambda: self._download_and_import(robot_ip, remote_p, remote_name, act_sha), on_done=self._on_remote_imported,
             on_error=lambda _err: self.state.notify("获取机载地图失败，请检查网络连接", "warn"),
-            busy_widgets=[self.pull_b],
-            busy_text=f"正在下载地图「{maps[idx]['name']}」...",
-            notifier=self.state.notify,
-            button_labels={self.pull_b: "下载中..."},
+            busy_widgets=[self.pull_b], busy_text=f"正在获取地图「{maps[idx]['name']}」并同步本地...",
+            notifier=self.state.notify, button_labels={self.pull_b: "获取中..."},
         )
 
-    def _download_and_import(self, robot_ip: str, remote_p: str) -> Tuple[PcdMapEntity, PcdPointCloud]:
-        dl, dst = download_remote_pcd(self.state.http_rpc, robot_ip, remote_p)
+    def _download_and_import(self, robot_ip: str, remote_p: str, remote_name: str = "", remote_sha: str = "") -> Tuple[PcdMapEntity, PcdPointCloud, bool]:
+        linked = find_linked_local_map(self.state, remote_p, remote_name=remote_name, robot_ip=robot_ip)
+        dest_path = Path(linked.file_path) if (linked is not None and linked.file_path) else None
+        dl, dst = download_remote_pcd(self.state.http_rpc, robot_ip, remote_p, dest_path=dest_path)
         if not dl.ok:
-            raise RuntimeError("下载机载地图失败")
-        return import_pcd_entity(self.state, dst)
+            raise RuntimeError("获取机载地图失败")
+        meta = dict(dl.data or {}); meta.setdefault("remote_path", remote_p); meta["robot_ip"] = robot_ip
+        if remote_name:
+            meta.setdefault("map_name", remote_name)
+        if remote_sha:
+            meta.setdefault("onboard_sha256", remote_sha)
+        saved, cloud = import_pcd_entity(self.state, dst, remote_meta=meta, existing_entity=linked)
+        return saved, cloud, (linked is not None)
 
-    def _on_remote_imported(self, imported: Tuple[PcdMapEntity, PcdPointCloud]) -> None:
-        saved, cloud = imported
-        self._activate_map(saved, cloud)
-        self.refresh()
+    def _on_remote_imported(self, imported: Tuple[Any, ...]) -> None:
+        saved, cloud = imported[0], imported[1]
+        overwritten = bool(len(imported) >= 3 and imported[2])
+        msg = f"已获取机载地图并覆盖本地「{saved.name}」（以下位机为准）" if overwritten else ""
+        self._activate_map(saved, cloud, notify_msg=msg); self.refresh()
 
     def import_pcd_file(self, src: Path, activate: bool = True) -> PcdMapEntity:
         saved, cloud = import_pcd_entity(self.state, src)
         if activate:
             self._activate_map(saved, cloud)
-        self.refresh()
-        return saved
+        self.refresh(); return saved
+
+    def _on_item_double_clicked(self, item: QListWidgetItem) -> None:
+        if item is not None:
+            self.list_w.setCurrentItem(item)
+            self.load_selected_to_stage()
 
     def load_selected_to_stage(self) -> Optional[TaskHandle]:
+        if getattr(self.state.slam_client.state, "active", False):
+            self.state.notify("遥控建图进行中，请先保存或取消建图后再切换地图", "warn"); return None
         m = self._selected_entity()
         if not m:
             self.state.notify("请先在列表中选择一张地图", "warn"); return None
@@ -247,13 +244,11 @@ class PcdMapLibraryDock(UPanel):
             self.state.notify(f"地图文件不存在: {m.name}", "warn"); return None
         robot_ip = self.active_robot_ip.strip() or next((tr.robot_ip.strip() for tr in self.state.tracks if tr.robot_ip), "")
         return run_in_background(
-            lambda: sync_and_activate_stage_map(self.state, m.id, m, robot_ip),
+            lambda: sync_and_activate_stage_map(self.state, m.id, m, robot_ip, restart_localization=True),
             on_done=lambda quad: self._activate_map(quad[0], quad[1], notify_msg=quad[2], notify_tone=quad[3]),
-            on_error=lambda err: self.state.notify(f"加载地图失败: {err.splitlines()[0]}", "warn"),
-            busy_widgets=[self.load_b],
-            busy_text=f"正在加载地图 {m.name} 并同步导航地图...",
-            notifier=self.state.notify,
-            button_labels={self.load_b: "加载中..."},
+            on_error=lambda err: self.state.notify(f"切换地图失败: {err.splitlines()[0]}", "warn"),
+            busy_widgets=[self.load_b], busy_text=f"正在切换地图「{m.name}」并同步机器人...",
+            notifier=self.state.notify, button_labels={self.load_b: "切换中..."},
         )
 
     def _activate_map(
@@ -271,16 +266,15 @@ class PcdMapLibraryDock(UPanel):
         m = self._selected_entity()
         if not m:
             return
-        new_name, ok = QInputDialog.getText(self, "重命名地图", "地图显示名称:", text=m.name)
+        new_name, ok = show_text_input_dialog(
+            self, "重命名地图", "请输入新的地图名称：", text=m.name, placeholder="输入地图显示名称", confirm_text="确定", cancel_text="取消",
+        )
         clean = new_name.strip()
         if ok and clean:
             dup = any(x.id != m.id and x.name.strip().lower() == clean.lower() for x in self.state.map_repo.list_maps())
             if dup:
-                self.state.notify(f"地图名称 {clean} 已存在，请使用不重复的名称", "warn")
-                return
-            m.name = clean
-            self.state.map_repo.upsert_map(m)
-            self.refresh()
+                self.state.notify(f"地图名称 {clean} 已存在，请使用不重复的名称", "warn"); return
+            m.name = clean; self.state.map_repo.upsert_map(m); self.refresh()
 
     def delete_selected(self) -> None:
         m = self._selected_entity()

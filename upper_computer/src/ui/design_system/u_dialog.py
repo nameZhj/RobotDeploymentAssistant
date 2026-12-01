@@ -1,6 +1,6 @@
 # @file: src/ui/design_system/u_dialog.py
 # @brief: Floating-surface UDialog, push UDrawer, translucent UFloatBar, and themed Chinese modal helpers.
-# @exports: UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog
+# @exports: UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ from src.ui.design_system.u_message_dialog import (
     show_alert_dialog,
     show_choice_dialog,
     show_confirm_dialog,
+    show_item_select_dialog,
+    show_text_input_dialog,
 )
 
 

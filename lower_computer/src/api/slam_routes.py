@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from src.ros_bridge.map_registry import activate_onboard_map, enrich_maps_payload, get_active_map_meta
+from src.ros_bridge.pcd_preview_sampler import sample_pcd_preview
 
 if TYPE_CHECKING:
     from src.api.routes import LowerComputerContext
@@ -245,5 +246,13 @@ def dispatch_slam_route(
             target = cand if (cand is not None and cand.is_file()) else None
         if target is None or not target.is_file():
             return 404, {"ok": False, "message": f"未在动态搜索目录 ({', '.join(ctx.discovery.current.map_search_dirs) or ctx.cfg.maps_dir}) 找到真实 .pcd 文件"}, "application/json"
+        try:
+            max_pts = max(0, int(query.get("max_points", ["0"])[0] or "0"))
+        except (ValueError, TypeError):
+            max_pts = 0
+        if max_pts > 0:
+            preview = sample_pcd_preview(target, max_points=max_pts)
+            if preview is not None:
+                return 200, preview, "application/octet-stream"
         return 200, target, "application/octet-stream"
     return None

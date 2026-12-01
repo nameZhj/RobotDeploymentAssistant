@@ -289,7 +289,7 @@ class MotionCommandExecutor:
                     return False, self.arbiter.safety_lock_reason or "任务已中止"
                 time.sleep(0.05)
             return True, res.message
-        res = dispatch_reserved_slot("DANCE", [cmd], auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=self._stop_nav_hook)
+        res = dispatch_reserved_slot("DANCE", [cmd], auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=None)
         if not res.ok:
             return False, res.message
         if self.motion_udp is not None:

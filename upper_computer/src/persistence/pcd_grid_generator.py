@@ -46,14 +46,14 @@ def _max_filter_3x3(arr: np.ndarray) -> np.ndarray:
 def rasterize_cloud_to_qimage(
     points_xyz: np.ndarray,
     resolution: float = 0.05,
-    z_min: float = 0.15,
-    z_max: float = 2.1,
+    z_min: float = 0.22,
+    z_max: float = 1.60,
     max_dim_px: int = 2048,
     calib_matrix: dict | None = None,
     already_leveled: bool = False,
     level_tf: Optional[PlaneLevelingTransform] = None,
 ) -> Tuple[QImage, float, float, float]:
-    """Rasterize 3D cloud into dense high-contrast 2D occupancy QImage (RGBA, origin_x, origin_y, eff_res)."""
+    """Rasterize 3D cloud into verticality-filtered 2D occupancy QImage (RGBA, origin_x, origin_y, eff_res)."""
     if points_xyz is None or len(points_xyz) == 0:
         img = QImage(64, 64, QImage.Format.Format_RGBA8888)
         img.fill(0)
@@ -75,9 +75,8 @@ def rasterize_cloud_to_qimage(
         img.fill(0)
         return img, -1.6, -1.6, float(resolution)
 
-    floor_pts = pts[pts[:, 2] <= z_max]
-    if len(floor_pts) == 0:
-        floor_pts = pts
+    floor_band = pts[(pts[:, 2] >= -0.25) & (pts[:, 2] <= 0.25)]
+    floor_pts = floor_band if len(floor_band) > 0 else (pts[pts[:, 2] <= z_max] if np.any(pts[:, 2] <= z_max) else pts)
     obs_mask = (pts[:, 2] >= z_min) & (pts[:, 2] <= z_max)
     obs = pts[obs_mask] if obs_mask.any() else floor_pts
 
@@ -95,7 +94,7 @@ def rasterize_cloud_to_qimage(
 
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
 
-    # Walkable floor footprint (excluding ceiling points) with 3x3 gap closure
+    # Walkable floor footprint with 3x3 gap closure
     fx = np.clip(((floor_pts[:, 0] - min_x) / eff_res).astype(np.int32), 0, w - 1)
     fy = np.clip(h - 1 - ((floor_pts[:, 1] - min_y) / eff_res).astype(np.int32), 0, h - 1)
     floor_mask = np.zeros((h, w), dtype=np.uint8)
@@ -103,16 +102,30 @@ def rasterize_cloud_to_qimage(
     floor_dilated = _max_filter_3x3(floor_mask)
     rgba[floor_dilated > 0] = (32, 46, 62, 145)
 
-    # Multi-hit density-weighted obstacle walls with 3x3 morphological thickening
+    # Vectorized per-cell verticality & density filter (eliminates single-hit flat floor/ceiling rings)
     ox = np.clip(((obs[:, 0] - min_x) / eff_res).astype(np.int32), 0, w - 1)
     oy = np.clip(h - 1 - ((obs[:, 1] - min_y) / eff_res).astype(np.int32), 0, h - 1)
+    oz = obs[:, 2].astype(np.float32)
     obs_hits = np.zeros((h, w), dtype=np.int32)
+    z_lo = np.full((h, w), np.inf, dtype=np.float32)
+    z_hi = np.full((h, w), -np.inf, dtype=np.float32)
     np.add.at(obs_hits, (oy, ox), 1)
-    dilated_hits = _max_filter_3x3(obs_hits)
+    np.minimum.at(z_lo, (oy, ox), oz)
+    np.maximum.at(z_hi, (oy, ox), oz)
+    z_span = np.where(obs_hits > 0, z_hi - z_lo, 0.0)
 
-    rgba[(dilated_hits > 0) & (obs_hits == 0)] = (56, 200, 190, 195)
-    rgba[obs_hits == 1] = (94, 234, 212, 240)
-    rgba[obs_hits >= 2] = (196, 255, 246, 255)
+    if len(obs) >= 1200:
+        strong_obs = (z_span >= 0.16) | ((obs_hits >= 3) & (z_span >= 0.08))
+        min_cells = max(12, int(0.03 * int((obs_hits > 0).sum())))
+        if int(strong_obs.sum()) < min_cells:
+            strong_obs = obs_hits >= 2
+    else:
+        strong_obs = obs_hits > 0
+
+    dilated_strong = _max_filter_3x3(strong_obs.astype(np.uint8))
+    rgba[(dilated_strong > 0) & (~strong_obs)] = (42, 168, 162, 165)
+    rgba[strong_obs & (obs_hits < 4)] = (94, 234, 212, 235)
+    rgba[strong_obs & ((obs_hits >= 4) | (z_span >= 0.35))] = (196, 255, 246, 255)
 
     img = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
     return img, min_x, min_y, eff_res
@@ -122,8 +135,8 @@ def generate_occupancy_grid_png(
     cloud: PcdPointCloud,
     out_png: Path,
     resolution: float = 0.05,
-    z_min: float = 0.15,
-    z_max: float = 2.1,
+    z_min: float = 0.22,
+    z_max: float = 1.60,
     max_dim_px: int = 2048,
     calib_matrix: dict | None = None,
     level_tf: Optional[PlaneLevelingTransform] = None,

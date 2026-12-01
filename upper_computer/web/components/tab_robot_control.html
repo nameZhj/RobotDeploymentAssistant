@@ -34,7 +34,7 @@
             </div>
             <div class="help-bubble-item">
               <span class="help-item-title">🦾 姿态控制</span>
-              <span class="help-item-desc">1 解锁站立 / 2 激活步态 / 0 趴下卸力 / 空格 急停并恢复站立</span>
+              <span class="help-item-desc">1 解锁站立 / 2 激活步态 / 空格 急停并恢复站立（趴下卸力仅支持点击按钮确认）</span>
             </div>
             <div class="help-bubble-item">
               <span class="help-item-title">🕹️ 移动转向</span>
@@ -75,11 +75,11 @@
               <span class="cmd-sub">退出导航进入遥控</span>
             </div>
           </button>
-          <button class="btn-cmd btn-posture" data-key="0" data-cmd="PASSIVE">
-            <span class="key-badge">0</span>
+          <button class="btn-cmd btn-posture" data-cmd="PASSIVE" title="趴下卸力（仅支持点击按钮并在确认后执行）">
+            <span class="key-badge" style="color: #ff6b6b;">⚠</span>
             <div class="cmd-info">
               <span class="cmd-title">趴下卸力</span>
-              <span class="cmd-sub">阻尼保护</span>
+              <span class="cmd-sub">阻尼保护（需点击确认）</span>
             </div>
           </button>
           <button class="btn-cmd btn-posture btn-stop" data-key="Space" data-cmd="STOP">

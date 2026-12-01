@@ -91,6 +91,7 @@ class AsyncCloudFrameBuilder(QObject):
         self._min_interval_s = max(0.05, float(min_interval_s))
         self._lock = threading.Lock()
         self._pending_chunks: List[np.ndarray] = []
+        self._pending_replace: bool = False
         self._gen: int = 0
         self._last_build_t: float = 0.0
         self._wake = threading.Event()
@@ -99,17 +100,22 @@ class AsyncCloudFrameBuilder(QObject):
         self._thread.start()
         self.destroyed.connect(self.stop)
 
-    def submit(self, pts: Optional[np.ndarray]) -> None:
+    def submit(self, pts: Optional[np.ndarray], replace: bool = False) -> None:
         if self._stop_ev.is_set() or pts is None or len(pts) == 0:
             return
         with self._lock:
-            self._pending_chunks.append(pts)
+            if replace:
+                self._pending_chunks = [pts]
+                self._pending_replace = True
+            else:
+                self._pending_chunks.append(pts)
         self._wake.set()
 
     def reset(self) -> None:
         with self._lock:
             self._gen += 1
             self._pending_chunks.clear()
+            self._pending_replace = False
             self._last_build_t = 0.0
 
     def stop(self, _=None) -> None:
@@ -131,10 +137,12 @@ class AsyncCloudFrameBuilder(QObject):
                 if not self._pending_chunks:
                     continue
                 gen = self._gen
+                replace = self._pending_replace
                 chunks = list(self._pending_chunks)
                 self._pending_chunks.clear()
+                self._pending_replace = False
             batch = chunks[0] if len(chunks) == 1 else np.vstack(chunks)
-            merged = self._acc.add_points(batch)
+            merged = self._acc.set_points(batch) if replace else self._acc.add_points(batch)
             if self._stop_ev.is_set() or gen != self._gen:
                 continue
             rgb = colorize_point_cloud_z(merged) if len(merged) > 0 else None
@@ -148,17 +156,29 @@ class AsyncCloudFrameBuilder(QObject):
             self.frameReady.emit(merged, rgb, img, float(ox), float(oy), float(res))
 
 
-def persist_slam_pcd_map(state: StudioStateService, name: str) -> tuple[PcdMapEntity, PcdPointCloud]:
-    """Finish mapping on lower computer, exit nav mode, download .pcd, and index dense grid PNG (worker-safe)."""
-    out_pcd = state.slam_client.save_live_map(name)
+def persist_slam_pcd_map(
+    state: StudioStateService, name: str, cached_raw_points: Optional[np.ndarray] = None,
+) -> tuple[PcdMapEntity, PcdPointCloud]:
+    """Finish mapping on lower computer, save local live cloud (0 transfer) with onboard map metadata, and index grid."""
+    out_pcd = state.slam_client.save_live_map(name, local_raw_points=cached_raw_points)
+    meta = dict(getattr(state.slam_client.state, "last_save_meta", None) or {})
     cloud = load_pcd(out_pcd, max_points=250000)
-    png = get_paths().pcd_cache_dir / f"{out_pcd.stem}_grid_v2.png"
+    png = get_paths().pcd_cache_dir / f"{out_pcd.stem}_grid_v3.png"
     lvl = resolve_pcd_floor_leveling(out_pcd)
     grid = generate_occupancy_grid_png(cloud, png, level_tf=lvl)
+    calib: Dict[str, Any] = {
+        "onboard_map_name": str(meta.get("map_name") or out_pcd.stem),
+        "onboard_remote_path": str(meta.get("saved_path") or ""),
+        "onboard_preview_only": bool(meta.get("is_preview", False)),
+        "onboard_sha256": str(meta.get("onboard_sha256") or ""),
+        "onboard_robot_ip": str(meta.get("robot_ip") or ""),
+    }
     ent = PcdMapEntity(
-        name=out_pcd.stem, file_path=str(out_pcd), file_size=out_pcd.stat().st_size,
-        point_count=cloud.header.points, grid_png_path=grid.png_path,
-        resolution=grid.resolution, origin_x=grid.origin_x, origin_y=grid.origin_y,
+        name=out_pcd.stem, file_path=str(out_pcd),
+        file_size=int(meta.get("original_size_bytes") or out_pcd.stat().st_size),
+        point_count=int(meta.get("original_point_count") or cloud.header.points),
+        grid_png_path=grid.png_path, resolution=grid.resolution,
+        origin_x=grid.origin_x, origin_y=grid.origin_y, calib_matrix=calib,
     )
     saved = state.map_repo.upsert_map(ent)
     return saved, cloud

@@ -78,9 +78,14 @@ class RobotHttpSystemMixin:
         return self._request_json("POST", robot_ip, "/api/v1/dance/deploy", payload={"zip_base64": b64}, port=port)
 
     def download_slam_pcd(
-        self, robot_ip: str, save_path: Path, remote_path: str = "", port: int | None = None,
+        self, robot_ip: str, save_path: Path, remote_path: str = "", port: int | None = None, max_points: int = 0,
     ) -> RobotHttpResponse:
-        qs = f"?path={quote(remote_path)}" if remote_path else ""
+        params: list[str] = []
+        if remote_path:
+            params.append(f"path={quote(remote_path)}")
+        if max_points and int(max_points) > 0:
+            params.append(f"max_points={int(max_points)}")
+        qs = ("?" + "&".join(params)) if params else ""
         url = f"{self._base(robot_ip, port)}/api/v1/slam/map.pcd{qs}"
         save_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = save_path.with_name(f".{save_path.name}.downloading")
@@ -88,6 +93,9 @@ class RobotHttpSystemMixin:
             with self._opener.open(urlrequest.Request(url, method="GET"), timeout=max(60.0, self._timeout())) as resp:
                 exp_len = resp.headers.get("Content-Length")
                 expected_bytes = int(exp_len) if (exp_len and exp_len.isdigit()) else None
+                orig_pts_hdr = resp.headers.get("X-Original-Points") or ""
+                orig_sz_hdr = resp.headers.get("X-Original-Size-Bytes") or ""
+                sampled_hdr = resp.headers.get("X-Sampled-Preview") or ""
                 digest, total_bytes = hashlib.sha256(), 0
                 with tmp_path.open("wb") as fp:
                     while chunk := resp.read(_PCD_CHUNK_BYTES):
@@ -97,11 +105,15 @@ class RobotHttpSystemMixin:
                 if expected_bytes is not None and total_bytes != expected_bytes:
                     raise IOError(f"PCD 下载不完整 ({total_bytes}/{expected_bytes} 字节)")
                 tmp_path.replace(save_path)
-                return RobotHttpResponse(
-                    True, int(resp.status), url,
-                    {"saved_path": str(save_path), "size_bytes": total_bytes, "sha256": digest.hexdigest()},
-                    "PCD 下载成功", b"",
-                )
+                data_out: Dict[str, Any] = {
+                    "saved_path": str(save_path), "size_bytes": total_bytes, "sha256": digest.hexdigest(),
+                    "is_preview": sampled_hdr.strip() == "1",
+                }
+                if orig_pts_hdr.isdigit():
+                    data_out["original_point_count"] = int(orig_pts_hdr)
+                if orig_sz_hdr.isdigit():
+                    data_out["original_size_bytes"] = int(orig_sz_hdr)
+                return RobotHttpResponse(True, int(resp.status), url, data_out, "PCD 下载成功", b"")
         except urlerror.HTTPError as ex:
             tmp_path.unlink(missing_ok=True)
             return RobotHttpResponse(False, int(ex.code), url, {}, f"HTTP {ex.code}: {ex.read().decode('utf-8', errors='ignore')}")

@@ -247,7 +247,9 @@ def activate_onboard_map(
     remote_path: str = "",
     restart_localization: Optional[bool] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Switch the active navigation .pcd (scans.pcd) to an onboard map and restart localization if active."""
+    """Switch active navigation .pcd (scans.pcd) to an onboard map and restart localization when needed."""
+    if ctx.navctl.active_mode == "mapping":
+        return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "遥控建图进行中，请先保存或取消建图后再切换地图"}
     discovered = ctx.discovery.discover_pcd_maps()
     src = _locate_requested_map(ctx, discovered, map_name, remote_path)
     if src is None:
@@ -259,10 +261,15 @@ def activate_onboard_map(
     primary_dir = Path(search_dirs[0]) if search_dirs else ctx.cfg.maps_dir
     primary_dir.mkdir(parents=True, exist_ok=True)
     scans_path = primary_dir / "scans.pcd"
+    ros_up = ctx.ros_bridge.is_ros_master_reachable()
+    should_restart = bool(restart_localization) if restart_localization is not None else (ctx.navctl.active_mode == "localization" or ros_up)
 
     cur = get_active_map_meta(ctx, discovered=discovered)
-    if (cur and str(cur.get("name") or "").lower() == src.stem.lower()
-            and str(cur.get("sha256") or "") == digest and scans_path.is_file() and _file_sha256(scans_path) == digest):
+    same_map = (
+        cur and str(cur.get("name") or "").lower() == src.stem.lower()
+        and str(cur.get("sha256") or "") == digest and scans_path.is_file() and _file_sha256(scans_path) == digest
+    )
+    if same_map and (not should_restart or (ros_up and ctx.navctl.active_mode == "localization")):
         return 200, {
             "ok": True, "switched": False, "already_active": True,
             "active_map": cur, "restarted": False, "message": f"导航已在使用地图 {src.stem}",
@@ -270,11 +277,10 @@ def activate_onboard_map(
 
     if src.resolve() != scans_path.resolve():
         link_or_copy_pcd(src, scans_path)
-
     meta = record_active_map_meta(ctx, src.stem, src, active_target=scans_path, sha256=digest)
-    should_restart = bool(restart_localization) if restart_localization is not None else (ctx.navctl.active_mode == "localization")
     navctl_res, restarted = None, False
     if should_restart:
+        ctx.slam_tap.stop(clear_pose=True)
         res = ctx.navctl.execute("restart localization")
         navctl_res, restarted = res.to_dict(), bool(res.ok)
         if res.ok:
@@ -282,7 +288,7 @@ def activate_onboard_map(
             ctx.discovery.discover_topics(force=True)
             ctx.slam_tap.start(mapping_mode=False)
     return 200, {
-        "ok": True, "switched": True, "already_active": False, "active_map": meta,
+        "ok": True, "switched": True, "already_active": bool(same_map), "active_map": meta,
         "restarted": restarted, "navctl_result": navctl_res,
         "message": f"已切换导航地图为 {src.stem}" + ("（已重启定位）" if restarted else ""),
     }

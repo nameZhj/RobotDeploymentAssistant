@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (161 modules)
+## upper_computer (162 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -102,9 +102,9 @@ upper_computer/src/ui/design_system/__init__.py | Public exports for desktop v3 
 upper_computer/src/ui/design_system/svg_icons.py | Crisp DPI-aware vector SVG icon factory eliminating blurry text/emoji icons across toolbars. | SVG_PATHS, render_svg_icon, get_icon_pixmap
 upper_computer/src/ui/design_system/tokens.py | Authoritative desktop v3 design tokens (ugc-v3.css) for dark surfaces, brand accents, typography, and layout sizing. | C_CANVAS, C_BASE, C_PANEL, C_CARD, C_CONTROL, C_CONTROL_HOVER, C_FLOAT, C_ACCENT, C_OK, C_WARN, C_DANGER, ROBOT_COLORS, C_TEXT_1, C_TEXT_2, C_TEXT_3, LINE, LINE_STRONG, H_HEADER, H_STATUS, W_RIGHT_LIB, W_OPBAR, W_TRACK_HEAD
 upper_computer/src/ui/design_system/u_buttons.py | Unified UButton, UIconButton, USegmented, UBadge, and UHelpIcon controls guaranteeing zero text truncation. | UButton, UIconButton, USegmented, UBadge, UHelpIcon
-upper_computer/src/ui/design_system/u_dialog.py | Floating-surface UDialog, push UDrawer, translucent UFloatBar, and themed Chinese modal helpers. | UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog
+upper_computer/src/ui/design_system/u_dialog.py | Floating-surface UDialog, push UDrawer, translucent UFloatBar, and themed Chinese modal helpers. | UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 upper_computer/src/ui/design_system/u_inputs.py | Numeric, timecode, dropdown, and search input controls conforming to desktop v3 dark styling. | UInputNumber, UTimeInput, USearchInput, USelect
-upper_computer/src/ui/design_system/u_message_dialog.py | Dark-themed frameless Chinese modal message/confirm dialogs aligned with UGC v3 design tokens. | UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog
+upper_computer/src/ui/design_system/u_message_dialog.py | Dark-themed frameless Chinese modal message, confirmation, text-input, and item-select dialogs. | UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 upper_computer/src/ui/design_system/u_panels.py | Structural containers UPanel, UCollapsibleGroup (.group-card), UTable, and UEmpty for desktop v3 panels. | UPanel, UCollapsibleGroup, UTable, UEmpty
 upper_computer/src/ui/design_system/ugc_v3_qss.py | Complete desktop QSS stylesheet eliminating colorful clutter and enforcing hairline borders. | build_ugc_v3_stylesheet
 upper_computer/src/ui/formation/__init__.py | Public exports for Swarm Formation Design and Potential-Field Planning page. | FormationControlDock, FormationGroupDock, FormationPlannerCanvas, FormationPlanningPage
@@ -118,7 +118,7 @@ upper_computer/src/ui/mapping/nav_live_poller.py | Persistent HTTP/1.1 SSE clien
 upper_computer/src/ui/mapping/nav_relocalize_helper.py | Helper utilities for relocalization seed lookup, incremental cloud accumulation, Z colorization, and telemetry formatting. | extract_track_fallback_pose, format_motion_state_cn, format_authority_cn, sanitize_user_notice, format_robot_state_tags, evaluate_nav_alert, format_nav_telemetry_line, colorize_point_cloud_z, MappingCloudAccumulator
 upper_computer/src/ui/mapping/navigation_map_page.py | 3-column Teleop SLAM Mapping & Map Calibration workspace with unified toolbar & viewport gesture calibration. | NavigationMapPage
 upper_computer/src/ui/mapping/pcd_map_library_dock.py | Clean zero-overlap PCD Map Library dock supporting local upload, background robot push/pull, stage loading, rename, calibration, and delete. | PcdMapLibraryDock
-upper_computer/src/ui/mapping/pcd_remote_sync.py | Wi-Fi HTTP PCD helpers: discovery, download/push, unique map naming, rotation save, stage sync, and dense 2D grid build. | list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, load_pcd_with_grid, save_map_rotation_calibration, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
+upper_computer/src/ui/mapping/pcd_remote_sync.py | Wi-Fi HTTP PCD helpers: discovery, download/push, unique map naming, rotation save, stage sync, and dense 2D grid build. | list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, find_linked_local_map, load_pcd_with_grid, save_map_rotation_calibration, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
 upper_computer/src/ui/mapping/teleop_dock_helper.py | Thin SLAM teleop bridge delegating to UnifiedQtTeleopController, off-GUI cloud frame builder, and PCD persistence. | TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map
 upper_computer/src/ui/mapping/teleop_mapping_dock.py | Right 296px Teleop SLAM panel sharing homepage 5Hz G1 keyboard/pad teleop, ClickFocus-safe inputs, and cancel/save actions. | TeleopMappingDock
 upper_computer/src/ui/modals/__init__.py | Public exports for all active choreography, track, stage, safety, calibration, and map modals. | AddTrackDialog, CoordTransformModal, CustomMapModal, DeviceOverviewModal, FragmentSaveDialog, InitPointModal, PreDanceCheckModal, StageSizeModal, SwitchTaskModal, TaskJsonViewerModal, TrajectoryDrawCanvas, TrajectoryEditorModal
@@ -143,6 +143,7 @@ upper_computer/src/ui/shell/__init__.py | Exports shell navigation titlebar, sta
 upper_computer/src/ui/shell/app_shell_window.py | Master main window shell with 32px UTitlebar, 4-page QStackedWidget, 28px UStatusBar, and GUI-thread event bus bridge. | StudioAppShell
 upper_computer/src/ui/shell/fleet_live_pose_coordinator.py | App-wide multi-robot SSE live pose coordinator streaming real robot positions to all studio maps & modals. | FleetLivePoseCoordinator
 upper_computer/src/ui/shell/global_status_monitor.py | Unified silent fleet health/telemetry aggregator feeding real network & robot status into bottom-right UStatusBar. | GlobalStatusMonitor, summarize_fleet_status
+upper_computer/src/ui/shell/global_teleop_manager.py | App-wide global teleop coordinator toggled from the top titlebar, active across every workspace page. | GlobalTeleopManager
 upper_computer/src/ui/shell/shortcut_manager.py | Global stage shell keyboard shortcut registrar (Space, Ctrl+S, Ctrl+Z/Y, 1..6 page switch). | ShortcutManager
 upper_computer/src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar
 upper_computer/src/ui/shell/u_titlebar.py | 32px top navigation header housing the 4 core workspace tabs and global Device/Scene/Help actions. | PAGE_DEFS, UTitlebar
@@ -163,7 +164,7 @@ upper_computer/src/viewport3d/stage_scene_layers.py | Static environment layers 
 upper_computer/src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport rendering G1 robots with VBOs, GLSL shader, ground halo rings & IDs. | StageViewport3D
 upper_computer/src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 
-## lower_computer (41 modules)
+## lower_computer (42 modules)
 lower_computer/src/__init__.py | Lower computer package root for ROS 1.17.4 navigation bridge, LRMP command executor, task chain engine, and HTTP server. | __version__
 lower_computer/src/api/__init__.py | Exports for lower computer standard HTTP REST router and threaded server. | LowerComputerContext, dispatch_http_request, dispatch_wifi_route, LowerComputerHttpServer
 lower_computer/src/api/http_server.py | Standard HTTP/1.1 multi-threaded REST server hosting lower computer routes. | LowerComputerHttpServer
@@ -193,6 +194,7 @@ lower_computer/src/ros_bridge/__init__.py | Exports for real ROS 1.17.4 navctl r
 lower_computer/src/ros_bridge/map_registry.py | Onboard multi-map active-map metadata, >2GB fast hashing, hardlink zero-copy archival, and flush-stability checks. | ensure_unique_map_stem, get_active_map_meta, record_active_map_meta, activate_onboard_map, enrich_maps_payload, link_or_copy_pcd, unlink_shared_primary_pcds, snapshot_primary_pcds, wait_fresh_pcd_stable
 lower_computer/src/ros_bridge/mapping_session_manager.py | High-level teleop SLAM mapping lifecycle manager handling posture prep, navctl start/finish/stop, and PCD discovery. | MappingSessionManager
 lower_computer/src/ros_bridge/navctl_runner.py | Serialized /opt/vsis_nav/navctl executor with mode tracking, busy guard, and clean stop helper. | NavctlResult, NavctlRunner
+lower_computer/src/ros_bridge/pcd_preview_sampler.py | Pure Python 3.8 strided PCD preview sampler producing compact ~2MB XYZ binary PCDs without downloading >2GB files. | BinaryHttpPayload, read_pcd_point_count, sample_pcd_preview
 lower_computer/src/ros_bridge/relocalize_helper.py | Auto-first ROS relocalization engine (ROS service -> prior /initialpose -> navctl restart) with manual initialpose support. | RosRelocalizer
 lower_computer/src/ros_bridge/ros_inproc_helper.py | Millisecond-fast in-process rospy publisher, nav_web :8095 bridge, and service proxy replacing slow CLI subprocesses. | inproc_available, reset_inproc_publishers, post_nav_web_api, publish_twist_inproc, publish_pose_stamped_inproc, publish_pose_with_cov_inproc, call_service_inproc
 lower_computer/src/ros_bridge/ros_live_slam_tap.py | ROS-rate-driven live odometry/path/scan/PointCloud2 tap with SSE backpressure and compact Float32 binary cache. | RosLiveSlamTap

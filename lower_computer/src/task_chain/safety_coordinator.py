@@ -215,6 +215,8 @@ class SafetyCoordinator:
         is_blocking_fault = event == "FAULT" and payload.get("level") in _BLOCKING_LEVELS
         is_locking_state = event == "STATE" and payload.get("state") in _LOCKING_MODES
         active_chain = self.task_chain is not None and self.task_chain.state.status in ("PREPARING", "READY", "RUNNING", "WAITING_BARRIER")
+        m_st = self.motion_exec.get_state().get("motion") or {}
+        is_dancing = bool(m_st.get("active_dance")) or str(m_st.get("state") or "").upper() in ("DANCE", "DANCING")
         if (is_blocking_fault or is_locking_state) and (not was_locked or active_chain):
             reason = payload.get("lock_reason") or payload.get("code") or payload.get("state") or "FAULT"
             self.ros_bridge.cancel_planning()
@@ -222,8 +224,8 @@ class SafetyCoordinator:
             if self.task_chain is not None:
                 self.task_chain.abort_running_chain(reason=f"安全熔断: {reason}")
         elif event == "NAV_STATUS" and payload.get("status") == "FAILED" and payload.get("reason") == "LOC_LOST":
-            if self.get_nav_mode() == "mapping":
-                log_agent_event("SAFETY", "ignore LOC_LOST auto-relocalize during mapping mode")
+            if self.get_nav_mode() == "mapping" or is_dancing:
+                log_agent_event("SAFETY", "ignore LOC_LOST auto-relocalize during mapping/dance", is_dancing=is_dancing)
             else:
                 self.ros_bridge.cancel_planning()
                 self.ros_bridge.stop_cmd_vel()
@@ -247,7 +249,8 @@ class SafetyCoordinator:
             with self._lock:
                 suppressed = time.monotonic() < self._nav_noise_suppress_until
             is_noise = (
-                rsn_nav in ("CMD_VEL_TIMEOUT", "TIMEOUT")
+                is_dancing
+                or rsn_nav in ("CMD_VEL_TIMEOUT", "TIMEOUT")
                 or (suppressed and rsn_nav != "LOC_LOST")
                 or (not active_chain and (rsn_nav == "USER_CANCEL" or (st_nav == "FAILED" and rsn_nav == "FAULT" and not now_locked)))
             )

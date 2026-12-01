@@ -9,7 +9,6 @@ from typing import Dict, List
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
-    QInputDialog,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -20,7 +19,7 @@ from src.domain.trajectory_entities import TrajectoryEntity, TrajectoryGroupEnti
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.track_lib_row import BindRobotsDialog, TrajectoryRowWidget
 from src.ui.design_system.u_buttons import UIconButton
-from src.ui.design_system.u_dialog import show_confirm_dialog
+from src.ui.design_system.u_dialog import show_confirm_dialog, show_text_input_dialog
 from src.ui.design_system.u_panels import UCollapsibleGroup, UEmpty, UPanel
 
 BLOCK_MIME_TYPE = "application/x-studio-block"
@@ -140,7 +139,7 @@ class TrackLibPanel(UPanel):
         self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
 
     def _create_group(self) -> None:
-        name, ok = QInputDialog.getText(self, "新建轨迹分组", "分组名称:")
+        name, ok = show_text_input_dialog(self, "新建轨迹分组", "请输入分组名称：", placeholder="输入分组名称")
         if ok and name.strip():
             self.state.traj_repo.upsert_group(
                 TrajectoryGroupEntity(scene_id=self.state.scene.id or 1, name=name.strip(), robot_count=1)
@@ -151,7 +150,7 @@ class TrackLibPanel(UPanel):
         grp = next((g for g in self.state.list_groups() if g.id == group_id), None)
         if grp is None:
             return
-        name, ok = QInputDialog.getText(self, "重命名轨迹分组", "新分组名称:", text=grp.name)
+        name, ok = show_text_input_dialog(self, "重命名轨迹分组", "请输入新的分组名称：", text=grp.name, placeholder="输入新分组名称")
         if ok and name.strip() and name.strip() != grp.name:
             self.state.traj_repo.rename_group(group_id, name.strip())
             self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, None)
