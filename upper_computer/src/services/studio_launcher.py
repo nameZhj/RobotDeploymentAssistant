@@ -121,7 +121,7 @@ class StudioWindowManager:
                     self._window.show()
                     self._window.raise_()
                     self._window.activateWindow()
-                logger.info("🎬 舞台编导控制台已就绪并展示")
+                logger.info("舞台编导控制台已就绪并展示")
             except Exception as ex:
                 logger.error(f"实例化 MainStudioWindow 失败: {ex}", exc_info=True)
 
@@ -170,7 +170,7 @@ class StudioWindowManager:
                 return False, f"Qt 初始化失败: {self._init_error}"
             if self._bridge is not None:
                 self._bridge.request_show.emit(s_mgr, d_upd, s_chan, initial_page)
-                return True, "🎬 舞台编导控制台正在唤起"
+                return True, "舞台编导控制台正在唤起"
             return False, "Qt 事件循环初始化超时"
         except Exception as e:
             logger.error(f"唤起舞台编导异常: {e}", exc_info=True)

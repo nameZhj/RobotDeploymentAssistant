@@ -5,7 +5,6 @@
   <div class="wizard-modal-container">
     <div class="wizard-modal-header">
       <div class="wizard-modal-title">
-        <span>🚀</span>
         <span>VSISLAB 机器人自动化部署向导</span>
       </div>
       <button class="wizard-modal-close" id="btn-close-wizard" title="关闭向导 (右上角随时可重新唤起)">✕</button>
@@ -13,8 +12,8 @@
 
     <div class="wizard-modal-body">
       <div id="wizard-already-ready-banner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; color: #a7f3d0; font-size: 0.84rem;">
-        <span>✅ 检测到机器人已完成部署（容器、运控、通信与 License 授权均已就绪，可正常发送指令与获取舞蹈），无需重复执行一键部署。</span>
-        <button type="button" class="btn btn-success btn-xs" onclick="Wizard.closeModal()" style="white-space: nowrap; font-weight: 700;">直接返回群控控制台</button>
+        <span>检测到机器人已完成部署，可正常发送指令与获取舞蹈，无需重复执行一键部署。</span>
+        <button type="button" class="btn btn-success btn-xs" onclick="Wizard.closeModal()" style="white-space: nowrap; font-weight: 700;">直接返回控制台</button>
       </div>
       <!-- 步骤指示条 -->
       <div class="wizard-steps">
@@ -45,7 +44,7 @@
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
-              <div class="card-title">🔌 机器人连接参数 (默认预置)</div>
+              <div class="card-title">机器人连接参数</div>
               <span class="card-badge">宇树标准网段</span>
             </div>
             <div class="form-group">
@@ -59,22 +58,22 @@
               </div>
               <div class="form-group" style="flex: 1; min-width: 0; margin-bottom: 0;">
                 <label class="form-label">用户名</label>
-                <input type="text" class="form-control" id="input-username" placeholder="请输入机器人 SSH 用户名">
+                <input type="text" class="form-control" id="input-username" placeholder="SSH 用户名">
               </div>
             </div>
             <div class="form-group">
               <label class="form-label">SSH 密码</label>
-              <input type="password" class="form-control" id="input-password" placeholder="请输入机器人 SSH 密码">
+              <input type="password" class="form-control" id="input-password" placeholder="SSH 密码">
             </div>
             <div style="display: flex; gap: 10px; margin-top: 14px;">
-              <button class="btn btn-primary" id="btn-global-connect" style="flex: 1; white-space: nowrap;">⚡ 连接机器人</button>
-              <button class="btn btn-secondary" onclick="Wizard.nextStep()" style="white-space: nowrap;">下一步 ➔</button>
+              <button class="btn btn-primary" id="btn-global-connect" style="flex: 1; white-space: nowrap;">连接机器人</button>
+              <button class="btn btn-secondary" onclick="Wizard.nextStep()" style="white-space: nowrap;">下一步</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header" style="margin-bottom: 8px;">
-              <div class="card-title">🌐 本机网卡直连与断网自愈</div>
+              <div class="card-title">本机网卡直连与自愈</div>
               <span class="card-badge"
                 style="background: rgba(16, 185, 129, 0.2); color: var(--accent-green);">常驻守护中</span>
             </div>
@@ -89,7 +88,7 @@
                 </label>
                 <div style="display: flex; gap: 6px;">
                   <button class="btn btn-secondary btn-xs" id="btn-refresh-nics"
-                    title="刷新网卡列表" style="white-space: nowrap;">🔄 刷新</button>
+                    title="刷新网卡列表" style="white-space: nowrap;">刷新</button>
                   <button class="btn btn-secondary btn-xs" id="btn-config-nic-dhcp"
                     title="将选中的以太网卡恢复为自动获取 IP" style="white-space: nowrap;">恢复 DHCP</button>
                 </div>
@@ -100,7 +99,7 @@
               </select>
               <div id="wizard-nic-status-badge"
                 style="font-size: 0.74rem; padding: 4px 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.04); color: var(--text-secondary); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-                <span>ℹ️ 正在读取网卡 IP 状态...</span>
+                <span>正在读取网卡 IP 状态...</span>
               </div>
 
               <!-- 显式点击才设置本机以太网卡为 192.168.123.200，绝不静默修改 -->
@@ -108,82 +107,47 @@
                 <button type="button" class="btn btn-secondary" id="btn-wizard-set-nic-static" onclick="Wizard.setSelectedNicStatic()"
                   style="padding: 8px 10px; font-size: 0.78rem; font-weight: 700; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.55); color: #fcd34d; border-radius: 6px; white-space: nowrap;"
                   title="仅修改本机选中的有线以太网卡为 192.168.123.200">
-                  ⚡ 一键将本机有线口设为 192.168.123.200
+                  设为 192.168.123.200
                 </button>
                 <button class="btn btn-primary" id="btn-wizard-auto-connect" onclick="Wizard.oneClickDirectConnect()"
                   style="padding: 8px 12px; font-size: 0.84rem; font-weight: 700; background: linear-gradient(135deg, #0284c7, #2563eb); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); border: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; white-space: nowrap;">
-                  🔌 探测并连接机器人
+                  探测并连接机器人
                 </button>
               </div>
             </div>
             <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.06); margin: 10px 0;">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
               <div style="font-size: 0.82rem; font-weight: 600;">局域网设备扫描 (192.168.123.x)</div>
-              <button class="btn btn-primary btn-xs" id="btn-scan-network" style="white-space: nowrap; padding: 3px 8px;">🔍 一键全网扫描</button>
+              <button class="btn btn-primary btn-xs" id="btn-scan-network" style="white-space: nowrap; padding: 3px 8px;">全网扫描</button>
             </div>
             <div id="scan-results-list" style="max-height: 90px; overflow-y: auto; font-size: 0.76rem;">
               <div style="font-size: 0.76rem; color: var(--text-muted); padding: 4px 0;">点击扫描当前网段设备</div>
-            </div>
-
-            <!-- Windows 本机 LoRa 串口驱动卡片 -->
-            <div
-              style="background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 8px 10px; margin-top: 8px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
-                <div style="font-size: 0.8rem; font-weight: 600; color: #ffffff;">🔌 本机 LoRa 串口 (CH340/CH341)</div>
-                <div style="display: flex; gap: 6px;">
-                  <button class="btn btn-secondary btn-xs" onclick="Wizard.loadWindowsCh341()" style="white-space: nowrap; padding: 2px 6px;">🔄 刷新</button>
-                  <button class="btn btn-primary btn-xs" onclick="Wizard.installWindowsCh341()" style="white-space: nowrap; padding: 2px 8px;">⚡ 安装上位机驱动</button>
-                </div>
-              </div>
-              <div id="wizard-win-ch341-status"
-                style="font-size: 0.74rem; padding: 4px 8px; background: rgba(0,0,0,0.3); border-radius: 6px; border: 1px solid var(--border-color); line-height: 1.3;">
-                <span style="color: var(--text-muted);">正在检测 Windows 本机串口状态...</span>
-              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 向导步骤 2: 环境预检与修复 -->
+      <!-- 向导步骤 2: 环境预检 -->
       <div class="wizard-step-pane" id="wizard-step-2" style="display: none;">
         <div class="card" style="margin-bottom: 14px; padding: 14px 16px;">
           <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.08);">
             <div class="card-title" style="font-size: 0.92rem; display: flex; align-items: center; gap: 8px;">
-              <span>🛠️ 环境预检</span>
+              <span>环境预检</span>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
               <button class="btn btn-secondary btn-sm" id="btn-run-precheck" style="white-space: nowrap;">
-                🔄 重新检测
+                重新检测
               </button>
-              <button class="btn btn-primary btn-sm" id="btn-wizard-fix-ch341" onclick="Wizard.runFixCh341()"
-                style="background: linear-gradient(135deg, #0284c7, #2563eb); font-weight: 700; white-space: nowrap; box-shadow: 0 2px 10px rgba(37, 99, 235, 0.4);"
-                title="在机器人端自动编译安装 CH341 驱动并放行串口权限">
-                🤖 安装下位机 LoRa 驱动
-              </button>
-              <button class="btn btn-secondary btn-sm" id="btn-wizard-win-ch341" onclick="Wizard.installWindowsCh341()"
-                style="white-space: nowrap;"
-                title="安装本机 Windows CH341 串口驱动">
-                💻 安装上位机驱动
-              </button>
-              <div class="help-tooltip-wrapper align-right">
-                <span class="help-icon-circle" tabindex="0" role="button" aria-label="环境预检说明">?</span>
-                <div class="help-tooltip-bubble">
-                  <div class="help-bubble-header">LoRa 驱动安装说明</div>
-                  <div class="help-bubble-item">
-                    <span class="help-item-desc">点击「安装下位机 LoRa 驱动」将在机器人端自动编译安装驱动并放行串口；电脑端插有发射器时请安装上位机驱动。</span>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
 
           <div id="precheck-items-list">
-            <div style="padding: 20px; color: var(--accent-cyan); text-align: center;">⏳ 正在检测环境指标...</div>
+            <div style="padding: 20px; color: var(--accent-cyan); text-align: center;">正在检测环境指标...</div>
           </div>
         </div>
         <div style="display: flex; justify-content: space-between;">
-          <button class="btn btn-secondary" onclick="Wizard.prevStep()" style="white-space: nowrap;">⬅️ 上一步</button>
-          <button class="btn btn-primary" onclick="Wizard.nextStep()" style="white-space: nowrap;">下一步：镜像与自启配置 ➔</button>
+          <button class="btn btn-secondary" onclick="Wizard.prevStep()" style="white-space: nowrap;">上一步</button>
+          <button class="btn btn-primary" onclick="Wizard.nextStep()" style="white-space: nowrap;">下一步：镜像与自启配置</button>
         </div>
       </div>
 
@@ -199,7 +163,7 @@
             <div class="card" style="padding: 14px 16px; margin-bottom: 0; border: 1px solid rgba(56, 189, 248, 0.25);">
               <div class="card-header" style="margin-bottom: 10px; padding-bottom: 6px;">
                 <div class="card-title" style="font-size: 0.9rem; display: flex; align-items: center; gap: 6px;">
-                  <span>📤 1. Docker 镜像上传与导入</span>
+                  <span>1. Docker 镜像上传与导入</span>
                 </div>
                 <span class="card-badge" style="font-size: 0.68rem;">支持 .tar / .tar.gz</span>
               </div>
@@ -209,11 +173,11 @@
                 <label class="form-label" style="font-size: 0.78rem; margin-bottom: 3px;">选择本地镜像归档文件</label>
                 <div style="display: flex; gap: 6px;">
                   <input type="text" class="form-control" id="input-local-tar-path"
-                    placeholder="点击右侧浏览选取，或直接输入本机文件绝对路径..."
+                    placeholder="镜像文件路径"
                     style="font-family: monospace; font-size: 0.78rem; flex: 1;">
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-wizard-browse-tar"
                     onclick="Wizard.browseTarFile()" style="white-space: nowrap; font-weight: 600; padding: 4px 12px;">
-                    📁 浏览...
+                    浏览
                   </button>
                 </div>
                 <div id="image-selected-name"
@@ -223,9 +187,9 @@
               <!-- SFTP 上传操作按钮与取消 -->
               <div style="display: flex; gap: 8px; margin-bottom: 8px;">
                 <button class="btn btn-primary btn-sm" id="btn-start-upload"
-                  style="flex: 1; font-weight: 700; padding: 6px 14px; font-size: 0.8rem;">🚀 开始 SFTP 高速上传</button>
+                  style="flex: 1; font-weight: 700; padding: 6px 14px; font-size: 0.8rem;">开始上传</button>
                 <button class="btn btn-danger btn-sm" id="btn-cancel-upload-wizard"
-                  style="display: none; padding: 6px 12px; font-size: 0.8rem;" onclick="Wizard.cancelUpload()">🛑
+                  style="display: none; padding: 6px 12px; font-size: 0.8rem;" onclick="Wizard.cancelUpload()">
                   取消上传</button>
               </div>
 
@@ -254,7 +218,7 @@
                     value="/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
                     style="font-family: monospace; font-size: 0.78rem; flex: 1;">
                   <button class="btn btn-primary btn-sm" id="btn-docker-load"
-                    style="white-space: nowrap; font-weight: 700; padding: 5px 14px; font-size: 0.8rem;">⚡
+                    style="white-space: nowrap; font-weight: 700; padding: 5px 14px; font-size: 0.8rem;">
                     执行导入并启动</button>
                 </div>
               </div>
@@ -264,7 +228,7 @@
                 style="display: none; margin-top: 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 8px 10px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                   <span id="docker-load-stage-text"
-                    style="font-size: 0.74rem; font-weight: 600; color: var(--accent-cyan);">⏳
+                    style="font-size: 0.74rem; font-weight: 600; color: var(--accent-cyan);">
                     正在执行镜像导入、容器启动与自动编译...</span>
                   <span id="docker-load-pct"
                     style="font-size: 0.74rem; font-weight: 700; color: var(--accent-cyan); font-family: monospace;">15%</span>
@@ -286,7 +250,7 @@
               <div class="card-header" style="margin-bottom: 8px; padding-bottom: 4px;">
                 <div class="card-title"
                   style="font-size: 0.9rem; color: var(--accent-cyan); display: flex; align-items: center; gap: 6px;">
-                  <span>⚙️ 2. 分配 Robot ID</span>
+                  <span>2. 分配 Robot ID</span>
                 </div>
                 <span class="card-badge" style="font-size: 0.68rem;">群控标识</span>
               </div>
@@ -296,12 +260,12 @@
                   <label class="form-label" style="font-size: 0.78rem; margin-bottom: 0;">Robot ID</label>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                  <input type="text" class="form-control" id="select-robot-id" placeholder="自定义 Robot ID，如 A、B、R1..."
+                  <input type="text" class="form-control" id="select-robot-id" placeholder="如 A、B、R1"
                     style="font-size: 1.05rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase; flex: 1; height: 36px;"
                     maxlength="20" autocomplete="off" value="A" oninput="Wizard.updateWriteIdButtonText()">
                   <button class="btn btn-success btn-sm" id="btn-write-autostart"
                     style="white-space: nowrap; height: 36px; padding: 0 16px; font-weight: 700;">
-                    💾 写入配置并生效
+                    写入配置并生效
                   </button>
                 </div>
                 <div id="select-robot-id-error" class="field-error-hint" style="margin-top: 4px;"></div>
@@ -317,19 +281,19 @@
             </div>
           </div>
 
-          <!-- 右列：统一部署与执行终端控制台 (通高展示，空间充盈) -->
+          <!-- 右列：统一部署与执行终端控制台 -->
           <div style="display: flex; flex-direction: column;">
             <div class="card"
               style="padding: 14px 16px; margin-bottom: 0; height: 100%; display: flex; flex-direction: column; border: 1px solid rgba(56, 189, 248, 0.25);">
               <div class="card-header" style="margin-bottom: 8px; padding-bottom: 6px;">
                 <div class="card-title" style="font-size: 0.9rem; display: flex; align-items: center; gap: 6px;">
-                  <span>📋 统一部署与执行终端日志 (Live Output)</span>
+                  <span>执行终端日志</span>
                 </div>
                 <div style="display: flex; gap: 6px;">
                   <button type="button" class="btn btn-secondary btn-xs" onclick="Wizard.copyUnifiedConsole()"
-                    title="复制终端日志" style="font-size: 0.74rem; padding: 3px 8px;">📋 复制</button>
+                    title="复制终端日志" style="font-size: 0.74rem; padding: 3px 8px;">复制</button>
                   <button type="button" class="btn btn-secondary btn-xs" onclick="Wizard.clearUnifiedConsole()"
-                    title="清空终端日志" style="font-size: 0.74rem; padding: 3px 8px;">🧹 清空</button>
+                    title="清空终端日志" style="font-size: 0.74rem; padding: 3px 8px;">清空</button>
                 </div>
               </div>
 
@@ -337,7 +301,6 @@
                 style="flex: 1; min-height: 320px; padding: 10px 12px; font-size: 0.76rem; line-height: 1.5; overflow-y: auto;">
                 <div class="log-info">[INFO] 就绪。</div>
               </div>
-              <!-- 兼容占位 (隐藏元素，保证历史与后台刷新逻辑稳健无报错) -->
               <div id="container-start-console" style="display: none;"></div>
               <div id="wizard-running-containers-list" style="display: none;"></div>
             </div>
@@ -345,21 +308,20 @@
         </div>
 
         <div style="display: flex; justify-content: space-between; margin-top: 14px;">
-          <button class="btn btn-secondary" onclick="Wizard.prevStep()">⬅️ 上一步</button>
-          <button class="btn btn-primary" onclick="Wizard.nextStep()">下一步：机器码与License ➔</button>
+          <button class="btn btn-secondary" onclick="Wizard.prevStep()">上一步</button>
+          <button class="btn btn-primary" onclick="Wizard.nextStep()">下一步：机器码与License</button>
         </div>
       </div>
 
-      <!-- 向导步骤 4: 机器码与 License 导入 (原步骤5) -->
+      <!-- 向导步骤 4: 机器码与 License 导入 -->
       <div class="wizard-step-pane" id="wizard-step-4" style="display: none;">
-        <!-- 顶部横条: 64 位机器码紧凑高精条 -->
+        <!-- 顶部横条: 64 位机器码 -->
         <div class="machine-id-strip"
           style="background: rgba(14, 165, 233, 0.06); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 8px; padding: 10px 16px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
           <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-            <span style="font-size: 1.3rem; flex-shrink: 0;">🔑</span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-size: 0.74rem; color: var(--text-secondary); font-weight: 600; letter-spacing: 0.5px;">
-                机器人硬件 64 位机器码 (MACHINE ID)
+                硬件机器码 (MACHINE ID)
               </div>
               <div id="machine-id-display"
                 style="font-family: monospace; font-size: 0.95rem; font-weight: 700; color: var(--accent-cyan); letter-spacing: 0.8px; word-break: break-all; margin-top: 2px;">
@@ -370,11 +332,11 @@
           <div style="display: flex; gap: 8px; flex-shrink: 0;">
             <button class="btn btn-primary btn-sm" onclick="Wizard.copyMachineId()"
               style="white-space: nowrap; font-weight: 600; padding: 5px 12px; font-size: 0.8rem;">
-              📋 一键复制机器码
+              复制机器码
             </button>
             <button class="btn btn-secondary btn-sm" id="btn-read-machine-id"
               style="white-space: nowrap; padding: 5px 10px; font-size: 0.8rem;">
-              🔄 重新读取
+              重新读取
             </button>
           </div>
         </div>
@@ -388,7 +350,7 @@
             <div>
               <div class="card-header" style="margin-bottom: 8px; padding-bottom: 4px;">
                 <div class="card-title" style="font-size: 0.9rem; display: flex; align-items: center; gap: 6px;">
-                  <span>📄 1. 导入与部署 License 授权文件</span>
+                  <span>1. 导入与部署 License</span>
                 </div>
                 <span class="card-badge" style="font-size: 0.68rem;">license.json</span>
               </div>
@@ -400,9 +362,7 @@
                 ondragleave="event.preventDefault(); event.stopPropagation(); this.classList.remove('dragover');"
                 ondrop="event.preventDefault(); event.stopPropagation(); this.classList.remove('dragover'); Wizard.handleLicenseDrop(event);"
                 onclick="document.getElementById('license-file-input').click()">
-                <div class="dropzone-icon" style="font-size: 1.8rem; margin-bottom: 4px;">📥</div>
-                <div class="dropzone-text" style="font-size: 0.85rem; font-weight: 600; color: #f1f5f9;">点击选择或拖拽
-                  license.json 至此处</div>
+                <div class="dropzone-text" style="font-size: 0.85rem; font-weight: 600; color: #f1f5f9;">点击选择或拖入 license.json</div>
                 <input type="file" id="license-file-input" style="display: none;" accept=".json"
                   onchange="Wizard.handleLicenseFileInput(this)">
               </div>
@@ -412,7 +372,7 @@
               <button class="btn btn-success" id="btn-deploy-license"
                 style="width: 100%; padding: 8px 14px; font-weight: 700; font-size: 0.84rem;"
                 disabled>
-                🚀 部署 License 至机器人
+                部署 License
               </button>
             </div>
           </div>
@@ -422,22 +382,21 @@
             style="padding: 14px 16px; margin-bottom: 0; display: flex; flex-direction: column; border: 1px solid rgba(56, 189, 248, 0.25); background: rgba(15, 23, 42, 0.55);">
             <div class="card-header" style="margin-bottom: 8px; padding-bottom: 4px;">
               <div class="card-title" style="font-size: 0.9rem; display: flex; align-items: center; gap: 6px;">
-                <span>🔍 2. 授权生效与机载服务拉起进度</span>
+                <span>2. 授权生效与服务状态</span>
               </div>
               <div style="display: flex; gap: 6px;">
                 <span id="step5-ctrl-badge" class="container-status-badge stopped"
-                  style="font-size: 0.7rem; padding: 2px 8px;">🦾 运控: 待就绪</span>
+                  style="font-size: 0.7rem; padding: 2px 8px;">运控: 待就绪</span>
                 <span id="step5-lora-badge" class="container-status-badge stopped"
-                  style="font-size: 0.7rem; padding: 2px 8px;">📡 LoRa: 待就绪</span>
+                  style="font-size: 0.7rem; padding: 2px 8px;">HTTP 服务: 待就绪</span>
               </div>
             </div>
 
-            <!-- 授权后自动拉起机载程序并校验进度条 (置于右侧顶层，完全在第一屏立即可见，无须滚动！) -->
             <div id="step5-process-progress-box"
               style="margin-bottom: 10px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px; padding: 10px 12px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                 <span id="step5-process-stage-text"
-                  style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan);">⏳ 机载服务启动监听 (就绪)</span>
+                  style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan);">机载服务启动监听 (就绪)</span>
                 <span id="step5-process-pct"
                   style="font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); font-family: monospace;">0%</span>
               </div>
@@ -450,7 +409,7 @@
 
             </div>
 
-            <!-- 授权信息与生效结果展示区 (自适应滚动) -->
+            <!-- 授权信息与生效结果展示区 -->
             <div id="license-verify-result" style="flex: 1; overflow-y: auto; max-height: 180px;">
               <div style="color: var(--text-muted); font-size: 0.82rem; padding: 16px; text-align: center;">
 
@@ -460,20 +419,19 @@
         </div>
 
         <div style="display: flex; justify-content: space-between; margin-top: 14px;">
-          <button class="btn btn-secondary" onclick="Wizard.prevStep()">⬅️ 上一步</button>
-          <button class="btn btn-primary" onclick="Wizard.nextStep()">下一步：部署就绪 ➔</button>
+          <button class="btn btn-secondary" onclick="Wizard.prevStep()">上一步</button>
+          <button class="btn btn-primary" onclick="Wizard.nextStep()">下一步：部署就绪</button>
         </div>
       </div>
 
-      <!-- 向导步骤 5: 部署就绪与功能联调 (原步骤6) -->
+      <!-- 向导步骤 5: 部署就绪与功能联调 -->
       <div class="wizard-step-pane" id="wizard-step-5" style="display: none;">
         <div class="card" style="text-align: center; padding: 24px 20px;">
-          <div style="font-size: 2.8rem; margin-bottom: 8px;">🎉</div>
-          <h2 style="color: var(--accent-cyan); margin-bottom: 6px;">机器人环境部署就绪！</h2>
+          <h2 style="color: var(--accent-cyan); margin-bottom: 6px;">机器人环境部署就绪</h2>
 
           <div style="display: flex; justify-content: center; margin-top: 18px;">
             <button class="btn btn-primary btn-lg" onclick="Wizard.closeModal(); App.switchTab('tab-robot-control')">
-              🎉 进入控制台
+              进入控制台
             </button>
           </div>
         </div>

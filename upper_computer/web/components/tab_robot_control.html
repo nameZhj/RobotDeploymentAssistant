@@ -6,7 +6,7 @@
   <div class="ctrl-target-banner">
     <div class="target-banner-header">
       <div class="banner-title-group">
-        <h3><span class="icon">🎯</span> 控制目标与编队</h3>
+        <h3>控制目标与编队</h3>
       </div>
 
       <div class="target-management-toolbar">
@@ -14,30 +14,26 @@
           <span class="pulse-dot"></span>
           <span id="ctrl-selected-summary">已选: 无</span>
         </div>
-        <button class="btn btn-secondary btn-sm" id="btn-select-all-action" title="全选 (Ctrl+A)">
-          <span>👑</span> 全选
-        </button>
-        <button class="btn btn-primary btn-sm" id="btn-add-robot-action" title="添加机器人">
-          <span>➕</span> 添加机器人
-        </button>
+        <button class="btn btn-secondary btn-sm" id="btn-select-all-action" title="全选 (Ctrl+A)">全选</button>
+        <button class="btn btn-primary btn-sm" id="btn-add-robot-action" title="添加机器人">添加机器人</button>
         <div class="help-tooltip-wrapper align-right">
           <span class="help-icon-circle" tabindex="0" role="button" aria-label="快捷操作指南">?</span>
           <div class="help-tooltip-bubble">
-            <div class="help-bubble-header">💡 操作指南</div>
+            <div class="help-bubble-header">操作指南</div>
             <div class="help-bubble-item">
-              <span class="help-item-title">🌐 设备管理</span>
+              <span class="help-item-title">设备管理</span>
               <span class="help-item-desc">添加并选择机器人即可直接控制；如需调整设备连接设置，请进入设置中的「运维与调试中心」。</span>
             </div>
             <div class="help-bubble-item">
-              <span class="help-item-title">🎯 目标编队</span>
+              <span class="help-item-title">目标编队</span>
               <span class="help-item-desc">左键单选 / Ctrl+左键多选 / Ctrl+A 全选</span>
             </div>
             <div class="help-bubble-item">
-              <span class="help-item-title">🦾 姿态控制</span>
+              <span class="help-item-title">姿态控制</span>
               <span class="help-item-desc">1 解锁站立 / 2 激活步态 / 空格 急停并恢复站立（趴下卸力仅支持点击按钮确认）</span>
             </div>
             <div class="help-bubble-item">
-              <span class="help-item-title">🕹️ 移动转向</span>
+              <span class="help-item-title">移动转向</span>
               <span class="help-item-desc">W/A/S/D 移动，Q/E 原地转向（按住连续移动）</span>
             </div>
           </div>
@@ -58,7 +54,7 @@
       <!-- 基础姿态 -->
       <div class="ctrl-card">
         <div class="card-header-compact">
-          <h3><span class="icon">🦾</span> 基础姿态</h3>
+          <h3>基础姿态</h3>
         </div>
         <div class="posture-grid">
           <button class="btn-cmd btn-posture" data-key="1" data-cmd="STAND">
@@ -76,7 +72,7 @@
             </div>
           </button>
           <button class="btn-cmd btn-posture" data-cmd="PASSIVE" title="趴下卸力（仅支持点击按钮并在确认后执行）">
-            <span class="key-badge" style="color: #ff6b6b;">⚠</span>
+            <span class="key-badge" style="color: #ff6b6b;">!</span>
             <div class="cmd-info">
               <span class="cmd-title">趴下卸力</span>
               <span class="cmd-sub">阻尼保护（需点击确认）</span>
@@ -95,7 +91,7 @@
       <!-- 移动与转向控制 -->
       <div class="ctrl-card motion-card">
         <div class="card-header-compact">
-          <h3><span class="icon">🕹️</span> 移动与转向控制</h3>
+          <h3>移动与转向控制</h3>
         </div>
 
         <!-- 十字方向键 -->
@@ -138,7 +134,7 @@
         <div class="custom-cmd-section">
           <div class="custom-cmd-input-group">
             <span class="target-prefix" id="ctrl-active-target-prefix">ALL|</span>
-            <input type="text" id="ctrl-custom-cmd-input" placeholder="输入自定义指令..."
+            <input type="text" id="ctrl-custom-cmd-input" placeholder="自定义指令"
               autocomplete="off">
             <button class="btn btn-primary btn-sm" id="ctrl-send-custom-btn">发送</button>
           </div>
@@ -150,14 +146,12 @@
     <div class="workspace-right">
       <div class="ctrl-card dance-terminal-panel">
         <div class="card-header-compact">
-          <h3><span class="icon">💃</span> 机载动作</h3>
+          <h3>机载动作</h3>
           <div style="display: flex; align-items: center; gap: 8px;">
             <span class="hint-tag" id="ctrl-dance-count-tag">待同步</span>
             <button class="btn btn-secondary btn-xs" id="ctrl-refresh-dance-btn"
               title="重新同步动作列表"
-              style="padding: 2px 8px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;">
-              <span>🔄</span> 刷新
-            </button>
+              style="padding: 2px 8px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;">刷新</button>
           </div>
         </div>
 
@@ -165,7 +159,6 @@
         <div class="dance-scroll-container" id="ctrl-dance-scroll-container">
           <div class="dance-loading-state"
             style="padding: 24px; text-align: center; color: var(--text-secondary); font-size: 0.85rem;">
-            <div style="font-size: 1.5rem; margin-bottom: 8px;">🌐</div>
             <span>添加并选择机器人后自动同步动作列表</span>
           </div>
         </div>
@@ -175,7 +168,6 @@
         <div class="terminal-section">
           <div class="terminal-header">
             <div class="terminal-title">
-              <span class="terminal-icon">📟</span>
               <span>日志监视器</span>
             </div>
             <button class="btn-terminal-clear" id="ctrl-clear-log-btn" title="清空日志">清空</button>

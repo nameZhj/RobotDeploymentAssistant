@@ -41,7 +41,7 @@ const App = {
 
       const copyBtn = document.createElement('button');
       copyBtn.className = 'console-copy-btn';
-      copyBtn.innerHTML = '📋 复制控制台输出';
+      copyBtn.innerHTML = '复制控制台输出';
       copyBtn.title = '复制当前控制台中的所有日志与错误输出';
       copyBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -49,7 +49,7 @@ const App = {
         const text = consoleEl.innerText || consoleEl.textContent;
         copyToClipboard(text, '控制台输出内容已复制');
         const origHtml = copyBtn.innerHTML;
-        copyBtn.innerHTML = '✅ 已复制';
+        copyBtn.innerHTML = '已复制';
         copyBtn.style.borderColor = '#10b981';
         copyBtn.style.color = '#10b981';
         copyBtn.style.opacity = '1';
@@ -121,15 +121,15 @@ const App = {
           } else if (!res.license_valid) {
             reason = 'License 机器码不匹配或包含未授权舞蹈';
             targetStep = 4;
-          } else if (!res.is_ctrl_running || !res.is_lora_running) {
-            reason = '机载运控与通信程序尚未就绪';
+          } else if (!res.is_ctrl_running) {
+            reason = '机载运控程序尚未就绪';
             targetStep = 4;
           } else {
             reason = '首次向导配置未完成';
             targetStep = 1;
           }
 
-          showToast(`⚠️ ${reason}，正在进入部署向导 (步骤 ${targetStep})...`, 'warning', 4000);
+          showToast(`${reason}，正在进入部署向导 (步骤 ${targetStep})...`, 'warning', 4000);
           Wizard.openModal(targetStep);
         }
       } else {
@@ -387,7 +387,7 @@ const App = {
         info.textContent = '已连接';
       }
       if (this.lastConnectedState === false) {
-        showToast('🎉 成功连接机器人', 'success', 3500);
+        showToast('成功连接机器人', 'success', 3500);
       }
     } else {
       const isAuto = res?.auto_detecting || res?.auto_connect_enabled;
@@ -422,7 +422,7 @@ const App = {
     if (!this.lastConnectedState) {
       licStatusEl.innerHTML = `
         <div style="color: var(--text-muted); font-size: 0.78rem; padding: 4px 0;">
-          ⚪ 暂未连接机器人
+          暂未连接机器人
         </div>
       `;
       return;
@@ -443,7 +443,7 @@ const App = {
     if (!res || !res.connected) {
       licStatusEl.innerHTML = `
         <div style="color: var(--text-muted); font-size: 0.78rem; padding: 4px 0;">
-          ⚪ 暂未连接机器人
+          暂未连接机器人
         </div>
       `;
       return;
@@ -460,7 +460,7 @@ const App = {
         licStatusEl.innerHTML = `
           <div style="background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;">
             <div style="color: #34d399; font-weight: 700; font-size: 0.84rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-              <span>✅ 授权已生效</span>
+              <span>授权已生效</span>
               <span class="card-badge" style="font-size: 0.65rem; padding: 1px 5px;">${escapeHtml(model)}</span>
             </div>
             <div style="font-size: 0.75rem; color: #a7f3d0; line-height: 1.5;">
@@ -474,7 +474,7 @@ const App = {
         const failReason = res.msg ? escapeHtml(res.msg) : '日志检测到 <code>[SKIP] not licensed</code>';
         licStatusEl.innerHTML = `
           <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;">
-            <div style="color: #f87171; font-weight: 700; font-size: 0.84rem; margin-bottom: 4px;">❌ 授权校验未通过</div>
+            <div style="color: #f87171; font-weight: 700; font-size: 0.84rem; margin-bottom: 4px;">授权校验未通过</div>
             <div style="font-size: 0.75rem; color: #fca5a5; line-height: 1.4;">
               <div>${failReason}</div>
               <div style="color: #f87171; margin-top: 2px;">请核对机器码或重新导入授权文件</div>
@@ -485,7 +485,7 @@ const App = {
     } else {
       licStatusEl.innerHTML = `
         <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;">
-          <div style="color: #fbbf24; font-weight: 700; font-size: 0.84rem; margin-bottom: 2px;">⚠️ 未检测到 License 文件</div>
+          <div style="color: #fbbf24; font-weight: 700; font-size: 0.84rem; margin-bottom: 2px;">未检测到 License 文件</div>
           <div style="font-size: 0.75rem; color: #fde68a;">机器人机载缺少 license.json 授权文件</div>
         </div>
       `;
@@ -526,14 +526,14 @@ const App = {
       }
       if (target.type === 'zip') {
         const sizeMb = (target.file.size / (1024 * 1024)).toFixed(2);
-        if (textFilename) textFilename.textContent = `📦 ${target.file.name}`;
+        if (textFilename) textFilename.textContent = `${target.file.name}`;
         if (textFilesize) textFilesize.textContent = `文件大小: ${sizeMb} MB | 格式: .zip 压缩包`;
       } else if (target.type === 'local_folder') {
-        if (textFilename) textFilename.textContent = `📁 动作文件夹: ${target.name} (共 ${target.files_count} 个文件)`;
+        if (textFilename) textFilename.textContent = `动作文件夹: ${target.name} (共 ${target.files_count} 个文件)`;
         if (textFilesize) textFilesize.textContent = `大小: ${target.size_mb} MB | 将自动导入并同步至机器人`;
       } else if (target.type === 'folder') {
         const sizeMb = (target.totalSize / (1024 * 1024)).toFixed(2);
-        if (textFilename) textFilename.textContent = `📁 动作文件夹: ${target.name} (共 ${target.files.length} 个文件)`;
+        if (textFilename) textFilename.textContent = `动作文件夹: ${target.name} (共 ${target.files.length} 个文件)`;
         if (textFilesize) textFilesize.textContent = `总大小: ${sizeMb} MB | 将自动打包并同步至机器人`;
       }
       if (dropzone) {
@@ -689,13 +689,13 @@ const App = {
 
         const logLine = (msg, isErr = false) => {
           if (window.TabImage && typeof TabImage.appendLog === 'function') {
-            TabImage.appendLog(msg, isErr, '💃');
+            TabImage.appendLog(msg, isErr);
           } else {
             const consoleEl = document.getElementById('tp-unified-console');
             if (consoleEl) {
               const div = document.createElement('div');
-              div.className = isErr ? 'log-error' : (String(msg).includes('SUCCESS') || String(msg).includes('🎉') || String(msg).includes('完成') ? 'log-success' : 'log-info');
-              div.textContent = `[${new Date().toTimeString().split(' ')[0]}] [💃] ${msg}`;
+              div.className = isErr ? 'log-error' : (String(msg).includes('SUCCESS') || String(msg).includes('完成') ? 'log-success' : 'log-info');
+              div.textContent = `[${new Date().toTimeString().split(' ')[0]}] ${msg}`;
               consoleEl.appendChild(div);
               consoleEl.scrollTop = consoleEl.scrollHeight;
             }
@@ -731,10 +731,10 @@ const App = {
           });
         }
 
-        logLine(`⏳ 正在准备上传动作包 [${displayTargetName}] ...`);
+        logLine(`正在准备上传动作包 [${displayTargetName}] ...`);
 
         btnSubmitUpdate.disabled = true;
-        btnSubmitUpdate.textContent = '⏳ 正在上传并解压覆盖中...';
+        btnSubmitUpdate.textContent = '正在上传并导入...';
 
         showToast(`正在上传动作包 [${displayTargetName}] 并解压至 ${destPath} ...`, 'info');
         try {
@@ -744,35 +744,38 @@ const App = {
               logLine(line, isErr);
             }, (ok) => {
               btnSubmitUpdate.disabled = false;
-              btnSubmitUpdate.textContent = '🚀 一键上传并导入舞蹈动作包';
+              btnSubmitUpdate.textContent = '上传并导入';
               if (ok) {
-                logLine(`🎉 动作包 [${displayTargetName}] 导入、解压覆盖至 ${destPath} 与跳舞程序自动热重启已完成！`, false);
-                showToast(`🎉 动作包 [${displayTargetName}] 导入、解压覆盖与跳舞程序自动热重启已完成！`, 'success', 5000);
+                logLine(`动作包 [${displayTargetName}] 导入与自动热重启已完成！`, false);
+                showToast(`动作包 [${displayTargetName}] 导入已完成！`, 'success', 5000);
                 if (window.TabImage && typeof TabImage.checkProcessStatus === 'function') {
                   TabImage.checkProcessStatus();
                 }
+                if (window.RobotControl && typeof RobotControl.fetchAndRenderDanceList === 'function') {
+                  RobotControl.fetchAndRenderDanceList(true);
+                }
               } else {
-                logLine('舞蹈动作包导入遇到异常，请查看统一执行日志', true);
-                showToast('舞蹈动作包导入遇到异常，请查看右侧执行日志', 'error');
+                logLine('舞蹈动作包导入遇到异常，请查看执行日志', true);
+                showToast('舞蹈动作包导入遇到异常，请查看执行日志', 'error');
               }
             }, () => {
               // W-5: SSE 断流兜底——复位按钮避免永久 disabled
               btnSubmitUpdate.disabled = false;
-              btnSubmitUpdate.textContent = '🚀 一键上传并导入舞蹈动作包';
+              btnSubmitUpdate.textContent = '上传并导入';
               logLine('上传任务日志流中断，请检查连接后重试', true);
               showToast('上传任务日志流中断，请重试', 'error');
             });
           } else {
             btnSubmitUpdate.disabled = false;
-            btnSubmitUpdate.textContent = '🚀 一键上传并导入舞蹈动作包';
+            btnSubmitUpdate.textContent = '上传并导入';
             showToast(`更新失败: ${res.msg || '未知错误'}`, 'error');
-            logLine(`❌ 更新失败: ${res.msg || '未知错误'}`, true);
+            logLine(`更新失败: ${res.msg || '未知错误'}`, true);
           }
         } catch (err) {
           btnSubmitUpdate.disabled = false;
-          btnSubmitUpdate.textContent = '🚀 一键上传并导入舞蹈动作包';
+          btnSubmitUpdate.textContent = '上传并导入';
           showToast(`更新异常: ${err.message}`, 'error');
-          logLine(`❌ 异常: ${err.message}`, true);
+          logLine(`异常: ${err.message}`, true);
         }
       });
     }

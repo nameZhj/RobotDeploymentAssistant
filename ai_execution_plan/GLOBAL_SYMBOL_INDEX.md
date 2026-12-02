@@ -167,7 +167,7 @@ upper_computer/src/viewport3d/stage_scene_layers.py | Static environment layers 
 upper_computer/src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport rendering G1 robots with VBOs, GLSL shader, ground halo rings & IDs. | StageViewport3D
 upper_computer/src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 
-## lower_computer (44 modules)
+## lower_computer (45 modules)
 lower_computer/src/__init__.py | Lower computer package root for ROS 1.17.4 navigation bridge, LRMP command executor, task chain engine, and HTTP server. | __version__
 lower_computer/src/api/__init__.py | Exports for lower computer standard HTTP REST router and threaded server. | LowerComputerContext, dispatch_http_request, dispatch_wifi_route, LowerComputerHttpServer
 lower_computer/src/api/http_server.py | Standard HTTP/1.1 multi-threaded REST server hosting lower computer routes. | LowerComputerHttpServer
@@ -188,6 +188,7 @@ lower_computer/src/commands/motion_command_executor.py | Dispatches G1 LRMP/ROS/
 lower_computer/src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
 lower_computer/src/commands/system_ops_service.py | Onboard system service for machine ID, license deployment, dance package hot-update, processes, and logs. | SystemOpsService
 lower_computer/src/commands/teleop_order_guard.py | Monotonic session sequence guard preventing stale delayed teleop HTTP requests from overriding STOP. | extract_teleop_meta, TeleopOrderGuard
+lower_computer/src/commands/wifi_nmcli_ops.py | Resilient nmcli shell command builders for onboard Wi-Fi connect and IPv4 modification. | build_connect_script, build_configure_ipv4_script
 lower_computer/src/commands/wifi_nmcli_parser.py | Pure nmcli/ip parsers, saved-profile extractors, and wired-protection validators for onboard Wi-Fi management. | WIRED_DEFAULT_SUBNET, is_forbidden_iface_name, parse_device_state, parse_wired_interfaces, parse_saved_wifi_profiles, parse_scan_networks, validate_wifi_static_ipv4
 lower_computer/src/config/__init__.py | Exports for lower computer ROS environment constants and onboard configuration readers. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig, RobotConfigReader
 lower_computer/src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, log_agent_event

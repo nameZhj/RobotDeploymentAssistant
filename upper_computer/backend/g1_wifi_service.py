@@ -1,6 +1,6 @@
 """
 @file: backend/g1_wifi_service.py
-@brief: 无感三通道 G1 无线 Wi-Fi 配置服务（有线宽带 HTTP 192.168.123.x:8090 优先 > 无线局域网 HTTP > 模拟串口 LoRa 兜底）
+@brief: 无感三通道 G1 无线 Wi-Fi 配置服务（有线宽带 HTTP 192.168.123.x:8090 > LoRa 模拟串口 > 无线局域网 HTTP）
 @exports: G1WifiService, g1_wifi_service
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -186,6 +186,8 @@ class G1WifiService:
             _add(self._cached_wifi_host, self._cached_wifi_port)
         try:
             reg = get_fleet_registry()
+            if hasattr(reg, "reload"):
+                reg.reload()
             robots = reg.get_robots() or []
             by_id = {str(r.get("id", "")).strip().upper(): r for r in robots if isinstance(r, dict)}
             for sid in (reg.get_selected() or []):
@@ -197,6 +199,17 @@ class G1WifiService:
             for row in robots:
                 if isinstance(row, dict):
                     _add(str(row.get("ip", "")), row.get("port"))
+        except Exception:
+            pass
+        try:
+            from backend.http_lower_bridge import http_lower_bridge
+            for row in (http_lower_bridge.get_fleet().get("robots") or []):
+                if isinstance(row, dict):
+                    _add(str(row.get("ip", "")), row.get("port"))
+            for ip in (getattr(http_lower_bridge, "robot_ip_map", {}) or {}).values():
+                _add(str(ip), self.http_port)
+            if getattr(http_lower_bridge, "active_robot_ip", ""):
+                _add(str(http_lower_bridge.active_robot_ip), self.http_port)
         except Exception:
             pass
         return eps
@@ -249,32 +262,37 @@ class G1WifiService:
                 "available": True, "port": active_port, "baudrate": active_baud,
                 "auto_connected": auto_connected, "ack_data": ping["ack_data"],
             }
+        if auto_connected and callable(getattr(sm, "disconnect", None)):
+            try:
+                sm.disconnect()
+            except Exception:
+                pass
         return {"available": False, "port": active_port, "baudrate": active_baud, "auto_connected": auto_connected, "ack_data": {}}
 
     def detect_transport(
         self, ifname: str = DEFAULT_WIFI_IFNAME, wired_candidates: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        """无感自动探测有线 HTTP、无线局域网 HTTP 与模拟串口 LoRa，按有线 > 无线局域网 > LoRa 优先级选用。"""
+        """无感自动探测有线 HTTP、模拟串口 LoRa 与无线局域网 HTTP，按 有线 > 串口 > Wi-Fi 优先级选用。"""
         guard = self._validate_ifname(ifname)
         if guard is not None:
             return guard
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             f_wired = pool.submit(self._probe_wired_http, ifname, wired_candidates)
-            f_wifi_lan = pool.submit(self._probe_wifi_http, ifname)
             f_lora = pool.submit(self._probe_lora_serial, ifname)
+            f_wifi_lan = pool.submit(self._probe_wifi_http, ifname)
             wired = f_wired.result()
-            wifi_lan = f_wifi_lan.result()
             lora = f_lora.result()
+            wifi_lan = f_wifi_lan.result()
 
         local_eth = self._local_eth_status()
         avail: List[str] = []
         if wired["available"]:
             avail.append("wired_http")
-        if wifi_lan["available"]:
-            avail.append("wifi_http")
         if lora["available"]:
             avail.append("lora_serial")
+        if wifi_lan["available"]:
+            avail.append("wifi_http")
 
         wifi_state: Dict[str, Any] = {}
         saved_profiles: Dict[str, Any] = {}
@@ -286,17 +304,15 @@ class G1WifiService:
             wifi_state = dict(wdata.get("state") or {})
             saved_profiles = dict(wdata.get("saved_profiles") or {})
             wired_interfaces = list(wdata.get("wired_interfaces") or [])
+            extra_ch = []
             if lora["available"]:
-                msg = f"有线宽带 ({wired['host']}:{wired['port']}) 与 LoRa ({lora['port']}) 均在线，已自动优先使用有线通道"
+                extra_ch.append(f"LoRa ({lora['port']})")
+            if wifi_lan["available"]:
+                extra_ch.append(f"Wi-Fi ({wifi_lan['host']})")
+            if extra_ch:
+                msg = f"已优先使用有线（另在线: {'、'.join(extra_ch)}）"
             else:
-                msg = f"已通过有线宽带自动连接下位机 ({wired['host']}:{wired['port']})"
-        elif wifi_lan["available"]:
-            active = "wifi_http"
-            wdata = wifi_lan["data"]
-            wifi_state = dict(wdata.get("state") or {})
-            saved_profiles = dict(wdata.get("saved_profiles") or {})
-            wired_interfaces = list(wdata.get("wired_interfaces") or [])
-            msg = f"已通过无线局域网 HTTP ({wifi_lan['host']}:{wifi_lan['port']}) 自动连接下位机（切换 Wi-Fi 热点时可能导致当前连接短暂断开）"
+                msg = "已通过有线连接下位机"
         elif lora["available"]:
             active = "lora_serial"
             ad = lora["ack_data"]
@@ -306,13 +322,23 @@ class G1WifiService:
                 "connection": str(ad.get("ssid", "")),
                 "ip_address": str(ad.get("ip_address", "")),
             }
-            msg = f"已通过 LoRa 模拟串口自动连接 ({lora['port']} @ {lora['baudrate']})"
+            if wifi_lan["available"]:
+                msg = f"已优先使用串口（另在线: Wi-Fi {wifi_lan['host']}）"
+            else:
+                msg = f"已通过 LoRa 串口连接下位机"
+        elif wifi_lan["available"]:
+            active = "wifi_http"
+            wdata = wifi_lan["data"]
+            wifi_state = dict(wdata.get("state") or {})
+            saved_profiles = dict(wdata.get("saved_profiles") or {})
+            wired_interfaces = list(wdata.get("wired_interfaces") or [])
+            msg = "可直接切换 Wi-Fi 热点或修改无线 IP"
         else:
             active = "none"
             if not local_eth["nic_ready"]:
-                msg = "未检测到下位机配网通道：请插入有线网线并点击「一键将本机有线口设为 192.168.123.200」、确认已绑定机器人无线 IP，或接入 LoRa 串口"
+                msg = "请设本机有线 IP、接 LoRa 串口或绑定机器人 Wi-Fi IP"
             else:
-                msg = "未探测到有线宽带 (192.168.123.x:8090)、无线局域网机器人 IP 或 LoRa 串口响应，请确认下位机程序已运行"
+                msg = "未探测到在线下位机，请确认设备已开机且在同网段"
 
         res = {
             "ok": active != "none",
@@ -331,16 +357,16 @@ class G1WifiService:
         return res
 
     def _pick_active_transport(self, ifname: str) -> Dict[str, Any]:
-        """自动选择可用通道（有线 HTTP > 无线局域网 HTTP > 模拟串口 LoRa）。"""
+        """自动选择可用通道（有线 HTTP > 模拟串口 LoRa > 无线局域网 HTTP）。"""
         wired = self._probe_wired_http(ifname)
         if wired["available"]:
             return {"mode": "wired_http", **wired}
-        wifi_lan = self._probe_wifi_http(ifname)
-        if wifi_lan["available"]:
-            return {"mode": "wifi_http", **wifi_lan}
         lora = self._probe_lora_serial(ifname)
         if lora["available"]:
             return {"mode": "lora_serial", **lora}
+        wifi_lan = self._probe_wifi_http(ifname)
+        if wifi_lan["available"]:
+            return {"mode": "wifi_http", **wifi_lan}
         return {"mode": "none", "local_eth_status": self._local_eth_status()}
 
     @staticmethod
@@ -416,6 +442,57 @@ class G1WifiService:
             return {"ok": False, "transport": "lora_serial", "networks": [], "ap_count": 0, "message": ack.get("message", "LoRa 扫描超时")}
         return {"ok": False, "transport": "none", "networks": [], "ap_count": 0, "message": self._no_channel_msg(pick)}
 
+    def _handoff_over_wifi_disconnect(
+        self,
+        pick: Dict[str, Any],
+        ifname: str,
+        target_ssid: str = "",
+        manual_target_ip: str = "",
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Handle expected connection drop when mutating Wi-Fi/IPv4 via the active wifi_http link."""
+        self._cached_wifi_host = ""
+        meta = self._http_host_meta(pick)
+        probe_client = self._get_http(timeout_s=2.0)
+        port = int(pick["port"] or self.http_port)
+
+        if manual_target_ip and is_usable_wifi_lan_ip(manual_target_ip) and not is_wired_mgmt_ip(manual_target_ip):
+            for _ in range(5):
+                time.sleep(2.0)
+                st_resp = probe_client.wifi_status(manual_target_ip, ifname=ifname, port=port)
+                sd = st_resp.data if isinstance(st_resp.data, dict) else {}
+                if st_resp.ok and sd.get("ok"):
+                    live_state = dict(sd.get("state") or {})
+                    self._cached_wifi_host, self._cached_wifi_port = manual_target_ip, port
+                    return {
+                        "ok": True, **meta, "http_host": manual_target_ip, "wifi_host": manual_target_ip,
+                        "ifname": ifname, "state": live_state, **(extra or {}),
+                        "message": f"无线连接已切换并验证新地址 ({manual_target_ip})",
+                    }
+
+        time.sleep(1.5)
+        old_resp = probe_client.wifi_status(pick["host"], ifname=ifname, port=port)
+        od = old_resp.data if isinstance(old_resp.data, dict) else {}
+        if old_resp.ok and od.get("ok"):
+            live_state = dict(od.get("state") or {})
+            live_ssid = str(live_state.get("ssid") or live_state.get("connection") or "").strip()
+            self._cached_wifi_host, self._cached_wifi_port = pick["host"], port
+            if target_ssid and live_ssid and live_ssid != target_ssid:
+                return {
+                    "ok": False, **meta, "ifname": ifname, "state": live_state, **(extra or {}),
+                    "message": f"Wi-Fi 切换未生效，当前仍停留在 '{live_ssid}'，请检查目标密码或信号",
+                }
+            return {
+                "ok": True, **meta, "ifname": ifname, "state": live_state, **(extra or {}),
+                "message": f"无线配置已生效 ({live_state.get('ip_address') or pick['host']})",
+            }
+
+        return {
+            "ok": True, **meta, "ifname": ifname, "switching_over_wifi": True,
+            "state": {"ip_address": manual_target_ip} if manual_target_ip else {}, **(extra or {}),
+            "message": "已通过当前 Wi-Fi 下发切换指令，机器人正在切换热点/无线 IP（旧连接已断开）；请将电脑切换至目标 Wi-Fi 后点击「重新检测」",
+        }
+
     def connect_wifi(
         self, ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_IFNAME, ipv4: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -427,21 +504,32 @@ class G1WifiService:
             return {"ok": False, "message": "SSID 不能为空且不能包含换行符"}
         if password and any(c in password for c in "\r\n\x00"):
             return {"ok": False, "message": "Wi-Fi 密码不能包含换行符"}
+        manual_target_ip = ""
         if ipv4 and str(ipv4.get("method", "")).lower() == "manual":
             try:
                 dns_toks = [p.strip() for p in str(ipv4.get("dns", "")).replace(";", ",").split(",") if p.strip()]
-                parse_static_ipv4(str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "")), gateway=str(ipv4.get("gateway", "")), dns=dns_toks)
+                parsed_cfg = parse_static_ipv4(str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "")), gateway=str(ipv4.get("gateway", "")), dns=dns_toks)
+                manual_target_ip = parsed_cfg.address.split("/", 1)[0]
             except ValueError as exc:
                 return {"ok": False, "message": str(exc)}
 
         pick = self._pick_active_transport(ifname)
         if pick["mode"] in ("wired_http", "wifi_http"):
-            client = self._get_http(timeout_s=70.0)
+            client = self._get_http(timeout_s=15.0 if pick["mode"] == "wifi_http" else 70.0)
             resp = client.wifi_connect(pick["host"], clean_ssid, password=password, ifname=ifname, ipv4=ipv4, port=pick["port"])
+            if pick["mode"] == "wifi_http" and resp.status_code == 0:
+                return self._handoff_over_wifi_disconnect(
+                    pick, ifname, target_ssid=clean_ssid, manual_target_ip=manual_target_ip, extra={"ssid": clean_ssid},
+                )
             d = resp.data if isinstance(resp.data, dict) else {}
             state = dict(d.get("state") or {})
+            ok = resp.ok and bool(d.get("ok"))
+            if pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
+                new_ip = str(state["ip_address"]).strip()
+                if is_usable_wifi_lan_ip(new_ip) and not is_wired_mgmt_ip(new_ip):
+                    self._cached_wifi_host = new_ip
             return {
-                "ok": resp.ok and bool(d.get("ok")), **self._http_host_meta(pick),
+                "ok": ok, **self._http_host_meta(pick),
                 "ssid": clean_ssid, "ifname": ifname,
                 "state": state, "message": d.get("message") or resp.message,
             }
@@ -457,9 +545,13 @@ class G1WifiService:
                 if ad.get("ip_address") and not state.get("ip_address"):
                     state["ip_address"] = ad["ip_address"]
                 ok = bool(ad.get("ok"))
-                if ok and ipv4 and ipv4.get("method"):
+                req_method = str(ipv4.get("method", "")).strip().lower() if isinstance(ipv4, dict) else ""
+                need_ipv4 = ok and bool(req_method) and (
+                    req_method == "manual" or state.get("ipv4_method") == "manual"
+                )
+                if need_ipv4:
                     ip_res = self.configure_ipv4(
-                        ifname=ifname, method=str(ipv4.get("method", "auto")),
+                        ifname=ifname, method=req_method,
                         address=str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "255.255.255.0")),
                         gateway=str(ipv4.get("gateway", "")), dns=str(ipv4.get("dns", "")),
                     )
@@ -500,17 +592,29 @@ class G1WifiService:
 
         pick = self._pick_active_transport(ifname)
         if pick["mode"] in ("wired_http", "wifi_http"):
-            client = self._get_http(timeout_s=35.0)
+            client = self._get_http(timeout_s=15.0 if pick["mode"] == "wifi_http" else 35.0)
+            target_ip_only = cfg.address.split("/", 1)[0] if cfg.method == "manual" else ""
             resp = client.wifi_set_ipv4(
                 pick["host"], method=cfg.method,
                 address=address if "/" not in address else cfg.address.split("/")[0],
                 netmask=netmask or "255.255.255.0", gateway=gateway, dns=dns, ifname=ifname, port=pick["port"],
             )
+            if pick["mode"] == "wifi_http" and resp.status_code == 0:
+                return self._handoff_over_wifi_disconnect(
+                    pick, ifname, manual_target_ip=target_ip_only,
+                    extra={"method": cfg.method, "configured_address": cfg.address},
+                )
             d = resp.data if isinstance(resp.data, dict) else {}
+            ok = resp.ok and bool(d.get("ok"))
+            state = dict(d.get("state") or {})
+            if pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
+                new_ip = str(state["ip_address"]).strip()
+                if is_usable_wifi_lan_ip(new_ip) and not is_wired_mgmt_ip(new_ip):
+                    self._cached_wifi_host = new_ip
             return {
-                "ok": resp.ok and bool(d.get("ok")), **self._http_host_meta(pick),
+                "ok": ok, **self._http_host_meta(pick),
                 "ifname": ifname, "method": cfg.method,
-                "configured_address": cfg.address, "state": d.get("state") or {},
+                "configured_address": cfg.address, "state": state,
                 "message": d.get("message") or resp.message,
             }
         if pick["mode"] == "lora_serial":
@@ -537,8 +641,8 @@ class G1WifiService:
     def _no_channel_msg(pick: Dict[str, Any]) -> str:
         eth = pick.get("local_eth_status") or {}
         if not eth.get("nic_ready"):
-            return "未检测到有线宽带 (192.168.123.x:8090)、无线局域网已绑定机器人 IP 或 LoRa 串口通道；若已插网线，请先点击「一键将本机有线口设为 192.168.123.200」"
-        return "未检测到有线宽带下位机、无线局域网机器人 IP 或 LoRa 串口，请确认机器人下位机程序已启动或接入 LoRa 模块"
+            return "请先设本机有线 IP、接 LoRa 串口或绑定机器人 Wi-Fi IP"
+        return "未探测到在线下位机，请确认设备已开机且在同网段"
 
 
 g1_wifi_service = G1WifiService()

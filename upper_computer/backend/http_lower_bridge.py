@@ -475,34 +475,34 @@ class HttpLowerBridge:
     def deploy_dance_zip(self, zip_path: str, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False, "msg": "未配置设备地址"}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         p = Path(zip_path)
         if not p.exists():
-            return {"ok": False, "http_used": True, "msg": f"本地文件不存在: {zip_path}"}
+            return {"ok": False, "http_used": True, "status_code": 0, "msg": f"本地文件不存在: {zip_path}"}
         resp = self.client.deploy_dance_zip(ip, p.read_bytes(), port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "msg": resp.message, "data": resp.data}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
     def precheck(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.system_precheck(ip, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "data": resp.data, "msg": resp.message}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def get_machine_id(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.fetch_machine_id(ip, port=use_port)
         mid = str(resp.data.get("machine_id") or resp.data.get("digest") or "")
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "machine_id": mid, "data": resp.data, "msg": resp.message}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "machine_id": mid, "data": resp.data, "msg": resp.message}
 
     def set_robot_id(self, robot_id: str, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.set_robot_id(ip, robot_id, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "msg": resp.message, "data": resp.data}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
     def get_control_state(
         self, target: str = "", robot_ip: str = "", port: Optional[int] = None, sync: bool = False,
@@ -579,37 +579,38 @@ class HttpLowerBridge:
     def get_processes(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "connected": False, "http_used": False}
+            return {"ok": False, "connected": False, "http_used": False, "status_code": 0}
         resp = self.client.get_processes(ip, port=use_port)
         procs = resp.data.get("processes", {})
         g1_on = bool(resp.data.get("g1_ctrl_running", procs.get("g1_ctrl_vsis", False)))
         lora_on = bool(resp.data.get("lora_recv_running", procs.get("lora_recv_group", False)))
+        http_on = bool(resp.data.get("http_agent_running", resp.ok))
         return {
-            "ok": resp.ok, "success": resp.ok, "connected": resp.ok, "http_used": True,
+            "ok": resp.ok, "success": resp.ok, "connected": resp.ok, "http_used": True, "status_code": resp.status_code,
             "processes": procs, "g1_ctrl_running": g1_on, "lora_recv_running": lora_on,
-            "all_running": g1_on and lora_on, "data": resp.data,
+            "http_agent_running": http_on, "all_running": g1_on, "data": resp.data, "msg": resp.message,
         }
 
     def control_processes(self, action: str, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.control_processes(ip, action, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "msg": resp.message, "data": resp.data}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
     def get_docker_status(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.get_docker_status(ip, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "data": resp.data, "msg": resp.message}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def control_container(self, action: str, container_name: str = "vsis_g1", robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.control_container(ip, action, container_name=container_name, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "msg": resp.message, "data": resp.data}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
     def startup_check(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
@@ -625,9 +626,9 @@ class HttpLowerBridge:
         lic_valid = bool(lic.get("license_valid"))
         ctrl_on = bool(proc.get("g1_ctrl_running"))
         lora_on = bool(proc.get("lora_recv_running"))
-        cont_on = bool((docker.get("data") or {}).get("is_container_running", False)) or (ctrl_on and lora_on)
+        cont_on = bool((docker.get("data") or {}).get("is_container_running", False)) or ctrl_on
         udp_ok = bool((health.get("motion_udp") or {}).get("reachable"))
-        deployment_ready = bool(has_lic and lic_valid and cont_on and ctrl_on and lora_on)
+        deployment_ready = bool(has_lic and lic_valid and cont_on and ctrl_on)
         return {
             "ok": True, "connected": True, "transport": "WIFI_HTTP", "http_used": True,
             "host": ip, "port": use_port, "username": "http", "latency_ms": health.get("latency_ms", 0.0),
@@ -673,23 +674,42 @@ class HttpLowerBridge:
     def deploy_license(self, content: str | Dict[str, Any], robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.deploy_license(ip, content, port=use_port)
-        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "msg": resp.message, "data": resp.data}
+        return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
     def fetch_logs(self, log_type: str = "sec_run", lines: int = 200, container: str = "vsis_g1", robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip)
         if not ip:
-            return {"ok": False, "http_used": False}
+            return {"ok": False, "http_used": False, "status_code": 0, "msg": "未配置设备地址"}
         resp = self.client.fetch_logs(ip, log_type=log_type, lines=lines, container=container, port=use_port)
         log_lines = list(resp.data.get("lines") or [])
         raw_text = str(resp.data.get("raw_text") or "\n".join(log_lines))
-        return {
-            "ok": resp.ok, "success": resp.ok, "http_used": True,
+        from backend.log_diagnostics import log_diagnostics
+        diags = log_diagnostics.analyze_log(raw_text) if (resp.ok and raw_text) else []
+        avail_containers = None
+        if log_type == "container" and resp.ok:
+            docker = self.get_docker_status(ip)
+            raw_c = (docker.get("data") or {}).get("containers") if docker.get("ok") else None
+            if isinstance(raw_c, list) and raw_c:
+                avail_containers = [
+                    {
+                        "name": str(c.get("name", "")),
+                        "image": str(c.get("image", "")),
+                        "is_running": str(c.get("status", "")).lower().startswith("up"),
+                        "status": "运行中" if str(c.get("status", "")).lower().startswith("up") else "已停止",
+                    }
+                    for c in raw_c if isinstance(c, dict) and c.get("name")
+                ]
+        out: Dict[str, Any] = {
+            "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "lines": log_lines, "raw_text": raw_text,
             "target_container": str(resp.data.get("target_container") or container),
-            "diagnostics": [], "msg": resp.message,
+            "diagnostics": diags, "msg": resp.message,
         }
+        if avail_containers is not None:
+            out["available_containers"] = avail_containers
+        return out
 
 
 http_lower_bridge = HttpLowerBridge()

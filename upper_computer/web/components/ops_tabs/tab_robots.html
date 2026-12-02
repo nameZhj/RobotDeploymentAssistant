@@ -3,13 +3,11 @@
       <!-- ======================================= -->
       <section class="tab-content-panel" id="tab-robots">
         <div class="ops-robots-layout">
-          <div class="ops-col-caption"><span>🤖</span>机器人连接与编号管理</div>
-
           <!-- 卡片 1: 新增或修改机器人连接信息 -->
           <div class="card">
             <div class="card-header">
               <div class="card-title">
-                <span>➕ 新增 / 修改机器人</span>
+                <span>新增 / 修改机器人</span>
               </div>
               <span class="card-badge" id="ops-robot-form-mode">新增模式</span>
             </div>
@@ -17,18 +15,18 @@
             <div class="ops-robots-form-grid">
               <div class="ops-field-col">
                 <label class="ops-form-label" for="ops-robot-id">机器人编号 (ID)</label>
-                <input type="text" id="ops-robot-id" class="form-input" placeholder="如 A, B, R1" maxlength="20" autocomplete="off">
+                <input type="text" id="ops-robot-id" class="form-input" placeholder="如 A、B" maxlength="20" autocomplete="off">
               </div>
               <div class="ops-field-col">
                 <label class="ops-form-label" for="ops-robot-ip">IP 地址</label>
-                <input type="text" id="ops-robot-ip" class="form-input" placeholder="输入机器人当前 Wi-Fi IP" autocomplete="off">
+                <input type="text" id="ops-robot-ip" class="form-input" placeholder="输入机器人 IP" autocomplete="off">
               </div>
               <div class="ops-field-col">
                 <label class="ops-form-label" for="ops-robot-port">端口</label>
                 <input type="number" id="ops-robot-port" class="form-input" value="8090" min="80" max="65535">
               </div>
               <div class="ops-btn-group">
-                <button type="button" class="btn btn-primary btn-xs" id="ops-btn-save-robot">➕ 添加机器人</button>
+                <button type="button" class="btn btn-primary btn-xs" id="ops-btn-save-robot">添加机器人</button>
                 <button type="button" class="btn btn-secondary btn-xs" id="ops-btn-cancel-edit" style="display: none;">取消修改</button>
               </div>
             </div>
@@ -45,13 +43,13 @@
           <div class="card">
             <div class="card-header">
               <div class="card-title">
-                <span>📋 已配置机器人列表（编号 · IP · 端口）</span>
+                <span>已配置机器人</span>
                 <span class="card-badge" id="ops-robots-count" title="已配置设备数">0 台</span>
               </div>
               <div class="ops-btn-group">
-                <button type="button" class="btn btn-secondary btn-xs" id="ops-btn-scan-robots" title="自动扫描局域网在线设备并加入列表">🔍 扫描局域网</button>
-                <button type="button" class="btn btn-secondary btn-xs" id="ops-btn-refresh-robots" title="刷新全部机器人在线状态与延迟">🔄 刷新状态</button>
-                <button type="button" class="btn btn-primary btn-xs" id="ops-btn-probe-all" title="探测全部机器人运控链路">📡 探测全部</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="ops-btn-scan-robots" title="扫描局域网在线设备并加入列表">扫描局域网</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="ops-btn-refresh-robots" title="刷新在线状态与延迟">刷新状态</button>
+                <button type="button" class="btn btn-primary btn-xs" id="ops-btn-probe-all" title="探测全部机器人运控链路">探测全部</button>
               </div>
             </div>
 
@@ -62,14 +60,14 @@
                     <th>机器人编号</th>
                     <th>IP 地址</th>
                     <th>端口</th>
-                    <th>运维状态详情</th>
+                    <th>运维状态</th>
                     <th style="width: 190px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="ops-robots-table-body">
                   <tr>
                     <td colspan="5" class="ops-empty-hint" style="text-align: center; padding: 18px 12px;">
-                      暂未配置机器人，请在上方添加或点击「🔍 扫描局域网」
+                      暂未配置机器人，请在上方添加或点击「扫描局域网」
                     </td>
                   </tr>
                 </tbody>
