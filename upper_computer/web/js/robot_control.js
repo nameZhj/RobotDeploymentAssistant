@@ -70,7 +70,7 @@ const RobotControl = {
     await this.syncFleetFromBackend();
     this.renderTargetCards();
 
-    this.logTerminal('system', '[SYSTEM] 机器人群控控制台已就绪（Wi-Fi 局域网 HTTP 通信模式，仅修改 Wi-Fi 配网使用 LoRa）。');
+    this.logTerminal('system', '[SYSTEM] 机器人群控控制台已就绪（Wi-Fi 局域网 HTTP 通信模式）。');
     await this.refreshFleetHealth(false);
     this.fetchAndRenderDanceList(false);
     this.startHttpHealthMonitor();
@@ -426,7 +426,7 @@ const RobotControl = {
     const valResult = window.validateRobotId ? window.validateRobotId(inputField.value) : { valid: true, cleanId: inputField.value.trim().toUpperCase(), error: '' };
     if (!valResult.valid) {
       if (showIfInvalid) {
-        if (errEl) { errEl.innerHTML = `⚠️ ${valResult.error}`; errEl.style.display = 'block'; }
+        if (errEl) { errEl.innerHTML = valResult.error; errEl.style.display = 'block'; }
         inputField.classList.add('input-invalid');
       }
       return valResult;
@@ -434,7 +434,7 @@ const RobotControl = {
     if (this.activeRobots.includes(valResult.cleanId)) {
       const dupError = `机器人 ID [${valResult.cleanId}] 已存在于受控列表中！`;
       if (showIfInvalid) {
-        if (errEl) { errEl.innerHTML = `⚠️ ${dupError}`; errEl.style.display = 'block'; }
+        if (errEl) { errEl.innerHTML = dupError; errEl.style.display = 'block'; }
         inputField.classList.add('input-invalid');
       }
       return { valid: false, cleanId: valResult.cleanId, error: dupError };
@@ -585,7 +585,7 @@ const RobotControl = {
 
   toggleSelectAll() {
     if (this.fleet.length === 0) {
-      this.logTerminal('system', '[TARGET] 当前尚未添加机器人，请先点击「➕ 添加机器人」');
+      this.logTerminal('system', '[TARGET] 当前尚未添加机器人，请先点击「添加机器人」');
       return;
     }
     const effective = this.getEffectiveSelectedRobots();
@@ -640,7 +640,7 @@ const RobotControl = {
       `;
       container.appendChild(emptyDiv);
       const btnSelectAll = document.getElementById('btn-select-all-action');
-      if (btnSelectAll) { btnSelectAll.disabled = true; btnSelectAll.innerHTML = '<span>👑</span> 全选'; }
+      if (btnSelectAll) { btnSelectAll.disabled = true; btnSelectAll.textContent = '全选'; }
       const summaryEl = document.getElementById('ctrl-selected-summary');
       if (summaryEl) summaryEl.textContent = '已选: 无';
       const prefixEl = document.getElementById('ctrl-active-target-prefix');
@@ -656,7 +656,7 @@ const RobotControl = {
       const robotId = robot.id;
       const isSelected = effective.includes(robotId);
       const h = this.healthMap[robotId];
-      const onlineTag = h ? (h.online ? '🟢 已连接' : '🔴 未连接') : '⚪ 检测中';
+      const onlineTag = h ? (h.online ? '已连接' : '未连接') : '检测中';
 
       const card = document.createElement('div');
       card.className = `target-card ${isSelected ? 'active' : ''} ${h?.safety_locked ? 'safety-locked' : ''}`.trim();
@@ -732,7 +732,7 @@ const RobotControl = {
     if (btnSelectAll) {
       btnSelectAll.disabled = false;
       btnSelectAll.className = isAllMode ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
-      btnSelectAll.innerHTML = isAllMode ? '<span>👑</span> 取消全选' : '<span>👑</span> 全选';
+      btnSelectAll.textContent = isAllMode ? '取消全选' : '全选';
     }
     const summaryEl = document.getElementById('ctrl-selected-summary');
     if (summaryEl) summaryEl.textContent = `已选: ${this.getSelectionSummaryText()}`;
@@ -870,7 +870,7 @@ const RobotControl = {
   },
 
   _formatMotionStateCn(motionState, activeDance) {
-    if (activeDance) return `💃 ${activeDance}`;
+    if (activeDance) return `${activeDance}`;
     const map = {
       PASSIVE: '已卸力', STAND: '站立中', STANDING: '站立中',
       GAIT: '步态就绪', NAV_ACTIVE: '导航步态', DANCE: '舞蹈中', DANCING: '舞蹈中',
@@ -1198,7 +1198,6 @@ const RobotControl = {
     if (!container) return;
     container.innerHTML = `
       <div class="dance-status-card">
-        <div class="dance-status-icon">🌐</div>
         <div class="dance-status-title">未选择控制目标</div>
         <div class="dance-status-desc">请在上方添加或勾选机器人后自动同步动作。</div>
       </div>`;
@@ -1216,7 +1215,6 @@ const RobotControl = {
     }
     container.innerHTML = `
       <div class="dance-status-card">
-        <div class="dance-status-icon">🤝</div>
         <div class="dance-status-title">[${escapeHtml(targetStr)}] 无共有动作</div>
         <div class="dance-status-desc">所选设备动作交集为空。${perInfo}</div>
       </div>`;
@@ -1232,7 +1230,6 @@ const RobotControl = {
     if (!container) return;
     container.innerHTML = `
       <div class="dance-status-card">
-        <div class="dance-status-icon">📡</div>
         <div class="dance-status-title">网络连接失败</div>
       </div>`;
   },
@@ -1281,8 +1278,8 @@ const RobotControl = {
     const countTag = document.getElementById('ctrl-dance-count-tag');
     if (countTag) {
       countTag.textContent = targetStr.includes(',')
-        ? `🟢 共有动作 (${count} 项)`
-        : `🟢 [${targetStr}] 动作 (${count} 项)`;
+        ? `共有动作 (${count} 项)`
+        : `[${targetStr}] 动作 (${count} 项)`;
     }
   }
 };

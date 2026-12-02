@@ -1,26 +1,26 @@
       <!-- ======================================= -->
-      <!-- TAB: 机器人无线网络管理（无感双通道：有线宽带 HTTP 优先 + 模拟串口 LoRa 兜底，有线静态 IP 严格只读） -->
+      <!-- TAB: 机器人无线网络管理（无感三通道：有线宽带 > LoRa 串口 > 无线局域网 Wi-Fi，有线静态 IP 严格只读） -->
       <!-- ======================================= -->
       <section class="tab-content-panel" id="tab-network">
-        <!-- 顶部：无感连接通道自动识别横幅 + 醒目的本机有线口配置辅助按钮 -->
+        <!-- 顶部：无感连接通道自动识别横幅 + 本机有线口配置辅助按钮 -->
         <div class="net-transport-banner">
           <div class="net-transport-status-wrap">
-            <span class="card-badge" id="tp-transport-badge">⚪ 正在自动检测下位机...</span>
-            <span class="net-transport-desc" id="tp-transport-desc">正在并行检测有线宽带 (192.168.123.x:8090)、无线局域网机器人 HTTP 与 LoRa 模拟串口</span>
+            <span class="card-badge" id="tp-transport-badge">检测中...</span>
+            <span class="net-transport-desc" id="tp-transport-desc">正在检测有线、串口与 Wi-Fi 通道</span>
           </div>
           <div class="ops-btn-group">
             <button type="button" class="btn btn-primary btn-xs net-eth-highlight-btn" id="tp-btn-set-pc-eth-static"
               onclick="TabNetwork.setPcEthStatic()"
               title="将本机物理以太网卡主动设为 192.168.123.200，不会在后台静默更改您的网卡">
-              ⚡ 一键将本机有线口设为 192.168.123.200
+              设为 192.168.123.200
             </button>
             <button type="button" class="btn btn-secondary btn-xs" id="tp-btn-recheck-transport"
-              onclick="TabNetwork.detectTransportAndLoad()" title="重新无感探测有线宽带、无线局域网与 LoRa 串口通道">
-              🔄 重新检测
+              onclick="TabNetwork.detectTransportAndLoad()" title="重新探测有线、LoRa 串口与 Wi-Fi 通道">
+              重新检测
             </button>
             <button type="button" class="btn btn-secondary btn-xs" id="tp-btn-toggle-pc-tools"
               onclick="TabNetwork.togglePcTools()" aria-expanded="false" title="展开/收起本机网卡与 CH340/CH341 串口驱动工具">
-              💻 本机网卡/串口
+              网卡/串口
             </button>
           </div>
         </div>
@@ -34,7 +34,7 @@
                 <option value="">加载中...</option>
               </select>
               <div class="ops-btn-group">
-                <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.loadNics()">🔄 刷新</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.loadNics()">刷新</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.setDhcp()">恢复 DHCP</button>
               </div>
             </div>
@@ -44,65 +44,65 @@
                 <span style="color: var(--text-muted);">正在检测 Windows 串口...</span>
               </div>
               <div class="ops-btn-group">
-                <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.loadWindowsCh341()">🔄 刷新</button>
-                <button type="button" class="btn btn-primary btn-xs" onclick="TabNetwork.installWindowsCh341()">⚡ 安装驱动</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.loadWindowsCh341()">刷新</button>
+                <button type="button" class="btn btn-primary btn-xs" onclick="TabNetwork.installWindowsCh341()">安装驱动</button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 主体双栏：左栏可点击 Wi-Fi 热点列表 | 右栏连接、Wi-Fi IP 设置、有线只读锁与群控发现 -->
+        <!-- 主体双栏：左栏可点击 Wi-Fi 热点列表 | 右栏连接、Wi-Fi IP 设置、有线只读锁 -->
         <div class="network-license-grid net-main-grid">
           <!-- 左栏：附近 Wi-Fi 热点卡片列表 -->
           <div class="network-license-col">
             <div class="card wifi-ap-panel-card">
               <div class="card-header">
                 <div class="card-title">
-                  <span>📡 附近 Wi-Fi 列表</span>
+                  <span>附近 Wi-Fi</span>
                   <span class="card-badge" id="tp-wifi-ap-count">0 个</span>
                 </div>
                 <div class="ops-btn-group">
                   <input id="tp-wifi-ifname" class="form-input" value="wlan0" title="机器人无线网卡接口名" style="width: 66px;">
                   <button type="button" id="tp-btn-wifi-scan" class="btn btn-primary btn-xs"
-                    onclick="TabNetwork.scanRobotWifi()" title="通过当前无感通道实时重新扫描机器人周边 Wi-Fi 热点">
-                    📡 刷新 Wi-Fi
+                    onclick="TabNetwork.scanRobotWifi()" title="重新扫描机器人周边 Wi-Fi 热点">
+                    刷新
                   </button>
                 </div>
               </div>
 
               <div class="ops-form-row" style="grid-template-columns: 1fr;">
-                <input id="tp-wifi-search" class="form-input" placeholder="🔍 搜索 Wi-Fi 名称 (点击下方任意热点自动填入配置)..."
+                <input id="tp-wifi-search" class="form-input" placeholder="搜索 Wi-Fi"
                   oninput="TabNetwork.filterWifiList()">
               </div>
 
               <div id="tp-wifi-ap-list" class="wifi-ap-list">
                 <div class="ops-empty-hint" style="padding: 16px 8px; text-align: center;">
-                  正在自动探测下位机通道并加载附近 Wi-Fi 列表...
+                  正在加载 Wi-Fi 列表...
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- 右栏：Wi-Fi 连接 + 无线 IP 修改 + 有线只读保护 + 局域网发现 -->
+          <!-- 右栏：Wi-Fi 连接 + 无线 IP 修改 + 有线只读保护 -->
           <div class="network-license-col">
             <div class="network-license-left">
-              <!-- 卡片 1: 🔗 连接选中的 Wi-Fi (自动填入 SSID，用户只需输入密码) -->
+              <!-- 卡片 1: 连接 Wi-Fi -->
               <div class="card wifi-card">
                 <div class="card-header">
                   <div class="card-title">
-                    <span>🔗 连接选中的 Wi-Fi</span>
+                    <span>连接 Wi-Fi</span>
                   </div>
                   <div class="ops-btn-group">
                     <button type="button" id="tp-btn-wifi-probe" class="btn btn-secondary btn-xs"
                       onclick="TabNetwork.probeRobotWifi()" title="刷新当前机器人无线网卡 IP 与状态">
-                      🔍 探测状态
+                      刷新状态
                     </button>
                     <div class="help-tooltip-wrapper align-right">
                       <span class="help-icon-circle" tabindex="0" role="button" aria-label="配网说明">?</span>
                       <div class="help-tooltip-bubble">
-                        <div class="help-bubble-header">无感三通道 Wi-Fi 管理说明</div>
+                        <div class="help-bubble-header">配网通道优先级</div>
                         <div class="help-bubble-item">
-                          <span class="help-item-desc">系统会自动检测有线宽带 (<code>192.168.123.x:8090</code>)、无线局域网已绑定机器人 HTTP 与 LoRa 模拟串口（有线优先），无需配置 SSH。点击左侧任意热点即可自动填入 SSID 与对应 IP 设置，您只需输入 Wi-Fi 密码即可连接。</span>
+                          <span class="help-item-desc">按 有线 &gt; LoRa 串口 &gt; 无线 Wi-Fi 优先级自动选择通道，均无需 SSH。</span>
                         </div>
                       </div>
                     </div>
@@ -111,23 +111,23 @@
 
                 <div class="ops-form-row" style="grid-template-columns: 58px 1fr;">
                   <span class="ops-form-label">Wi-Fi 名</span>
-                  <input id="tp-wifi-ssid" class="form-input" placeholder="点击左侧热点自动填入，或手动输入隐藏 Wi-Fi 名">
+                  <input id="tp-wifi-ssid" class="form-input" placeholder="Wi-Fi 名称">
                 </div>
                 <div class="ops-form-row" style="grid-template-columns: 58px 1fr auto auto;">
                   <span class="ops-form-label">密码</span>
-                  <input id="tp-wifi-password" type="password" class="form-input" placeholder="输入 Wi-Fi 密码（开放网络可留空，回车连接）">
+                  <input id="tp-wifi-password" type="password" class="form-input" placeholder="密码（开放网络留空）">
                   <button type="button" class="btn btn-secondary btn-xs" id="tp-btn-toggle-wifi-pwd"
-                    onclick="TabNetwork.toggleWifiPasswordVisibility()" title="显示/隐藏密码">👁️</button>
+                    onclick="TabNetwork.toggleWifiPasswordVisibility()" title="显示/隐藏密码">显示</button>
                   <button type="button" id="tp-btn-wifi-connect" class="btn btn-success btn-xs"
-                    onclick="TabNetwork.connectRobotWifi()">🔗 连接 Wi-Fi</button>
+                    onclick="TabNetwork.connectRobotWifi()">连接</button>
                 </div>
               </div>
 
-              <!-- 卡片 2: ⚙️ Wi-Fi IP 配置（可选修改，点击热点自动回填，严禁与 192.168.123.0/24 重叠） -->
+              <!-- 卡片 2: 无线 IP 配置 -->
               <div class="card">
                 <div class="card-header">
                   <div class="card-title">
-                    <span>⚙️ Wi-Fi 无线 IP 配置（可选）</span>
+                    <span>无线 IP 配置（可选）</span>
                   </div>
                   <span class="card-badge" id="tp-wifi-profile-hint">未选中热点</span>
                 </div>
@@ -137,16 +137,16 @@
                     <option value="auto">DHCP 自动</option>
                     <option value="manual">静态 Wi-Fi IP</option>
                   </select>
-                  <input id="tp-wifi-static-ip" class="form-input" placeholder="Wi-Fi IP 如 192.168.10.88"
+                  <input id="tp-wifi-static-ip" class="form-input" placeholder="如 192.168.10.88"
                     title="禁止与 192.168.123.0/24 有线管理段重叠">
-                  <input id="tp-wifi-netmask" class="form-input" value="255.255.255.0" placeholder="掩码 255.255.255.0">
+                  <input id="tp-wifi-netmask" class="form-input" value="255.255.255.0" placeholder="255.255.255.0">
                 </div>
                 <div class="ops-form-row">
-                  <input id="tp-wifi-gateway" class="form-input" placeholder="网关 (可选)">
-                  <input id="tp-wifi-dns" class="form-input" placeholder="DNS (如 223.5.5.5)">
+                  <input id="tp-wifi-gateway" class="form-input" placeholder="网关（可选）">
+                  <input id="tp-wifi-dns" class="form-input" placeholder="DNS（可选）">
                   <button type="button" id="tp-btn-wifi-ipv4" class="btn btn-primary btn-xs"
-                    onclick="TabNetwork.setRobotWifiIpv4()" title="仅应用至机器人无线网卡 wlan0">
-                    💾 应用 Wi-Fi IP
+                    onclick="TabNetwork.setRobotWifiIpv4()" title="应用至机器人无线网卡 wlan0">
+                    应用 IP
                   </button>
                 </div>
                 <div class="ops-footer-row">
@@ -156,39 +156,22 @@
                       title="加入群控列表时的机器人编号">
                     <button type="button" id="tp-btn-switch-wifi-ssh" class="btn btn-primary btn-xs"
                       onclick="TabNetwork.switchSshToWifiIp()" title="将当前 Wi-Fi IP 绑定为群控目标">
-                      🌐 绑定无线 IP 到群控
+                      绑定到群控
                     </button>
                   </div>
                 </div>
               </div>
 
-              <!-- 卡片 3: 🔒 有线静态网口只读保护展示 -->
+              <!-- 卡片 3: 有线网口（只读） -->
               <div class="card wired-readonly-card">
                 <div class="card-header">
                   <div class="card-title">
-                    <span>🔒 有线宽带网口（只读保护）</span>
+                    <span>有线网口（只读）</span>
                   </div>
-                  <span class="card-badge wired-lock-badge">严禁修改</span>
+                  <span class="card-badge wired-lock-badge">只读</span>
                 </div>
                 <div id="tp-wired-readonly-list" class="ops-status-line">
-                  <span style="color: var(--text-muted);">有线管理段固定只读（如 eth0: 192.168.123.164/24），配网仅作用于无线网卡</span>
-                </div>
-              </div>
-
-              <!-- 卡片 4: 📡 局域网设备扫描看板 -->
-              <div class="card scan-card" style="min-height: 110px;">
-                <div class="card-header">
-                  <div class="card-title ops-title-cyan">
-                    <span>📡 局域网群控设备扫描</span>
-                    <span class="card-badge" id="tp-scan-count" title="已发现设备数">0 台</span>
-                  </div>
-                  <button type="button" id="tp-btn-scan" class="btn btn-primary btn-xs"
-                    onclick="TabNetwork.scan()" title="扫描局域网内运行下位机 HTTP 服务 (8090) 的机器人">
-                    🔍 开始扫描
-                  </button>
-                </div>
-                <div id="tp-scan-results" class="scan-results">
-                  <div class="ops-empty-hint">点击【开始扫描】发现局域网设备</div>
+                  <span style="color: var(--text-muted);">eth0 固定只读，仅配置无线网卡</span>
                 </div>
               </div>
             </div>
@@ -199,19 +182,18 @@
         <div class="card console-card ops-console-strip" id="tp-network-console-card">
           <div class="card-header ops-console-header">
             <div class="card-title">
-              <span>📋 网络配置与通道探测日志</span>
-              <span class="ops-console-hint">无感通道探测与 Wi-Fi 配置结果实时显示于此</span>
+              <span>操作日志</span>
             </div>
             <div class="ops-btn-group">
               <button type="button" class="btn btn-secondary btn-xs" onclick="TabNetwork.clearConsole()" title="清空控制台">
-                🗑️ 清空
+                清空
               </button>
               <button class="btn btn-secondary btn-xs ops-console-toggle" type="button"
                 title="展开 / 收起控制台" aria-expanded="false">⤢ 展开</button>
             </div>
           </div>
           <div class="terminal-console log-wordwrap" id="tp-network-console">
-            <div class="log-info">就绪。打开本页后将自动无感检测有线宽带与 LoRa 串口通道。</div>
+            <div class="log-info">就绪。</div>
           </div>
         </div>
       </section>

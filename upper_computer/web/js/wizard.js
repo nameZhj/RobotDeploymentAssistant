@@ -161,13 +161,26 @@ const Wizard = {
     }
   },
 
+  async _isNetworkConnected() {
+    try {
+      const status = await API.getStatus();
+      return !!(status && (status.connected || status.ssh_connected));
+    } catch (_) {
+      return false;
+    }
+  },
+
   goToStep(step, autoTrigger = true) {
     if (step < 1 || step > this.totalSteps) return;
     this.currentStep = step;
     this.renderStep(autoTrigger);
   },
 
-  nextStep() {
+  async nextStep() {
+    if (this.currentStep === 1 && await this._isNetworkConnected()) {
+      this.goToStep(3, true);
+      return;
+    }
     this.goToStep(this.currentStep + 1, true);
   },
 
@@ -197,7 +210,6 @@ const Wizard = {
     // 步骤初始化与自动化流转触发动作
     if (this.currentStep === 1) {
       this.refreshInterfaces();
-      this.loadWindowsCh341();
       if (autoTrigger) this.autoCheckStep1();
     } else if (this.currentStep === 2) {
       this.runPrecheck(autoTrigger);
@@ -222,7 +234,7 @@ const Wizard = {
     const div = document.createElement('div');
     if (isErr) {
       div.className = 'log-error';
-    } else if (msg.includes('✅') || msg.includes('SUCCESS') || msg.includes('🎉')) {
+    } else if (msg.includes('SUCCESS') || msg.includes('成功') || msg.includes('就绪')) {
       div.className = 'log-success';
     } else {
       div.className = 'log-info';
@@ -292,7 +304,7 @@ const Wizard = {
     if (!valResult.valid) {
       if (showIfInvalid) {
         if (errEl) {
-          errEl.innerHTML = `⚠️ ${valResult.error}`;
+          errEl.innerHTML = `${valResult.error}`;
           errEl.style.display = 'block';
         }
         if (inputEl) {
@@ -328,28 +340,28 @@ const Wizard = {
     btn.classList.remove('btn-secondary');
     btn.classList.add('btn-success');
     if (this.isIdConfigured) {
-      btn.textContent = `⚙️ 重新写入 ID${idLabel}`;
+      btn.textContent = `重新写入 ID${idLabel}`;
     } else {
-      btn.textContent = `💾 写入 ID${idLabel}`;
+      btn.textContent = `写入 ID${idLabel}`;
     }
   },
 
   async autoCheckStep1() {
     try {
       const status = await API.getStatus();
-      if (status && status.connected) {
+      if (status && (status.connected || status.ssh_connected)) {
         const ep = `${status.host || '192.168.123.164'}:${status.port || 8090}`;
-        showToast(`✓ 机器人已连接 (${ep})，自动进入环境预检...`, 'success', 2000);
-        setTimeout(() => this.goToStep(2, true), 800);
+        showToast(`网络已联通 (${ep})，直接进入镜像与自启配置`, 'success', 2000);
+        setTimeout(() => this.goToStep(3, true), 400);
         return;
       }
 
       // 启动断网自愈与自动探测连接
       const res = await API.autoConnect(true);
       if (res && res.connected) {
-        showToast(res.msg || '✓ 成功自动连接机器人，自动进入环境预检...', 'success', 2500);
+        showToast(res.msg || '已自动连接机器人，进入镜像与自启配置', 'success', 2500);
         App.updateStatus();
-        setTimeout(() => this.goToStep(2, true), 800);
+        setTimeout(() => this.goToStep(3, true), 400);
       }
     } catch (err) {
       console.warn('Step 1 auto check failed:', err);
@@ -382,11 +394,11 @@ const Wizard = {
           hintEl.innerHTML = `
             <div style="background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div>
-                <span style="font-weight: 700; color: #34d399; font-size: 0.82rem;">✅ 宿主机已检测到运控跳舞镜像 (vsis_dancer)：</span>
+                <span style="font-weight: 700; color: #34d399; font-size: 0.82rem;">已检测到运控镜像 (vsis_dancer)：</span>
                 <span style="font-size: 0.78rem; color: #a7f3d0;"><b style="font-family: monospace;">${escapeHtml(tag)}</b> (${escapeHtml(vsisImg.size || '')})，可直接在下方配置 Robot ID，或直接进入下一步。</span>
               </div>
               <button class="btn btn-success btn-xs" onclick="Wizard.nextStep()" style="white-space: nowrap; font-weight: 700; padding: 3px 10px;">
-                👉 下一步：机器码与License ➔
+                下一步：机器码与License
               </button>
             </div>
           `;
@@ -407,9 +419,6 @@ const Wizard = {
   },
 
   // ==========================
-  // 自动化智能判定与跳步引擎
-  // ==========================
-  // ==========================
   // 自动化智能判定与跳步引擎 / 一键直连并自愈连接
   // ==========================
   async setSelectedNicStatic() {
@@ -427,7 +436,7 @@ const Wizard = {
         await this.refreshInterfaces();
         const badge = document.getElementById('wizard-nic-status-badge');
         if (badge) {
-          badge.innerHTML = `<span style="color: #34d399; font-weight: 600;">✅ 网卡 [${escapeHtml(nicName)}] 已设为 192.168.123.200</span>`;
+          badge.innerHTML = `<span style="color: #34d399; font-weight: 600;">网卡 [${escapeHtml(nicName)}] 已设为 192.168.123.200</span>`;
         }
       } else {
         showToast(res?.msg || '设置本机网卡 IP 失败（可能需要管理员权限）', 'error', 5000);
@@ -446,13 +455,13 @@ const Wizard = {
     const targetIp = hostInput ? hostInput.value.trim() : '192.168.123.164';
 
     const btn = document.getElementById('btn-wizard-auto-connect');
-    const originalText = btn ? btn.innerHTML : '⚡ 设为同网段并连接机器人';
+    const originalText = btn ? btn.innerHTML : '探测并连接机器人';
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = '⏳ 正在配置网卡并探测连接...';
+      btn.innerHTML = '正在配置网卡并探测连接...';
     }
 
-    showToast('⚡ 正在自动将网卡设为 192.168.123.200 并探测连接机器人...', 'info', 4000);
+    showToast('正在将网卡设为 192.168.123.200 并探测连接机器人...', 'info', 4000);
     // W-8: 后端 /api/network/auto_connect 只消费 force_nic，nic_name/target_ip 会被静默忽略——
     // 前端停止发送并明确反馈，消除“手动选择了网卡/IP 却未生效”的静默行为
     if (nicName || (hostInput && targetIp && targetIp !== '192.168.123.164')) {
@@ -466,7 +475,7 @@ const Wizard = {
         if (typeof App !== 'undefined' && App.updateStatus) {
           App.updateStatus();
         }
-        setTimeout(() => this.goToStep(2, true), 800);
+        setTimeout(() => this.goToStep(3, true), 500);
       } else {
         if (res.msg && (res.msg.includes('管理员') || res.msg.includes('权限'))) {
           showToast(res.msg, 'error', 6000);
@@ -575,11 +584,11 @@ const Wizard = {
 
     const ip = nic.ip || '未分配 IP';
     if (nic.is_robot_subnet) {
-      badge.innerHTML = `<span style="color: var(--accent-green); font-weight: 600;">✅ 网卡就绪：处于机器人同网段 (${ip})</span>`;
+      badge.innerHTML = `<span style="color: var(--accent-green); font-weight: 600;">网卡就绪：处于机器人同网段 (${ip})</span>`;
       badge.style.background = 'rgba(16, 185, 129, 0.12)';
       badge.style.border = '1px solid rgba(16, 185, 129, 0.3)';
     } else {
-      badge.innerHTML = `<span style="color: var(--accent-yellow); font-weight: 600;">⚠️ 当前 IP: ${ip}（未处于 192.168.123.x 网段，点击下方按钮一键设为同网段并连接）</span>`;
+      badge.innerHTML = `<span style="color: var(--accent-yellow); font-weight: 600;">当前 IP: ${ip}（未处于 192.168.123.x 网段，点击下方按钮设为同网段并连接）</span>`;
       badge.style.background = 'rgba(245, 158, 11, 0.12)';
       badge.style.border = '1px solid rgba(245, 158, 11, 0.3)';
     }
@@ -611,7 +620,7 @@ const Wizard = {
     const btn = document.getElementById('btn-scan-network');
     const listEl = document.getElementById('scan-results-list');
     if (btn) btn.disabled = true;
-    if (listEl) listEl.innerHTML = '<div style="padding: 12px; color: var(--accent-cyan);">🔍 正在扫描局域网 (192.168.123.1~254) ...</div>';
+    if (listEl) listEl.innerHTML = '<div style="padding: 12px; color: var(--accent-cyan);">正在扫描局域网 (192.168.123.1~254) ...</div>';
 
     try {
       const res = await API.scanNetwork('192.168.123.');
@@ -619,7 +628,7 @@ const Wizard = {
       if (!res.devices || res.devices.length === 0) {
         listEl.innerHTML = `
           <div style="padding: 12px; color: var(--accent-yellow);">
-            ⚠️ 未发现活跃设备。请确认：网线已连接、电脑网卡已配置为 192.168.123.x 网段、机器人电源已开启。
+            未发现活跃设备。请确认网线已连接、电脑网卡已配置为 192.168.123.x 网段且机器人已开机。
           </div>
         `;
         return;
@@ -633,7 +642,7 @@ const Wizard = {
               <div style="font-weight: 700; color: #ffffff; font-family: monospace; font-size: 1rem;">${dev.ip}:${dev.port}</div>
               <div style="font-size: 0.78rem; color: #9ca3af;">${dev.device_type} - ${dev.default_hint}</div>
             </div>
-            <button class="btn btn-primary btn-sm" onclick="Wizard.selectScannedDevice('${dev.ip}', ${dev.port})">🔗 连接此设备</button>
+            <button class="btn btn-primary btn-sm" onclick="Wizard.selectScannedDevice('${dev.ip}', ${dev.port})">连接此设备</button>
           </div>
         `;
       }
@@ -657,9 +666,9 @@ const Wizard = {
       const res = await API.checkWindowsCh341();
       if (statusEl) {
         if (res.driver_installed) {
-          statusEl.innerHTML = `<span style="color: #34d399; font-weight: 600;">✓ 本机驱动已就绪</span> | 端口: <span style="font-family: monospace; color: var(--accent-cyan);">${res.ports_found && res.ports_found.length > 0 ? res.ports_found.join(', ') : '未插设备'}</span>`;
+          statusEl.innerHTML = `<span style="color: #34d399; font-weight: 600;">本机驱动已就绪</span> | 端口: <span style="font-family: monospace; color: var(--accent-cyan);">${res.ports_found && res.ports_found.length > 0 ? res.ports_found.join(', ') : '未插设备'}</span>`;
         } else {
-          statusEl.innerHTML = `<span style="color: #f87171; font-weight: 600;">❌ 未检测到驱动</span> | <span style="color: var(--text-secondary);">${res.msg || '若插有 LoRa 发射器，请点击右侧按钮安装'}</span>`;
+          statusEl.innerHTML = `<span style="color: #f87171; font-weight: 600;">未检测到驱动</span> | <span style="color: var(--text-secondary);">${res.msg || '若插有 LoRa 发射器，请点击安装驱动'}</span>`;
         }
       }
     } catch (e) {
@@ -674,7 +683,14 @@ const Wizard = {
     const container = document.getElementById('precheck-items-list');
     if (!container) return;
 
-    container.innerHTML = '<div style="padding: 24px; color: var(--accent-cyan); text-align: center; font-size: 0.85rem;">⏳ 正在并行检测各项硬件与运行时指标，请稍候...</div>';
+    const netConnected = await this._isNetworkConnected();
+    if (autoAdvance && netConnected) {
+      showToast('上位机与下位机网络已联通，跳过 LoRa 预检并进入下一步', 'success', 2000);
+      this.goToStep(3, true);
+      return;
+    }
+
+    container.innerHTML = '<div style="padding: 24px; color: var(--accent-cyan); text-align: center; font-size: 0.85rem;">正在检测环境指标，请稍候...</div>';
 
     try {
       const res = await API.getPrecheck();
@@ -683,28 +699,27 @@ const Wizard = {
         return;
       }
 
-      const items = res.data.items;
+      const items = res.data.items || {};
       const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       const copyTexts = [];
       let html = '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; width: 100%;">';
       for (const key in items) {
+        if (netConnected && key === 'serial_ch341') {
+          continue;
+        }
         const item = items[key];
-        let statusIcon = '✅';
         let badgeBg = 'rgba(16, 185, 129, 0.15)';
         let badgeColor = '#34d399';
         let badgeText = '正常';
         if (item.status === 'error') {
-          statusIcon = '❌';
           badgeBg = 'rgba(239, 68, 68, 0.18)';
           badgeColor = '#f87171';
           badgeText = '异常';
         } else if (item.status === 'warning') {
-          statusIcon = '⚠️';
           badgeBg = 'rgba(245, 158, 11, 0.18)';
           badgeColor = '#fbbf24';
           badgeText = '关注';
         } else if (item.status === 'info') {
-          statusIcon = 'ℹ️';
           badgeBg = 'rgba(56, 189, 248, 0.16)';
           badgeColor = '#38bdf8';
           badgeText = '可选';
@@ -713,12 +728,9 @@ const Wizard = {
         const copyIdx = copyTexts.length;
         copyTexts.push(`【${item.name}】状态: ${item.status}\n指标/版本: ${item.version}\n说明: ${item.msg}`);
 
-        // 核心：若为 serial_ch341 (LoRa 串口) 始终渲染醒目的【🤖 安装下位机驱动】按钮，杜绝用户找不到按钮
         let actionBtnHtml = '';
-        if (key === 'serial_ch341') {
-          actionBtnHtml = `<button class="btn btn-primary btn-xs" onclick="Wizard.runFixCh341()" style="font-weight: 700; white-space: nowrap; padding: 3px 8px; background: linear-gradient(135deg, #0284c7, #2563eb); border: none; border-radius: 4px; box-shadow: 0 2px 6px rgba(37,99,235,0.4);" title="在机器人下位机 (Linux) 在线编译安装 CH341 串口驱动，放行设备权限并配置自愈守护">🤖 安装下位机驱动</button>`;
-        } else if (item.can_fix) {
-          actionBtnHtml = `<button type="button" class="btn btn-primary btn-xs btn-fix-wiz-precheck" data-key="${esc(key)}" style="white-space: nowrap; padding: 3px 8px;">🛠️ 一键修复</button>`;
+        if (item.can_fix) {
+          actionBtnHtml = `<button type="button" class="btn btn-primary btn-xs btn-fix-wiz-precheck" data-key="${esc(key)}" style="white-space: nowrap; padding: 3px 8px;">修复</button>`;
         }
 
         html += `
@@ -726,12 +738,11 @@ const Wizard = {
             <div>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px;">
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;">
-                  <span style="font-size: 0.95rem; flex-shrink: 0;">${statusIcon}</span>
                   <span style="font-size: 0.84rem; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(item.name)}</span>
                   <span style="font-size: 0.68rem; padding: 1px 6px; border-radius: 4px; background: ${badgeBg}; color: ${badgeColor}; flex-shrink: 0; font-weight: 600;">${badgeText}</span>
                 </div>
                 <div style="display: flex; gap: 5px; align-items: center; flex-shrink: 0;">
-                  <button type="button" class="btn-copy-mini btn-copy-wiz-precheck" data-idx="${copyIdx}" style="padding: 2px 6px; font-size: 0.7rem; white-space: nowrap;" title="复制当前指标详情">📋 复制</button>
+                  <button type="button" class="btn-copy-mini btn-copy-wiz-precheck" data-idx="${copyIdx}" style="padding: 2px 6px; font-size: 0.7rem; white-space: nowrap;" title="复制当前指标详情">复制</button>
                   ${actionBtnHtml}
                 </div>
               </div>
@@ -747,8 +758,6 @@ const Wizard = {
       }
       html += '</div>';
       container.innerHTML = html;
-      // 复制按钮通过 data 属性绑定：预检 item.name/version/msg 经下位机 /api/v1/system/precheck 透传、内容不可信，
-      // 避免把含引号或 > 的文案拼进 onclick 属性导致标签被截断（与 TabPrecheck.run 同源数据，同款修复）
       container.querySelectorAll('.btn-copy-wiz-precheck').forEach(btn => {
         btn.addEventListener('click', () => copyToClipboard(copyTexts[Number(btn.dataset.idx)], '指标信息已复制'));
       });
@@ -759,11 +768,11 @@ const Wizard = {
       // 智能判定：如果全部指标通过且为自动化模式，自动流转至第3步
       if (res.data.all_passed) {
         if (autoAdvance) {
-          showToast('✓ 运行环境预检全部通过，即将进入第 3 步镜像检测...', 'success', 2200);
-          setTimeout(() => this.goToStep(3, true), 1200);
+          showToast('运行环境预检通过，进入镜像与自启配置...', 'success', 2200);
+          setTimeout(() => this.goToStep(3, true), 900);
         }
       } else {
-        showToast('⚠️ 检测到部分环境指标异常，请使用【安装/修复】按钮解决', 'warning', 4000);
+        showToast('检测到部分环境指标异常，请处理后继续', 'warning', 4000);
       }
     } catch (err) {
       container.innerHTML = `<div style="padding: 20px; color: var(--accent-red);">预检异常: ${err.message}</div>`;
@@ -797,7 +806,7 @@ const Wizard = {
     allFixBtns.forEach(btn => {
       btn.disabled = true;
       if (!btn.dataset.origText) btn.dataset.origText = btn.innerHTML;
-      btn.innerHTML = '⏳ 正在编译安装驱动中...';
+      btn.innerHTML = '正在编译安装驱动中...';
       btn.classList.add('loading');
     });
 
@@ -811,10 +820,10 @@ const Wizard = {
     const modalIcon = document.getElementById('fix-modal-icon');
 
     if (modalTitle) modalTitle.textContent = '正在执行 LoRa 串口驱动与群控通信环境深度自愈修复';
-    if (modalIcon) modalIcon.textContent = '🛠️';
+    if (modalIcon) modalIcon.textContent = '';
     if (progressBar) progressBar.style.width = '10%';
     if (progressPct) progressPct.textContent = '10%';
-    if (progressTxt) progressTxt.textContent = '⏳ 正在连接机器人并初始化修复环境...';
+    if (progressTxt) progressTxt.textContent = '正在连接机器人并初始化修复环境...';
 
     if (modal) modal.style.display = 'flex';
     if (consoleEl) consoleEl.innerHTML = '<div class="log-info">[INFO] 准备开始 LoRa 通信自愈修复，下发指令并监听输出...</div>';
@@ -825,27 +834,27 @@ const Wizard = {
       if (l.includes('step 1') || l.includes('检查 ch341 内核驱动')) {
         progressBar.style.width = '20%';
         progressPct.textContent = '20%';
-        progressTxt.textContent = '🔍 [1/6] 检查与加载 CH341 Linux 内核驱动模块...';
+        progressTxt.textContent = '[1/6] 检查与加载 CH341 Linux 内核驱动模块...';
       } else if (l.includes('step 2') || l.includes('配置 udev') || l.includes('权限')) {
         progressBar.style.width = '35%';
         progressPct.textContent = '35%';
-        progressTxt.textContent = '🛡️ [2/6] 配置 udev 规则并放行 0666 设备读写权限...';
+        progressTxt.textContent = '[2/6] 配置 udev 规则并放行 0666 设备读写权限...';
       } else if (l.includes('step 3') || l.includes('lora_recv_group.yaml')) {
         progressBar.style.width = '50%';
         progressPct.textContent = '50%';
-        progressTxt.textContent = '⚙️ [3/6] 优化 lora_recv_group.yaml 串口稳定参数...';
+        progressTxt.textContent = '[3/6] 优化 lora_recv_group.yaml 串口稳定参数...';
       } else if (l.includes('step 4') || l.includes('热补丁') || l.includes('make.sh')) {
         progressBar.style.width = '70%';
         progressPct.textContent = '70%';
-        progressTxt.textContent = '🔧 [4/6] 注入多端口自适应热补丁并编译 lora_recv_group...';
+        progressTxt.textContent = '[4/6] 注入多端口自适应热补丁并编译 lora_recv_group...';
       } else if (l.includes('step 5') || l.includes('run_bg.sh')) {
         progressBar.style.width = '85%';
         progressPct.textContent = '85%';
-        progressTxt.textContent = '📝 [5/6] 写入自适应多节点扫描 run_bg.sh 启动与守护脚本...';
+        progressTxt.textContent = '[5/6] 写入自适应多节点扫描 run_bg.sh 启动与守护脚本...';
       } else if (l.includes('step 6') || l.includes('拉起 lora')) {
         progressBar.style.width = '95%';
         progressPct.textContent = '95%';
-        progressTxt.textContent = '🚀 [6/6] 校验并守护拉起机载 LoRa 接收程序...';
+        progressTxt.textContent = '[6/6] 校验并守护拉起机载 LoRa 接收程序...';
       }
     };
 
@@ -864,46 +873,45 @@ const Wizard = {
         }, (ok) => {
           allFixBtns.forEach(btn => {
             btn.disabled = false;
-            btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+            btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
             btn.classList.remove('loading');
           });
 
           if (ok) {
             if (progressBar) progressBar.style.width = '100%';
             if (progressPct) progressPct.textContent = '100%';
-            if (progressTxt) progressTxt.textContent = '✅ LoRa 串口与群控通信环境自愈修复成功！';
+            if (progressTxt) progressTxt.textContent = 'LoRa 串口与群控通信环境自愈修复成功';
             if (consoleEl) {
               const banner = document.createElement('div');
               banner.style.cssText = 'margin-top: 10px; padding: 10px; background: rgba(16, 185, 129, 0.2); border: 1px solid #10b981; border-radius: 6px; color: #10b981; font-weight: bold;';
-              banner.textContent = '✅ LoRa 串口驱动与群控通信环境已全部修复并就绪！';
+              banner.textContent = 'LoRa 串口驱动与群控通信环境已修复并就绪。';
               consoleEl.appendChild(banner);
               consoleEl.scrollTop = consoleEl.scrollHeight;
             }
-            showToast('✅ LoRa 通信环境修复完成！', 'success', 3000);
+            showToast('LoRa 通信环境修复完成', 'success', 3000);
             setTimeout(() => {
               this.closeFixModal();
               this.runPrecheck(true);
             }, 1200);
           } else {
-            if (progressTxt) progressTxt.textContent = '❌ 修复遇到问题，请检查日志输出';
-            showToast('❌ 修复遇到问题，请检查终端日志', 'error', 4000);
+            if (progressTxt) progressTxt.textContent = '修复遇到问题，请检查日志输出';
+            showToast('修复遇到问题，请检查终端日志', 'error', 4000);
             this.runPrecheck(false);
           }
         }, () => {
-          // W-5: SSE 断流兜底——复位按钮避免永久 disabled
           allFixBtns.forEach(btn => {
             btn.disabled = false;
-            btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+            btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
             btn.classList.remove('loading');
           });
-          if (progressTxt) progressTxt.textContent = '❌ 日志流连接中断，请重试';
+          if (progressTxt) progressTxt.textContent = '日志流连接中断，请重试';
           showToast('修复日志流中断，请重试', 'error', 4000);
           this.runPrecheck(false);
         });
       } else {
         allFixBtns.forEach(btn => {
           btn.disabled = false;
-          btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+          btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
           btn.classList.remove('loading');
         });
         showToast(`启动修复失败: ${res.msg || '未知错误'}`, 'error');
@@ -911,7 +919,7 @@ const Wizard = {
     } catch (err) {
       allFixBtns.forEach(btn => {
         btn.disabled = false;
-        btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+        btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
         btn.classList.remove('loading');
       });
       showToast(`修复触发异常: ${err.message}`, 'error');
@@ -1003,7 +1011,7 @@ const Wizard = {
     let remotePath = remoteInput ? remoteInput.value.trim() : '';
 
     if (!localPath) {
-      showToast('请点击【📁 浏览本地镜像文件】选取镜像，或输入本机文件完整绝对路径', 'warning');
+      showToast('请点击「浏览」选取镜像，或输入本机文件完整路径', 'warning');
       return;
     }
 
@@ -1047,7 +1055,7 @@ const Wizard = {
         if (consoleEl) {
           const div = document.createElement('div');
           div.className = 'log-info';
-          div.textContent = `[INFO] ✅ 检测到远端已存在完全一致的镜像文件 (${res.remote_path})，无需重复上传，立即自动加载镜像！`;
+          div.textContent = `[INFO] 检测到远端已存在同名同大小镜像文件 (${res.remote_path})，跳过重复上传并自动加载。`;
           consoleEl.appendChild(div);
         }
         setTimeout(() => this.startDockerLoad(true), 500);
@@ -1064,11 +1072,11 @@ const Wizard = {
             clearInterval(this.uploadInterval);
             this.uploadInterval = null;
             this._resetUploadButtons();
-            showToast('镜像上传成功！正在自动执行 Docker 镜像安装 ...', 'success');
+            showToast('镜像上传成功，正在自动执行 docker load...', 'success');
             if (consoleEl) {
               const div = document.createElement('div');
               div.className = 'log-info';
-              div.textContent = `[SUCCESS] ✅ 镜像文件传输完成 (${res.remote_path})，立即自动执行 docker load 安装镜像...`;
+              div.textContent = `[SUCCESS] 镜像文件传输完成 (${res.remote_path})，自动执行 docker load...`;
               consoleEl.appendChild(div);
             }
             if (res.remote_path && remoteInput) {
@@ -1129,7 +1137,7 @@ const Wizard = {
     if (btnLoad) {
       btnLoad.disabled = true;
       btnLoad.classList.add('loading');
-      btnLoad.textContent = '⏳ 正在安装镜像中... (约需 1~3 分钟)';
+      btnLoad.textContent = '正在安装镜像 (1~3分钟)...';
     }
 
     const pBox = document.getElementById('docker-load-progress-box');
@@ -1150,9 +1158,8 @@ const Wizard = {
       if (pText && stage) pText.textContent = stage;
       if (pSub && sub) pSub.textContent = sub;
     };
-    setProgress(15, '⏳ 检查镜像包压缩状态与磁盘空间...', '准备文件解压与 Docker 归档导入...');
+    setProgress(15, '检查镜像包压缩状态与磁盘空间...', '准备文件解压与 Docker 归档导入...');
 
-    // 平滑递增定时器，防止长时间执行造成卡顿感 (最高自然增长至 92%)
     let ticker = setInterval(() => {
       if (currentPct < 92) {
         currentPct += 0.6;
@@ -1176,64 +1183,62 @@ const Wizard = {
             consoleEl.scrollTop = consoleEl.scrollHeight;
           }
 
-          // 根据输出流关键字动态推进阶段进度
           const text = String(line || '');
           if (text.includes('[STEP 1/')) {
-            setProgress(15, '🔍 步骤 1/5: 检查镜像包格式与磁盘...', '检测 GZIP / TAR 压缩状态与 NVMe 剩余空间');
+            setProgress(15, '步骤 1/5: 检查镜像包格式与磁盘...', '检测压缩状态与剩余空间');
           } else if (text.includes('[STEP 2/') || text.includes('解压') || text.includes('pigz') || text.includes('gzip')) {
-            setProgress(35, '📦 步骤 2/5: 正在物理完整解压镜像 TAR 归档...', '利用多核 pigz/gzip 高速解压缩 (预计 30~60 秒)');
+            setProgress(35, '步骤 2/5: 正在解压镜像 TAR 归档...', '高速解压缩 (预计 30~60 秒)');
           } else if (text.includes('解压完成')) {
-            setProgress(50, '✅ TAR 归档解压完成，准备导入 Docker 引擎...', '已落盘，正在调用 docker load 引擎');
+            setProgress(50, 'TAR 解压完成，准备导入 Docker...', '已落盘，正在调用 docker load');
           } else if (text.includes('[STEP 3/') || text.includes('docker load')) {
-            setProgress(65, '⚡ 步骤 3/5: 正在向 Docker 引擎加载镜像层...', '写入 Layer 分层数据与 OCI 格式元数据');
+            setProgress(65, '步骤 3/5: 正在加载镜像层...', '写入镜像层数据与元数据');
           } else if (text.includes('[STEP 4/') || text.includes('准备固化启动容器') || text.includes('以固化参数启动容器') || text.includes('正在自动固化启动容器')) {
-            setProgress(80, '🚀 步骤 4/5: 镜像导入成功，正在自动启动容器 vsis_g1...', '配置宿主网络、共享内存与硬件直通');
+            setProgress(80, '步骤 4/5: 正在自动启动容器 vsis_g1...', '配置网络与硬件直通');
           } else if (text.includes('[STEP 5/') || text.includes('自动编译') || text.includes('正在进入 vsis_g1 容器编译') || text.includes('正在自动执行机载程序编译')) {
-            setProgress(90, '⚙️ 步骤 5/5: 容器已启动，正在自动编译运控与通信程序...', '执行 make.sh / cmake 原生编译生成 aarch64 二进制');
-          } else if (text.includes('[SUCCESS]') || text.includes('🎉')) {
-            setProgress(100, '✅ Docker 镜像导入、程序编译与容器启动全部完成！', '容器已处于运行就绪状态，可进入下一步分配 Robot ID');
+            setProgress(90, '步骤 5/5: 正在编译运控与通信程序...', '执行 make.sh 原生编译');
+          } else if (text.includes('[SUCCESS]') || text.includes('完成')) {
+            setProgress(100, '镜像导入、编译与容器启动完成', '容器已就绪，可分配 Robot ID');
           }
         }, (ok) => {
           if (ticker) clearInterval(ticker);
           if (ok) {
-            setProgress(100, '✅ Docker 镜像导入、编译与启动成功！', '已成功加载镜像并拉起 vsis_g1 容器，请点击【下一步】继续。');
+            setProgress(100, 'Docker 镜像导入、编译与启动成功', '已加载镜像并拉起 vsis_g1 容器，请点击下一步。');
             if (consoleEl) {
               const banner = document.createElement('div');
               banner.className = 'upload-success-badge';
               banner.style.cssText = 'margin-top: 10px; padding: 10px 14px; background: rgba(16, 185, 129, 0.18); border: 1px solid #10b981; border-radius: 6px; color: #10b981; font-weight: 700; font-size: 0.9rem; display: flex; align-items: center; gap: 8px; box-shadow: 0 0 12px rgba(16, 185, 129, 0.2);';
-              banner.innerHTML = '<span>✅</span> <span>Docker 镜像导入、自动编译与容器固化启动成功！请点击【下一步】继续。</span>';
+              banner.textContent = 'Docker 镜像导入、自动编译与容器固化启动成功，请点击【下一步】继续。';
               consoleEl.appendChild(banner);
               consoleEl.scrollTop = consoleEl.scrollHeight;
             }
             if (btnLoad) {
               btnLoad.disabled = false;
               btnLoad.classList.remove('loading');
-              btnLoad.textContent = '✅ 镜像已导入并启动 (可重新执行)';
+              btnLoad.textContent = '镜像已导入并启动';
             }
-            showToast('✅ 镜像导入、自动编译与容器启动成功！', 'success', 3500);
+            showToast('镜像导入与容器启动成功', 'success', 3500);
             this.refreshImagesList();
             this.checkProcessStatus();
             this.autoCheckStep3();
             this.updateStep3ButtonStatus();
           } else {
-            setProgress(currentPct, '❌ 镜像安装遇到异常', '请查看下方控制台详细错误日志');
+            setProgress(currentPct, '镜像安装遇到异常', '请查看下方控制台错误日志');
             if (pBar) pBar.style.background = '#f87171';
             if (btnLoad) {
               btnLoad.disabled = false;
               btnLoad.classList.remove('loading');
-              btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+              btnLoad.textContent = '执行导入并启动';
             }
-            showToast('❌ 镜像导入异常，请查看下方终端输出', 'error');
+            showToast('镜像导入异常，请查看终端输出', 'error');
           }
         }, () => {
-          // W-5: SSE 断流兜底——停 ticker、复位按钮避免永久 disabled
           if (ticker) clearInterval(ticker);
           if (btnLoad) {
             btnLoad.disabled = false;
             btnLoad.classList.remove('loading');
-            btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+            btnLoad.textContent = '执行导入并启动';
           }
-          setProgress(currentPct, '❌ 日志流连接中断', '任务可能仍在后台执行，可稍后刷新查看');
+          setProgress(currentPct, '日志流连接中断', '任务可能仍在后台执行，可稍后刷新查看');
           showToast('docker load 日志流中断，请稍后刷新状态', 'error');
         });
       } else {
@@ -1241,7 +1246,7 @@ const Wizard = {
         if (btnLoad) {
           btnLoad.disabled = false;
           btnLoad.classList.remove('loading');
-          btnLoad.textContent = '⚡ 执行 docker load -i';
+          btnLoad.textContent = '执行导入并启动';
         }
         showToast(`启动失败: ${res?.msg || '未知错误'}`, 'error');
       }
@@ -1250,39 +1255,35 @@ const Wizard = {
       if (btnLoad) {
         btnLoad.disabled = false;
         btnLoad.classList.remove('loading');
-        btnLoad.textContent = '⚡ 执行 docker load -i';
+        btnLoad.textContent = '执行导入并启动';
       }
       showToast(`执行异常: ${err.message}`, 'error');
     }
   },
 
-  // ==========================
-  // Step 4: 固化容器启动与自启动
-  // ==========================
   renderRunningContainers(containers, targetElId = 'wizard-running-containers-list') {
     const listEl = document.getElementById(targetElId);
     if (!listEl) return;
     if (!containers || containers.length === 0) {
-      listEl.innerHTML = '<div style="font-size: 0.8rem; color: var(--text-muted); padding: 4px 0;">⚪ 暂无正在运行中的容器</div>';
+      listEl.innerHTML = '<div style="font-size: 0.8rem; color: var(--text-muted); padding: 4px 0;">暂无运行中的容器</div>';
       return;
     }
     const isWizard = targetElId.includes('wizard');
     let html = '<div style="display: flex; flex-direction: column; gap: 6px;">';
     for (const c of containers) {
-      // W-3: SSH 通道容器项带 is_running 字段，HTTP 通道仅有 status (如 "Up 2 hours")，双通道兼容判定
       const isUp = c.is_running !== undefined ? !!c.is_running : String(c.status || '').toLowerCase().startsWith('up');
       const statusBadge = isUp
-        ? `<span class="container-status-badge running">🟢 运行中</span>`
-        : `<span class="container-status-badge stopped">⚪ ${escapeHtml(c.status || '已停止')}</span>`;
+        ? `<span class="container-status-badge running">运行中</span>`
+        : `<span class="container-status-badge stopped">${escapeHtml(c.status || '已停止')}</span>`;
       const stopBtn = isUp
-        ? `<button type="button" class="btn btn-danger btn-xs btn-stop-container" data-container="${escapeHtml(c.name)}" style="padding: 4px 10px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; cursor: pointer; flex-shrink: 0;" title="停止并关闭该容器">⏹️ 关闭容器</button>`
+        ? `<button type="button" class="btn btn-danger btn-xs btn-stop-container" data-container="${escapeHtml(c.name)}" style="padding: 4px 10px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; cursor: pointer; flex-shrink: 0;" title="停止并关闭该容器">关闭容器</button>`
         : '';
       const portInfo = c.ports ? `<div style="font-size: 0.72rem; color: var(--text-muted); font-family: monospace; word-break: break-all; margin-top: 2px;">端口: ${escapeHtml(c.ports)}</div>` : '';
       html += `
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; background: rgba(0, 0, 0, 0.25); border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.05); gap: 12px;">
           <div style="min-width: 0; flex: 1;">
             <div style="font-weight: 700; font-size: 0.85rem; color: #ffffff; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span>📦 ${escapeHtml(c.name)}</span>
+              <span>${escapeHtml(c.name)}</span>
               <span style="font-size: 0.75rem; color: var(--accent-cyan); font-family: monospace; font-weight: normal; word-break: break-all;">[${escapeHtml(c.image)}]</span>
             </div>
             ${portInfo}
@@ -1335,7 +1336,7 @@ const Wizard = {
     const btn = document.getElementById('btn-write-autostart');
     if (btn) {
       btn.disabled = true;
-      btn.textContent = `⏳ 正在写入 ID [${robotId}] ...`;
+      btn.textContent = `正在写入 ID [${robotId}] ...`;
     }
 
     const appendLog = (msg, isErr = false) => {
@@ -1346,10 +1347,9 @@ const Wizard = {
     showToast(`正在写入 Robot ID [${robotId}] ...`, 'info');
 
     try {
-      // 1. 写入 ID 与自启钩子（此时不直接启动 run_bg，等待容器重启）
       const res = await API.configAutostart(robotId);
       if (!res.success) {
-        appendLog(`[ERROR] ❌ 写入失败: ${res.msg}`, true);
+        appendLog(`[ERROR] 写入失败: ${res.msg}`, true);
         showToast(`写入失败: ${res.msg}`, 'error');
         if (btn) btn.disabled = false;
         this.updateWriteIdButtonText();
@@ -1357,11 +1357,9 @@ const Wizard = {
       }
 
       this.isIdConfigured = true;
-      appendLog(`[SUCCESS] ✅ Robot ID [${robotId}] 写入成功！`);
+      appendLog(`[SUCCESS] Robot ID [${robotId}] 写入成功`);
 
-      // 2. 检查宿主机当前容器状态，若 vsis_g1 已存在/运行，自动重启容器
       const cStatus = await API.getContainerStatus();
-      // W-3: SSH 通道为 running/container_exists，HTTP 通道为 is_container_running + containers 列表，双通道兼容判定
       const dStatus = cStatus.data || {};
       const httpContainers = Array.isArray(dStatus.containers) ? dStatus.containers : [];
       const hasContainer = cStatus.success && cStatus.data && (
@@ -1370,22 +1368,22 @@ const Wizard = {
       );
 
       if (hasContainer) {
-        appendLog(`[INFO] 检测到 vsis_g1 容器已就绪，正在自动重启容器以应用新 ID [${robotId}] ...`);
-        showToast(`已写入 ID [${robotId}]，正在自动重启 vsis_g1 容器...`, 'info');
-        if (btn) btn.textContent = '⏳ 正在重启容器 vsis_g1 ...';
+        appendLog(`[INFO] 检测到 vsis_g1 容器已就绪，正在重启容器以应用新 ID [${robotId}] ...`);
+        showToast(`已写入 ID [${robotId}]，正在重启 vsis_g1 容器...`, 'info');
+        if (btn) btn.textContent = '正在重启容器 vsis_g1 ...';
 
         const restartRes = await API.restartContainer('vsis_g1');
         if (restartRes.success) {
-          appendLog(`[SUCCESS] ✅ 容器 vsis_g1 已重启，新 ID [${robotId}] 已应用生效！`);
-          appendLog(`[INFO] 💡 镜像与自启配置已就绪，请点击【下一步】进行机器码与 License 授权。`);
-          showToast(`🎉 Robot ID [${robotId}] 已写入，容器已重启就绪！`, 'success');
+          appendLog(`[SUCCESS] 容器 vsis_g1 已重启，新 ID [${robotId}] 已应用生效`);
+          appendLog(`[INFO] 镜像与自启配置已就绪，请点击【下一步】进行机器码与 License 授权。`);
+          showToast(`Robot ID [${robotId}] 已写入，容器已重启就绪`, 'success');
         } else {
-          appendLog(`[ERROR] ❌ 重启容器失败: ${restartRes.msg}`, true);
+          appendLog(`[ERROR] 重启容器失败: ${restartRes.msg}`, true);
           showToast(`重启容器失败: ${restartRes.msg}`, 'error');
         }
       } else {
-        appendLog(`[INFO] Robot ID [${robotId}] 与开机自启配置已写入成功！请点击【下一步】完成机器码与 License 授权。`);
-        showToast(`✅ Robot ID [${robotId}] 配置完成！请进入下一步`, 'success');
+        appendLog(`[INFO] Robot ID [${robotId}] 与开机自启配置已写入成功，请点击【下一步】继续。`);
+        showToast(`Robot ID [${robotId}] 配置完成`, 'success');
       }
       if (btn) btn.disabled = false;
       this.updateWriteIdButtonText();
@@ -1409,17 +1407,17 @@ const Wizard = {
     try {
       const res = await API.stopContainer(containerName);
       if (res.success) {
-        showToast(`✅ ${res.msg}`, 'success');
-        this.appendStep3Log(`[SUCCESS] ✅ 容器 [${containerName}] 已成功关闭`);
+        showToast(`${res.msg}`, 'success');
+        this.appendStep3Log(`[SUCCESS] 容器 [${containerName}] 已成功关闭`);
         await this.refreshImagesList();
         await this.checkProcessStatus();
       } else {
         showToast(`关闭失败: ${res.msg}`, 'error');
-        this.appendStep3Log(`[ERROR] ❌ 关闭容器失败: ${res.msg}`, true);
+        this.appendStep3Log(`[ERROR] 关闭容器失败: ${res.msg}`, true);
       }
     } catch (err) {
       showToast(`关闭容器异常: ${err.message}`, 'error');
-      this.appendStep3Log(`[ERROR] ❌ 关闭容器异常: ${err.message}`, true);
+      this.appendStep3Log(`[ERROR] 关闭容器异常: ${err.message}`, true);
     }
   },
 
@@ -1441,34 +1439,29 @@ const Wizard = {
         if (dotEl) { dotEl.style.background = '#94a3b8'; dotEl.className = 'pulse-dot'; }
         if (textEl) textEl.textContent = '未连接';
         if (badgeEl) { badgeEl.style.borderColor = 'rgba(255,255,255,0.1)'; badgeEl.style.background = 'rgba(255,255,255,0.05)'; }
-        if (step4Ctrl) { step4Ctrl.className = 'container-status-badge stopped'; step4Ctrl.textContent = '🦾 运控: 待就绪'; }
-        if (step4Lora) { step4Lora.className = 'container-status-badge stopped'; step4Lora.textContent = '📡 LoRa: 待就绪'; }
+        if (step4Ctrl) { step4Ctrl.className = 'container-status-badge stopped'; step4Ctrl.textContent = '运控: 待就绪'; }
+        if (step4Lora) { step4Lora.className = 'container-status-badge stopped'; step4Lora.textContent = 'HTTP 服务: 待就绪'; }
         return;
       }
 
+      const httpOn = res.http_agent_running !== undefined ? !!res.http_agent_running : (!!res.http_used || !!res.lora_recv_running);
       if (step4Ctrl) {
         step4Ctrl.className = res.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
-        step4Ctrl.textContent = res.g1_ctrl_running ? '🦾 运控: 运行中' : '🦾 运控: 未运行';
+        step4Ctrl.textContent = res.g1_ctrl_running ? '运控: 运行中' : '运控: 未运行';
       }
       if (step4Lora) {
-        step4Lora.className = res.lora_recv_running ? 'container-status-badge running' : 'container-status-badge stopped';
-        step4Lora.textContent = res.lora_recv_running ? '📡 LoRa: 运行中' : '📡 LoRa: 未运行';
+        step4Lora.className = httpOn ? 'container-status-badge running' : 'container-status-badge stopped';
+        step4Lora.textContent = httpOn ? 'HTTP 服务: 运行中' : 'HTTP 服务: 未运行';
       }
 
       if (dotEl && textEl && badgeEl) {
-        if (res.all_running) {
+        if (res.all_running || res.g1_ctrl_running) {
           dotEl.style.background = '#34d399';
           dotEl.className = 'pulse-dot active';
           textEl.textContent = '运行中';
           badgeEl.style.borderColor = 'rgba(52, 211, 153, 0.4)';
           badgeEl.style.background = 'rgba(16, 185, 129, 0.12)';
-        } else if (res.g1_ctrl_running && !res.lora_recv_running) {
-          dotEl.style.background = '#fbbf24';
-          dotEl.className = 'pulse-dot active';
-          textEl.textContent = '仅运控';
-          badgeEl.style.borderColor = 'rgba(251, 191, 36, 0.4)';
-          badgeEl.style.background = 'rgba(245, 158, 11, 0.12)';
-        } else if (!res.g1_ctrl_running && res.lora_recv_running) {
+        } else if (httpOn) {
           dotEl.style.background = '#fbbf24';
           dotEl.className = 'pulse-dot active';
           textEl.textContent = '仅通信';
@@ -1486,7 +1479,7 @@ const Wizard = {
   },
 
   // --- 一键修复与任务执行实时流式弹窗控制器 ---
-  openFixModal(title = '正在执行任务', icon = '🛠️') {
+  openFixModal(title = '正在执行任务', icon = '') {
     const modal = document.getElementById('fix-stream-modal');
     const titleEl = document.getElementById('fix-modal-title');
     const iconEl = document.getElementById('fix-modal-icon');
@@ -1497,13 +1490,13 @@ const Wizard = {
 
     if (titleEl) titleEl.textContent = title;
     if (iconEl) iconEl.textContent = icon;
-    if (consoleEl) consoleEl.innerHTML = '<div class="log-info">正在建立安全会话并下发启动指令...</div>';
+    if (consoleEl) consoleEl.innerHTML = '<div class="log-info">正在建立会话并下发启动指令...</div>';
     if (pBar) {
       pBar.style.width = '10%';
       pBar.style.background = 'linear-gradient(90deg, #00d2ff, #00ff88)';
     }
     if (pPct) pPct.textContent = '10%';
-    if (pText) pText.textContent = '⏳ 正在初始化运行环境...';
+    if (pText) pText.textContent = '正在初始化运行环境...';
 
     if (modal) {
       modal.style.display = 'flex';
@@ -1526,7 +1519,7 @@ const Wizard = {
     const consoleEl = document.getElementById('fix-stream-console');
     if (!consoleEl) return;
     const div = document.createElement('div');
-    div.className = isErr ? 'log-error' : (line.includes('✅') || line.includes('SUCCESS') || line.includes('🎉') ? 'log-success' : 'log-info');
+    div.className = isErr ? 'log-error' : (line.includes('SUCCESS') || line.includes('成功') || line.includes('完成') ? 'log-success' : 'log-info');
     div.textContent = line;
     consoleEl.appendChild(div);
     consoleEl.scrollTop = consoleEl.scrollHeight;
@@ -1541,10 +1534,10 @@ const Wizard = {
 
   async startRobotProcesses() {
     const btnStart = document.getElementById('wizard-btn-start-process');
-    this.openFixModal('正在拉起机载运控主程序与 LoRa 接收服务 (run_bg.sh)', '🚀');
+    this.openFixModal('正在启动机载运控与服务', '');
     if (btnStart) {
       btnStart.disabled = true;
-      btnStart.textContent = '⏳ 正在启动机载程序...';
+      btnStart.textContent = '正在启动...';
     }
 
     try {
@@ -1552,8 +1545,6 @@ const Wizard = {
       if (res && res.success && res.task_id) {
         API.listenStream(res.task_id, (line, isErr) => {
           this.appendFixModalLog(line, isErr);
-
-          // 依据真实运控主程序与 LoRa 运行日志解析真实进度百分比与当前步骤
           const match = line.match(/\[PROGRESS\s+(\d+)%\]\s*(.*)/i);
           if (match) {
             const pct = parseInt(match[1], 10);
@@ -1563,31 +1554,39 @@ const Wizard = {
         }, async (ok) => {
           if (btnStart) {
             btnStart.disabled = false;
-            btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+            btnStart.textContent = '启动机载程序';
           }
           if (ok) {
-            this.updateFixModalProgress(100, '🎉 机载运控 (g1_ctrl_vsis) 与 LoRa 接收服务已全面就绪！');
-            showToast('✅ 机载运控与 LoRa 程序已全部成功启动！', 'success', 3000);
-            setTimeout(() => this.closeFixModal(), 1800);
+            this.updateFixModalProgress(100, '机载运控服务已就绪');
+            showToast('机载程序已启动', 'success', 3000);
+            setTimeout(() => this.closeFixModal(), 1500);
           } else {
-            this.updateFixModalProgress(100, '⚠️ 启动未在超时内就绪');
+            this.updateFixModalProgress(100, '启动未在超时内就绪');
             showToast('机载程序已下发，请在日志中查看详细状态', 'warning', 4000);
           }
           await this.checkProcessStatus();
         }, () => {
-          // W-5: SSE 断流兜底——复位按钮避免永久 disabled
           if (btnStart) {
             btnStart.disabled = false;
-            btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+            btnStart.textContent = '启动机载程序';
           }
           this.appendFixModalLog('[ERROR] 启动日志流中断，请检查连接后重试', true);
           showToast('启动日志流中断，请检查连接后重试', 'error');
           this.checkProcessStatus();
         });
+      } else if (res && res.success) {
+        this.appendFixModalLog(`[SUCCESS] ${res.msg || '机载程序启动指令已发送'}`, false);
+        this.updateFixModalProgress(100, '机载程序启动成功');
+        if (btnStart) {
+          btnStart.disabled = false;
+          btnStart.textContent = '启动机载程序';
+        }
+        await this.checkProcessStatus();
+        setTimeout(() => this.closeFixModal(), 1200);
       } else {
         if (btnStart) {
           btnStart.disabled = false;
-          btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+          btnStart.textContent = '启动机载程序';
         }
         this.appendFixModalLog(`[ERROR] 启动请求失败: ${res?.msg || '未知错误'}`, true);
         showToast(`启动失败: ${res?.msg || '未知错误'}`, 'error');
@@ -1595,7 +1594,7 @@ const Wizard = {
     } catch (err) {
       if (btnStart) {
         btnStart.disabled = false;
-        btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+        btnStart.textContent = '启动机载程序';
       }
       this.appendFixModalLog(`[ERROR] 请求异常: ${err.message}`, true);
       showToast(`请求异常: ${err.message}`, 'error');
@@ -1603,12 +1602,12 @@ const Wizard = {
   },
 
   async stopRobotProcesses() {
-    if (!confirm('确定要停止机器人机载跳舞运控与 LoRa 接收进程 (pkill) 吗？')) return;
-    showToast('正在停止机载运控与 LoRa 进程...', 'info');
+    if (!confirm('确定要停止机器人机载运控与相关服务进程吗？')) return;
+    showToast('正在停止机载进程...', 'info');
     try {
       const res = await API.stopRobotProcesses();
       if (res && res.success) {
-        showToast('⚠️ 机器人机载运控与 LoRa 接收进程已停止', 'info');
+        showToast('机载运控进程已停止', 'info');
         setTimeout(() => this.checkProcessStatus(), 1000);
       } else {
         showToast(`停止失败: ${res?.msg || '未知错误'}`, 'error');
@@ -1625,14 +1624,13 @@ const Wizard = {
       if (res && res.success && res.task_id) {
         API.listenStream(res.task_id, (line) => console.log(line), async (ok) => {
           if (ok) {
-            showToast('✅ 机器人环境巡检与权限修复已完成', 'success');
+            showToast('机器人环境巡检与权限修复已完成', 'success');
             await this.refreshImagesList();
             await this.checkProcessStatus();
           } else {
             showToast('环境巡检发现警告，请查看日志', 'warning');
           }
         }, () => {
-          // W-5: SSE 断流兜底
           showToast('环境巡检日志流中断，请重试', 'error');
         });
       }
@@ -1717,10 +1715,9 @@ const Wizard = {
       resBox.innerHTML = `
         <div class="diag-alert danger" style="align-items: center;">
           <div style="flex: 1;">${escapeHtml(msgText)}</div>
-          <button class="btn-copy-mini" type="button">📋 复制错误</button>
+          <button class="btn-copy-mini" type="button">复制错误</button>
         </div>
       `;
-      // W-6: 复制按钮改为事件绑定，消除 onclick 属性内 JSON.stringify 的注入面
       const copyBtn = resBox.querySelector('.btn-copy-mini');
       if (copyBtn) copyBtn.addEventListener('click', () => copyToClipboard(msgText, '错误信息已复制'));
       return;
@@ -1731,7 +1728,7 @@ const Wizard = {
 
     resBox.innerHTML = `
       <div style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); padding: 8px 10px; border-radius: 6px; color: #38bdf8; font-weight: 600; font-size: 0.78rem; margin-bottom: 8px;">
-        <span>📄 License 文件已载入，正在写入机器人并生效校验...</span>
+        <span>License 文件已载入，正在写入机器人并生效校验...</span>
       </div>
       <div style="font-size: 0.76rem; line-height: 1.5; margin-bottom: 6px; padding: 6px 10px; background: rgba(0,0,0,0.3); border-radius: 6px; border: 1px solid rgba(255,255,255,0.06); user-select: text;">
         <div><b>客户:</b> ${escapeHtml(p.customer || '商业客户')} | <b>机型:</b> ${escapeHtml(p.model || 'G1')} | <b>有效期:</b> <span style="color: var(--accent-cyan); font-weight: 600;">${escapeHtml(p.expire_date || '永久授权')}</span></div>
@@ -1753,7 +1750,7 @@ const Wizard = {
     const btn = document.getElementById('btn-deploy-license');
     if (btn) {
       btn.disabled = true;
-      btn.textContent = '⏳ 正在部署 License...';
+      btn.textContent = '正在部署 License...';
     }
 
     showToast('正在写入 License 并校验授权...', 'info');
@@ -1761,7 +1758,7 @@ const Wizard = {
       const res = await API.deployLicense(this.lastLicenseContent);
       const resBox = document.getElementById('license-verify-result');
       if (res.success) {
-        showToast('✓ License 部署成功！正在拉起机载程序并校验运控与 LoRa 状态...', 'success', 2500);
+        showToast('License 部署成功，正在拉起机载程序...', 'success', 2500);
         if (resBox && res.log_snippet) {
           const logCard = document.createElement('div');
           logCard.className = 'diag-alert success';
@@ -1769,47 +1766,44 @@ const Wizard = {
           logCard.style.padding = '8px 10px';
           logCard.innerHTML = `
             <div style="flex: 1;">
-              <div style="font-size: 0.76rem;"><b>✅ 授权生效:</b> ${escapeHtml(res.msg)}</div>
+              <div style="font-size: 0.76rem;"><b>授权生效:</b> ${escapeHtml(res.msg)}</div>
               <div style="font-size: 0.7rem; color: #a7f3d0; margin-top: 2px; font-family: monospace; white-space: pre-wrap; max-height: 50px; overflow-y: auto;">${escapeHtml(res.log_snippet)}</div>
             </div>
-            <button class="btn-copy-mini" type="button">📋 复制</button>
+            <button class="btn-copy-mini" type="button">复制</button>
           `;
-          // W-6: 复制按钮改为事件绑定，消除 onclick 属性注入面
           const copyBtn = logCard.querySelector('.btn-copy-mini');
           if (copyBtn) copyBtn.addEventListener('click', () => copyToClipboard(String(res.log_snippet), '主控验证日志已复制'));
           resBox.appendChild(logCard);
         }
 
-        // 授权成功后，自动执行 run_bg.sh 并展示执行进度条，等待 lora 和运控完全启动成功后再进入下一步
         await this.startStep5ProcessesWithProgress(autoAdvance);
       } else {
-        showToast(`❌ 机器端校验失败: ${res.msg}`, 'error');
+        showToast(`机器端校验失败: ${res.msg}`, 'error');
         if (resBox && res.log_snippet) {
           const logCard = document.createElement('div');
           logCard.className = 'diag-alert danger';
           logCard.style.marginTop = '12px';
           logCard.innerHTML = `
             <div style="flex: 1;">
-              <div><b>❌ 校验失败:</b> ${escapeHtml(res.msg)}</div>
+              <div><b>校验失败:</b> ${escapeHtml(res.msg)}</div>
               <div style="font-size: 0.76rem; color: #fca5a5; margin-top: 4px; font-family: monospace; white-space: pre-wrap; max-height: 100px; overflow-y: auto;">${escapeHtml(res.log_snippet)}</div>
             </div>
-            <button class="btn-copy-error" type="button">📋 复制报错日志</button>
+            <button class="btn-copy-error" type="button">复制报错日志</button>
           `;
-          // W-6: 复制按钮改为事件绑定，消除 onclick 属性注入面
           const copyBtn = logCard.querySelector('.btn-copy-error');
           if (copyBtn) copyBtn.addEventListener('click', () => copyToClipboard(String(res.log_snippet), '错误日志已复制'));
           resBox.appendChild(logCard);
         }
         if (btn) {
           btn.disabled = false;
-          btn.textContent = '🚀 重新部署 License 至机器人';
+          btn.textContent = '重新部署 License';
         }
       }
     } catch (err) {
       showToast(`部署 License 异常: ${err.message}`, 'error');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '🚀 重新部署 License 至机器人';
+        btn.textContent = '重新部署 License';
       }
     }
   },
@@ -1835,14 +1829,47 @@ const Wizard = {
       if (pSub && sub) pSub.textContent = sub;
     };
 
-    setProgress(15, '🚀 正在拉起机载运控与通信服务...', '正在启动机载服务并实时监听运行日志...');
+    const syncAfterStart = async (ok) => {
+      const status = await API.getRobotProcessStatus();
+      const httpOn = status?.http_agent_running !== undefined ? !!status.http_agent_running : (!!status?.http_used || !!status?.lora_recv_running);
+      if (ctrlBadge) {
+        ctrlBadge.className = status?.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
+        ctrlBadge.textContent = status?.g1_ctrl_running ? '运控: 运行中' : '运控: 未运行';
+      }
+      if (loraBadge) {
+        loraBadge.className = httpOn ? 'container-status-badge running' : 'container-status-badge stopped';
+        loraBadge.textContent = httpOn ? 'HTTP 服务: 运行中' : 'HTTP 服务: 未运行';
+      }
+
+      if (ok && (status?.all_running || status?.g1_ctrl_running)) {
+        setProgress(100, '机载程序启动成功', '环境校验通过，即将进入部署就绪...');
+        showToast('机载程序已启动', 'success', 3000);
+      } else {
+        setProgress(100, '机载服务启动指令已完成', '可点击下一步进入控制台。');
+        showToast('机载程序已拉起', 'info', 3000);
+      }
+      await this.checkProcessStatus();
+      if (window.App) {
+        if (typeof App.runStartupCheck === 'function') App.runStartupCheck();
+        if (typeof App.refreshLicenseStatus === 'function') App.refreshLicenseStatus();
+      }
+      if (window.TabImage && typeof TabImage.checkProcessStatus === 'function') {
+        TabImage.checkProcessStatus();
+      }
+      if (window.TabLicense && typeof TabLicense.fetchMachineId === 'function') {
+        TabLicense.fetchMachineId();
+      }
+      if (autoAdvance) {
+        setTimeout(() => this.goToStep(5, true), 1000);
+      }
+    };
+
+    setProgress(15, '正在启动机载运控服务...', '正在启动机载服务...');
 
     try {
-      // 1. 发起 startRobotProcesses 流式监听
       const res = await API.startRobotProcesses();
       if (res && res.success && res.task_id) {
-        API.listenStream(res.task_id, (line, isErr) => {
-          // 解析真实运控日志中的进度标签
+        API.listenStream(res.task_id, (line) => {
           const match = line.match(/\[PROGRESS\s+(\d+)%\]\s*(.*)/i);
           if (match) {
             const pct = parseInt(match[1], 10);
@@ -1851,62 +1878,21 @@ const Wizard = {
           } else if (line.includes('[运控日志]')) {
             const clean = line.replace('[运控日志]', '').trim();
             if (clean) setProgress(undefined, null, `[运控] ${clean}`);
-          } else if (line.includes('[LoRa日志]')) {
-            const clean = line.replace('[LoRa日志]', '').trim();
-            if (clean) setProgress(undefined, null, `[LoRa] ${clean}`);
           }
         }, async (ok) => {
-          const status = await API.getRobotProcessStatus();
-          if (ctrlBadge) {
-            ctrlBadge.className = status?.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
-            ctrlBadge.textContent = status?.g1_ctrl_running ? '🦾 运行中' : '🦾 未运行';
-          }
-          if (loraBadge) {
-            loraBadge.className = status?.lora_recv_running ? 'container-status-badge running' : 'container-status-badge stopped';
-            loraBadge.textContent = status?.lora_recv_running ? '📡 运行中' : '📡 未运行';
-          }
-
-          if (ok && status?.all_running) {
-            setProgress(100, '🎉 机载程序启动成功！', '商业化环境全流程校验通过，即将进入测试联调...');
-            showToast('🎉 机载程序已启动，自动进入第 5 步！', 'success', 3000);
-            await this.checkProcessStatus();
-
-            // 刷新全站授权与进程状态
-            if (window.App) {
-              if (typeof App.runStartupCheck === 'function') App.runStartupCheck();
-              if (typeof App.refreshLicenseStatus === 'function') App.refreshLicenseStatus();
-            }
-            if (window.TabImage && typeof TabImage.checkProcessStatus === 'function') {
-              TabImage.checkProcessStatus();
-            }
-            if (window.TabLicense && typeof TabLicense.fetchMachineId === 'function') {
-              TabLicense.fetchMachineId();
-            }
-            if (window.TabDanceUpdate && typeof TabDanceUpdate.loadDances === 'function') {
-              TabDanceUpdate.loadDances();
-            }
-
-            if (autoAdvance) {
-              setTimeout(() => this.goToStep(5, true), 1200);
-            }
-          } else {
-            setProgress(100, '⚠️ 机载服务启动指令已完成', '双进程已在后台启动，可点击下一步进入联调测试。');
-            showToast('机载程序已拉起，正在后台稳定运行', 'info', 3000);
-            if (autoAdvance) {
-              setTimeout(() => this.goToStep(5, true), 1500);
-            }
-          }
+          await syncAfterStart(ok);
         }, () => {
-          // W-5: SSE 断流兜底
-          setProgress(100, '⚠️ 启动日志流中断', '任务可能仍在后台执行，可稍后刷新状态查看。');
+          setProgress(100, '启动日志流中断', '任务可能仍在后台执行，可稍后刷新状态查看。');
           showToast('机载程序启动日志流中断，可稍后刷新查看', 'warning');
         });
+      } else if (res && res.success) {
+        await syncAfterStart(true);
       } else {
-        setProgress(100, '❌ 启动请求失败', res?.msg || '未知错误');
+        setProgress(100, '启动请求失败', res?.msg || '未知错误');
         showToast(`启动失败: ${res?.msg || '未知错误'}`, 'error');
       }
     } catch (e) {
-      setProgress(100, '❌ 启动异常', e.message || e);
+      setProgress(100, '启动异常', e.message || e);
       showToast(`启动异常: ${e.message}`, 'error');
     }
   },
@@ -1918,7 +1904,7 @@ const Wizard = {
         ? RobotControl.getTargetsMap() : null;
       const res = await API.sendHttpCommand(target, cmd, '', null, tmap);
       if (res.success) {
-        showToast('✅ 指令发送成功', 'success', 2500);
+        showToast('指令发送成功', 'success', 2500);
       } else {
         showToast(`指令发送失败: ${res.msg || '请检查连接'}`, 'warning', 3500);
       }
@@ -1940,7 +1926,7 @@ const Wizard = {
       const res = await API.startupCheck();
       const ready = !!(
         res && res.connected && !res.first_time && res.has_license && res.license_valid
-        && res.is_container_running && res.is_ctrl_running && res.is_lora_running
+        && res.is_container_running && res.is_ctrl_running
       );
       banner.style.display = ready ? 'flex' : 'none';
     } catch (_) {
@@ -1953,7 +1939,7 @@ const Wizard = {
     if (modal) {
       modal.classList.add('active');
       modal.style.display = 'flex';
-      this.goToStep(step, false);
+      this.goToStep(step, step === 1);
       this.checkAlreadyDeployedBanner();
     }
   },

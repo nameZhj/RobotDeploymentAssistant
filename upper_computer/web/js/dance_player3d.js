@@ -909,7 +909,7 @@ class DancePlayer3D {
   updatePlayBtnState() {
     const btn = document.getElementById('btn-dance-play');
     if (btn) {
-      btn.innerHTML = this.isPlaying ? '⏸️ 暂停' : '▶️ 播放';
+      btn.innerHTML = this.isPlaying ? '暂停' : '播放';
     }
   }
 

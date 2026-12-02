@@ -623,7 +623,7 @@ function copyToClipboard(text, notifyText = '已复制到剪贴板！') {
 
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(str).then(() => {
-      showToast(`✓ ${notifyText}`, 'success', 2000, false);
+      showToast(`${notifyText}`, 'success', 2000, false);
     }).catch(() => fallbackCopy(str, notifyText));
   } else {
     fallbackCopy(str, notifyText);
@@ -640,7 +640,7 @@ function copyToClipboard(text, notifyText = '已复制到剪贴板！') {
     ta.select();
     try {
       document.execCommand('copy');
-      showToast(`✓ ${notice}`, 'success', 2000, false);
+      showToast(`${notice}`, 'success', 2000, false);
     } catch (e) {
       showToast('复制失败，请手动选择复制', 'error');
     }
@@ -660,20 +660,13 @@ function showToast(msg, type = 'info', duration = 3500, showCopyBtn = true) {
 
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
-  let icon = 'ℹ️';
-  if (type === 'success') icon = '✅';
-  if (type === 'error') icon = '❌';
-  if (type === 'warning') icon = '⚠️';
 
   // W-6: 改为 DOM 构建 + textContent，消息内容（常含服务端返回文本）不再经 innerHTML 插入，
   // 同时消除原 onclick 属性内 JSON.stringify 的属性注入面。
   const body = document.createElement('div');
   body.className = 'toast-msg-body';
-  const iconSpan = document.createElement('span');
-  iconSpan.textContent = icon;
   const msgSpan = document.createElement('span');
   msgSpan.textContent = msg;
-  body.appendChild(iconSpan);
   body.appendChild(msgSpan);
   toast.appendChild(body);
 
@@ -681,7 +674,7 @@ function showToast(msg, type = 'info', duration = 3500, showCopyBtn = true) {
     const copyBtn = document.createElement('button');
     copyBtn.className = 'toast-copy-btn';
     copyBtn.title = '复制此消息';
-    copyBtn.textContent = '📋 复制';
+    copyBtn.textContent = '复制';
     copyBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       copyToClipboard(String(msg), '消息内容已复制');

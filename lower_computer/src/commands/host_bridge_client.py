@@ -97,3 +97,7 @@ class HostBridgeClient:
             payload={"action": action, "container_name": container_name},
             timeout_s=18.0,
         )
+
+    def docker_logs(self, container_name: str = "vsis_g1", lines: int = 200) -> Dict[str, Any]:
+        q = urlparse_lib.urlencode({"container": container_name or "vsis_g1", "lines": int(lines)})
+        return self._call("GET", f"/internal/docker/logs?{q}", timeout_s=12.0)

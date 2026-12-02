@@ -6,13 +6,12 @@
       <div class="card-header"
         style="border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 12px; margin-bottom: 14px;">
         <div class="card-title" style="display: flex; align-items: center; gap: 8px;">
-          <span id="fix-modal-icon">🛠️</span>
+          <span id="fix-modal-icon" style="display: none;"></span>
           <span id="fix-modal-title">正在执行机器人端驱动编译与修复</span>
         </div>
         <div style="display: flex; gap: 8px;">
           <button class="btn btn-secondary btn-sm"
-            onclick="copyToClipboard(document.getElementById('fix-stream-console')?.innerText, '任务执行日志已复制')">📋
-            复制日志</button>
+            onclick="copyToClipboard(document.getElementById('fix-stream-console')?.innerText, '任务执行日志已复制')">复制日志</button>
           <button class="btn btn-secondary btn-sm" id="btn-close-fix-modal" onclick="Wizard.closeFixModal()">关闭</button>
         </div>
       </div>
@@ -22,7 +21,7 @@
         style="margin-bottom: 14px; background: rgba(0,0,0,0.3); padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06);">
         <div
           style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.82rem;">
-          <span id="fix-step-status-text" style="color: var(--accent-cyan); font-weight: 600;">⏳ 正在初始化编译环境...</span>
+          <span id="fix-step-status-text" style="color: var(--accent-cyan); font-weight: 600;">正在初始化编译环境...</span>
           <span id="fix-step-percent" style="font-family: monospace; font-weight: 700; color: #ffffff;">10%</span>
         </div>
         <div class="progress-bar-wrap"
@@ -45,7 +44,6 @@
     <div class="custom-modal-container">
       <div class="custom-modal-header">
         <div class="custom-modal-title">
-          <span class="icon">🤖</span>
           <span>添加机器人</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
@@ -65,11 +63,11 @@
         <div class="modal-field-group">
           <label class="modal-label" for="input-new-robot-id">
             <span>机器人 ID (唯一标识):</span>
-            <span class="label-hint">与下位机一致（如 A、R1）</span>
+            <span class="label-hint">与下位机一致</span>
           </label>
           <div class="modal-input-wrapper">
             <input type="text" id="input-new-robot-id" class="form-input modal-input"
-              placeholder="输入 ID (如 A, B, R1, G1_02...)" maxlength="20" autocomplete="off">
+              placeholder="如 A、B、R1" maxlength="20" autocomplete="off">
           </div>
           <div id="add-robot-id-error" class="field-error-hint"></div>
           <div class="modal-quick-suggestions">
@@ -87,10 +85,10 @@
           </label>
           <div class="modal-input-wrapper" style="display: flex; gap: 8px;">
             <input type="text" id="input-new-robot-ip" class="form-input modal-input"
-              placeholder="输入设备局域网地址（推荐先扫描发现）" value="" autocomplete="off" style="flex: 2;">
+              placeholder="输入机器人 IP" value="" autocomplete="off" style="flex: 2;">
             <input type="number" id="input-new-robot-port" class="form-input modal-input"
               value="8090" min="80" max="65535" style="width: 92px; flex: 0 0 92px;">
-            <button class="btn btn-primary" id="btn-submit-add-robot">✓ 确认添加</button>
+            <button class="btn btn-primary" id="btn-submit-add-robot">确认添加</button>
           </div>
         </div>
 
@@ -107,7 +105,6 @@
     <div class="custom-modal-container" style="max-width: 440px;">
       <div class="custom-modal-header">
         <div class="custom-modal-title">
-          <span class="icon">⚠️</span>
           <span>危险操作确认</span>
         </div>
         <button class="custom-modal-close" id="btn-close-passive-modal" title="关闭 (Esc)">✕</button>

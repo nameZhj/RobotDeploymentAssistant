@@ -46,26 +46,25 @@ class SystemOpsService:
         lic = self.reader.read_license_summary()
         reg = self.reader.read_dance_registry()
         mid = self.reader.read_machine_id_digest()
+        proc = self.get_process_status()
         ch341_exists = Path("/dev/ttyCH341USB0").exists()
         deploy_ok = self.cfg.deploy_root.exists()
+        g1_on = bool(proc.get("g1_ctrl_running"))
         items = {
+            "http_service": {"name": "Wi-Fi HTTP 服务", "status": "ok", "version": ":8090", "msg": "无线局域网控制通道在线", "can_fix": False},
+            "g1_ctrl": {"name": "运控主程序 (g1_ctrl)", "status": "ok" if g1_on else "warning", "version": "运行中" if g1_on else "未运行", "msg": "机载运控进程状态", "can_fix": False},
             "robot_id": {"name": "机器人唯一 ID", "status": "ok" if rid["configured"] else "warning", "version": rid["robot_id"], "msg": f"来源: {rid['source']}", "can_fix": False},
             "license": {"name": "商业授权 License", "status": "ok" if lic["present"] else "warning", "version": f"{lic.get('dance_count', len(lic.get('dances', [])))} 项授权" if lic["present"] else "未部署", "msg": lic.get("customer") or lic.get("reason", ""), "can_fix": False},
             "dance_registry": {"name": "机载动作映射表", "status": "ok" if reg["available"] else "warning", "version": f"{reg['total_count']} 项", "msg": reg.get("source", ""), "can_fix": False},
-            "serial_ch341": {"name": "机载 LoRa 配网串口", "status": "ok" if ch341_exists else "info", "optional": True, "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到（可选）", "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（可选：不影响 Wi-Fi HTTP 控制）", "can_fix": not ch341_exists},
+            "serial_ch341": {"name": "机载 LoRa 配网串口", "status": "ok" if ch341_exists else "info", "optional": True, "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到（可选）", "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（不影响 Wi-Fi HTTP 控制）", "can_fix": False},
             "deploy_root": {"name": "机载部署根目录", "status": "ok" if deploy_ok else "error", "version": str(self.cfg.deploy_root), "msg": "部署目录就绪" if deploy_ok else "未找到机载部署目录", "can_fix": False},
         }
         return {
             "ok": True,
             "all_passed": all(v["status"] == "ok" for v in items.values() if not v.get("optional")),
-            "items": items,
-            "robot_id": rid,
-            "license": lic,
-            "dance_registry_available": reg["available"],
-            "dance_count": reg["total_count"],
-            "machine_id": mid,
-            "tty_ch341_present": ch341_exists,
-            "deploy_root_exists": deploy_ok,
+            "items": items, "robot_id": rid, "license": lic,
+            "dance_registry_available": reg["available"], "dance_count": reg["total_count"],
+            "machine_id": mid, "tty_ch341_present": ch341_exists, "deploy_root_exists": deploy_ok,
         }
 
     def configure_robot_id_and_autostart(self, robot_id: str, write_autostart: bool = True) -> Dict[str, Any]:
@@ -176,14 +175,14 @@ class SystemOpsService:
         rc, out, _ = self._shell("ps -ef", 3.0)
         for name in targets:
             status_map[name] = (rc == 0 and name in out)
-        g1_on = status_map["g1_ctrl_vsis"]
-        lora_on = status_map["lora_recv_group"]
+        g1_on, lora_on = status_map["g1_ctrl_vsis"], status_map["lora_recv_group"]
         return {
             "ok": True,
             "processes": status_map,
             "g1_ctrl_running": g1_on,
             "lora_recv_running": lora_on,
-            "all_running": g1_on and lora_on,
+            "http_agent_running": True,
+            "all_running": g1_on,
         }
 
     def get_docker_status(self) -> Dict[str, Any]:
@@ -256,7 +255,11 @@ class SystemOpsService:
             cname = (container or "vsis_g1").strip()
             if not _VALID_CONTAINER_RE.match(cname):
                 return {"ok": False, "log_type": lt, "target_container": cname, "lines": [], "raw_text": "", "message": f"非法容器名: {container}"}
-            rc, out, err_s = self._shell(f"docker logs --tail {n} {cname} 2>&1", 6.0)
+            if self._bridge is not None and shutil.which("docker") is None:
+                return self._bridge.docker_logs(cname, n)
+            rc, out, err_s = self._shell(f"docker logs --tail {n} --timestamps {cname} 2>&1", 6.0)
+            if rc != 0 and self._bridge is not None:
+                return self._bridge.docker_logs(cname, n)
             text = out or err_s
             return {"ok": rc == 0, "log_type": lt, "target_container": cname, "lines": text.splitlines(), "raw_text": text, "message": "" if rc == 0 else err_s}
         if lt == "dmesg":

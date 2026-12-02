@@ -75,7 +75,7 @@ const TabRobots = {
 
     if (errorMsg) {
       if (showError) {
-        if (errEl) { errEl.textContent = `⚠️ ${errorMsg}`; errEl.style.display = 'block'; }
+        if (errEl) { errEl.textContent = errorMsg; errEl.style.display = 'block'; }
         idEl.classList.add('input-invalid');
       }
       return { valid: false, cleanId: check.cleanId, error: errorMsg };
@@ -136,7 +136,7 @@ const TabRobots = {
     if (ipEl) ipEl.value = rec.ip || '';
     if (portEl) portEl.value = String(rec.port || defPort);
     if (modeEl) modeEl.textContent = `修改模式 · ${rec.id}`;
-    if (saveEl) saveEl.textContent = '✓ 保存修改';
+    if (saveEl) saveEl.textContent = '保存修改';
     if (cancelEl) cancelEl.style.display = 'inline-flex';
     this.validateId(false);
     if (ipEl) ipEl.focus();
@@ -156,7 +156,7 @@ const TabRobots = {
     if (ipEl) ipEl.value = '';
     if (portEl) portEl.value = String(defPort);
     if (modeEl) modeEl.textContent = '新增模式';
-    if (saveEl) saveEl.textContent = '➕ 添加机器人';
+    if (saveEl) saveEl.textContent = '添加机器人';
     if (cancelEl) cancelEl.style.display = 'none';
     this.validateId(false);
   },
@@ -257,21 +257,21 @@ const TabRobots = {
 
   _buildStatusHtml(robot, h) {
     const esc = window.escapeHtml ? escapeHtml : (v) => String(v ?? '');
-    if (!h) return '<span class="state-pill">⚪ 检测中</span>';
+    if (!h) return '<span class="state-pill">检测中</span>';
     const pills = [];
     pills.push(h.online
-      ? `<span class="state-pill ok">🟢 已连接 · ${esc(h.latency_ms ?? 0)}ms</span>`
-      : '<span class="fault-pill fatal">🔴 未连接</span>');
+      ? `<span class="state-pill ok">已连接 · ${esc(h.latency_ms ?? 0)}ms</span>`
+      : '<span class="fault-pill fatal">未连接</span>');
     if (h.online && h.motion_state) {
       const cls = ['GAIT', 'STAND'].includes(h.motion_state) ? 'ok' : (h.safety_locked ? 'fatal' : '');
       pills.push(`<span class="state-pill ${cls}">${esc(h.motion_state)}</span>`);
     }
     if (h.online && h.active_dance) {
-      pills.push(`<span class="state-pill ok">💃 ${esc(h.active_dance)}</span>`);
+      pills.push(`<span class="state-pill ok">${esc(h.active_dance)}</span>`);
     }
     if (h.online && h.motion_udp_enabled) {
       const reach = h.motion_udp && h.motion_udp.reachable === true;
-      pills.push(`<span class="state-pill ${reach ? 'ok' : 'warn'}">${reach ? 'UDP✓' : 'UDP✕'}</span>`);
+      pills.push(`<span class="state-pill ${reach ? 'ok' : 'warn'}">${reach ? 'UDP 正常' : 'UDP 异常'}</span>`);
     }
     if (h.online && h.nav_input) {
       pills.push(`<span class="state-pill">${esc(h.nav_input)}</span>`);
@@ -296,7 +296,7 @@ const TabRobots = {
       tbody.innerHTML = `
         <tr>
           <td colspan="5" class="ops-empty-hint" style="text-align: center; padding: 18px 12px;">
-            暂未配置机器人，请在上方填写编号与 IP 后添加，或点击「🔍 扫描局域网」
+            暂未配置机器人，请在上方添加或点击「扫描局域网」
           </td>
         </tr>`;
       return;
@@ -308,15 +308,15 @@ const TabRobots = {
       const h = rc.healthMap[r.id];
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><span class="ops-robot-id-badge">🤖 ${esc(r.id)}</span></td>
+        <td><span class="ops-robot-id-badge">${esc(r.id)}</span></td>
         <td class="ops-mono-cell">${esc(r.ip || '未配置')}</td>
         <td class="ops-mono-cell">${esc(r.port || defPort)}</td>
         <td>${this._buildStatusHtml(r, h)}</td>
         <td>
           <div class="ops-btn-group">
-            <button type="button" class="btn btn-secondary btn-xs" data-act="edit">✏️ 修改</button>
-            <button type="button" class="btn btn-secondary btn-xs" data-act="probe">📡 探测</button>
-            <button type="button" class="btn btn-danger btn-xs" data-act="del">🗑️ 删除</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="edit">修改</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="probe">探测</button>
+            <button type="button" class="btn btn-danger btn-xs" data-act="del">删除</button>
           </div>
         </td>`;
       tr.querySelector('[data-act="edit"]')?.addEventListener('click', () => this.startEdit(r.id));

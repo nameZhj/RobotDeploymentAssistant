@@ -57,19 +57,19 @@ const TabNetwork = {
       if (t === 'wired_http') {
         const lat = typeof meta.latency_ms === 'number' && meta.latency_ms >= 0 ? ` · ${meta.latency_ms}ms` : '';
         const host = meta.host || meta.wired_host || meta.http_host || '192.168.123.164';
-        badge.textContent = `🟢 有线宽带优先 (${host}${lat})`;
+        badge.textContent = `有线连接 (${host}${lat})`;
         badge.className = 'card-badge transport-wired';
       } else if (t === 'wifi_http') {
         const lat = typeof meta.latency_ms === 'number' && meta.latency_ms >= 0 ? ` · ${meta.latency_ms}ms` : '';
         const host = meta.host || meta.wifi_host || meta.http_host || '';
-        badge.textContent = `🟢 无线局域网 HTTP${host ? ` (${host}${lat})` : ''}`;
+        badge.textContent = `Wi-Fi${host ? ` (${host}${lat})` : ''}`;
         badge.className = 'card-badge transport-wifi';
       } else if (t === 'lora_serial') {
         const port = meta.port || meta.lora_port || 'LoRa';
-        badge.textContent = `📡 LoRa 模拟串口 (${port})`;
+        badge.textContent = `LoRa 串口 (${port})`;
         badge.className = 'card-badge transport-lora';
       } else {
-        badge.textContent = '⚠️ 未检测到下位机配网通道';
+        badge.textContent = '未连接';
         badge.className = 'card-badge transport-none';
       }
     }
@@ -90,7 +90,7 @@ const TabNetwork = {
     const desc = document.getElementById('tp-transport-desc');
     const ethBtn = document.getElementById('tp-btn-set-pc-eth-static');
     if (badge) {
-      badge.textContent = '⚪ 正在自动检测下位机...';
+      badge.textContent = '检测中...';
       badge.className = 'card-badge';
     }
     try {
@@ -113,7 +113,7 @@ const TabNetwork = {
       this._updateWifiIpLabel(this._wifiState);
       this._renderWiredReadonly(res.wired_interfaces || []);
       await this._syncRobotControlFleet(res);
-      this.appendWifiLog(`🛰️ 通道无感识别: ${res.message || res.active_transport}`, res.ok ? 'success' : 'info');
+      this.appendWifiLog(`通道检测: ${res.message || res.active_transport}`, res.ok ? 'success' : 'info');
 
       if (res.ok) {
         await this.scanRobotWifi(false);
@@ -125,11 +125,11 @@ const TabNetwork = {
       return res;
     } catch (err) {
       if (badge) {
-        badge.textContent = '⚠️ 通道探测失败';
+        badge.textContent = '探测失败';
         badge.className = 'card-badge transport-none';
       }
-      if (desc) desc.textContent = `无感通道探测异常: ${err.message}`;
-      this.appendWifiLog(`❌ 无感通道探测异常: ${err.message}`, 'error');
+      if (desc) desc.textContent = `通道探测异常: ${err.message}`;
+      this.appendWifiLog(`通道探测异常: ${err.message}`, 'error');
       return null;
     } finally {
       this._detecting = false;
@@ -160,19 +160,19 @@ const TabNetwork = {
     }
     const ethBtn = document.getElementById('tp-btn-set-pc-eth-static');
     if (ethBtn) ethBtn.disabled = true;
-    this.appendWifiLog(`⚡ 正在将本机物理有线口 [${nicName}] 设为 192.168.123.200/24 ...`);
+    this.appendWifiLog(`正在将本机物理有线口 [${nicName}] 设为 192.168.123.200/24 ...`);
     try {
       const res = await API.configureNic(nicName, '192.168.123.200');
       if (res.success) {
-        this.appendWifiLog(`✅ ${res.msg || '本机有线口配置成功，正在重新探测下位机...'}`, 'success');
+        this.appendWifiLog(`${res.msg || '本机有线口配置成功，正在重新探测下位机...'}`, 'success');
         await this.loadNics();
         setTimeout(() => { this.detectTransportAndLoad(); }, 600);
       } else {
-        this.appendWifiLog(`❌ 本机网卡配置失败: ${res.msg}`, 'error');
+        this.appendWifiLog(`本机网卡配置失败: ${res.msg}`, 'error');
         showToast(`配置失败: ${res.msg}`, 'error');
       }
     } catch (err) {
-      this.appendWifiLog(`❌ 本机网卡配置异常: ${err.message}`, 'error');
+      this.appendWifiLog(`本机网卡配置异常: ${err.message}`, 'error');
       showToast(`网卡配置异常: ${err.message}`, 'error');
     } finally {
       if (ethBtn) ethBtn.disabled = false;
@@ -187,7 +187,7 @@ const TabNetwork = {
     const el = document.getElementById('tp-wired-readonly-list');
     if (!el) return;
     if (!Array.isArray(wiredList) || wiredList.length === 0) {
-      el.innerHTML = '<span style="color: var(--text-muted);">有线管理段固定只读（如 eth0: 192.168.123.164/24），配网仅作用于无线网卡</span>';
+      el.innerHTML = '<span style="color: var(--text-muted);">eth0 固定只读，仅配置无线网卡</span>';
       return;
     }
     el.innerHTML = '';
@@ -196,7 +196,7 @@ const TabNetwork = {
       pill.className = 'wired-readonly-pill';
       const devName = w.device || w.ifname || 'eth0';
       const ipText = w.ip_cidr || (w.ip_address ? `${w.ip_address}${w.prefix ? '/' + w.prefix : ''}` : (w.ip || w.state || '无 IP'));
-      pill.textContent = `🔒 ${devName}: ${ipText}`;
+      pill.textContent = `${devName}: ${ipText} (只读)`;
       el.appendChild(pill);
     });
   },
@@ -204,7 +204,7 @@ const TabNetwork = {
   async autoConnect() {
     const select = document.getElementById('tp-nic-select');
     const nicName = select ? select.value : '';
-    showToast('⚡ 正在执行断网自愈与自动连接...', 'info', 3000);
+    showToast('正在执行断网自愈与自动连接...', 'info', 3000);
     if (nicName) {
       showToast('提示：自动连接由后端自动探测网卡与目标 IP，下拉选择的网卡不参与本次连接', 'warning', 3500);
     }
@@ -235,9 +235,9 @@ const TabNetwork = {
         const data = res.data;
         if (data.ports && data.ports.length > 0) {
           const portNames = data.ports.map(p => `${p.port} (${p.device.replace('\\Device\\', '')})`).join(', ');
-          statusEl.innerHTML = `<span style="color: var(--accent-green); font-weight: bold;">✅ 已识别串口：${escapeHtml(portNames)}</span>`;
+          statusEl.innerHTML = `<span style="color: var(--accent-green); font-weight: bold;">已识别串口：${escapeHtml(portNames)}</span>`;
         } else {
-          statusEl.innerHTML = `<span style="color: var(--text-muted);">未插入 USB 串口模块（若已插入但未识别，请点击右侧安装驱动）</span>`;
+          statusEl.innerHTML = `<span style="color: var(--text-muted);">未检测到串口设备，可点击右侧安装驱动</span>`;
         }
       }
     } catch (e) {
@@ -290,7 +290,7 @@ const TabNetwork = {
     const listEl = document.getElementById('tp-scan-results');
     if (btn) btn.disabled = true;
     this.setScanCount(null);
-    if (listEl) listEl.innerHTML = '<div class="ops-empty-hint" style="padding: 10px 2px; color: var(--accent-cyan);">🔍 正在扫描 Wi-Fi 局域网下位机 HTTP 服务 (端口 8090) ...</div>';
+    if (listEl) listEl.innerHTML = '<div class="ops-empty-hint" style="padding: 10px 2px; color: var(--accent-cyan);">正在扫描 Wi-Fi 局域网下位机 HTTP 服务 (8090)...</div>';
 
     try {
       const res = await API.scanLanHttpRobots('', 8090);
@@ -300,7 +300,7 @@ const TabNetwork = {
       if (devices.length === 0) {
         if (listEl) listEl.innerHTML = `
           <div class="ops-empty-hint" style="padding: 10px 2px; color: var(--accent-yellow);">
-            ⚠️ 未在网段 ${escapeHtml(res.subnet || 'Wi-Fi 局域网')} 发现运行下位机 HTTP(8090) 的机器人。请确认处于同一 Wi-Fi 且下位机已启动。
+            未在网段 ${escapeHtml(res.subnet || 'Wi-Fi 局域网')} 发现运行下位机 HTTP(8090) 的机器人，请确认处于同一 Wi-Fi 且下位机已启动。
           </div>
         `;
         return;
@@ -322,7 +322,7 @@ const TabNetwork = {
           left.appendChild(line2);
           const bindBtn = document.createElement('button');
           bindBtn.className = 'btn btn-primary btn-xs';
-          bindBtn.textContent = '🌐 绑定 HTTP';
+          bindBtn.textContent = '绑定 HTTP';
           bindBtn.addEventListener('click', () => TabNetwork.bindDiscoveredHttp(dev.robot_id, dev.ip, dev.port));
           row.appendChild(left);
           row.appendChild(bindBtn);
@@ -340,7 +340,7 @@ const TabNetwork = {
       const res = await API.bindHttpRobot(robotId, ip, port);
       if (res && res.success) {
         if (typeof RobotControl !== 'undefined') RobotControl.upsertRobotEndpoint(robotId, ip, port);
-        this.appendWifiLog(`✅ 已绑定 [${robotId}] -> http://${ip}:${port} 至 Wi-Fi HTTP 群控`, 'success');
+        this.appendWifiLog(`已绑定 [${robotId}] -> http://${ip}:${port} 至 Wi-Fi HTTP 群控`, 'success');
         if (typeof App !== 'undefined' && App.updateStatus) App.updateStatus();
       }
     } catch (err) {
@@ -360,10 +360,10 @@ const TabNetwork = {
     const select = document.getElementById('tp-nic-select');
     const nicName = select ? select.value : '';
     if (!nicName) return;
-    this.appendWifiLog(`⏳ 正在将本机网卡 [${nicName}] 恢复为 DHCP ...`);
+    this.appendWifiLog(`正在将本机网卡 [${nicName}] 恢复为 DHCP ...`);
     try {
       const res = await API.restoreDhcp(nicName);
-      this.appendWifiLog(res.success ? `✅ ${res.msg}` : `❌ 恢复失败: ${res.msg}`, res.success ? 'success' : 'error');
+      this.appendWifiLog(res.success ? `${res.msg}` : `恢复失败: ${res.msg}`, res.success ? 'success' : 'error');
       if (res.success) await this.loadNics();
     } catch (err) {
       showToast(`恢复异常: ${err.message}`, 'error');
@@ -451,9 +451,9 @@ const TabNetwork = {
         if (this._lastScanError) {
           hint.textContent = `扫描失败：${this._lastScanError}`;
         } else if (this._activeTransport === 'none') {
-          hint.textContent = '未检测到有线宽带、无线局域网机器人 HTTP 或 LoRa 串口通道；连接后点击「刷新 Wi-Fi」获取周边热点。';
+          hint.textContent = '未检测到可用通道，连接后点击「刷新」获取热点。';
         } else {
-          hint.textContent = '未扫描到可用 Wi-Fi，请点击右上角「刷新 Wi-Fi」重试。';
+          hint.textContent = '未扫描到可用 Wi-Fi，请点击「刷新」重试。';
         }
       } else {
         hint.textContent = `当前筛选条件下无匹配热点（共 ${all.length} 个已扫描热点）。`;
@@ -474,11 +474,16 @@ const TabNetwork = {
 
       const titleRow = document.createElement('div');
       titleRow.className = 'wifi-ap-title';
-      const lockIcon = (!net.security || net.security === 'OPEN' || net.security === '--') ? '🔓' : '🔒';
-      titleRow.textContent = `${lockIcon} ${net.ssid}`;
+      titleRow.textContent = net.ssid;
 
       const badges = document.createElement('div');
       badges.className = 'wifi-ap-badges';
+      if (!net.security || net.security === 'OPEN' || net.security === '--') {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag';
+        b.textContent = '开放';
+        badges.appendChild(b);
+      }
       if (net.in_use) {
         const b = document.createElement('span');
         b.className = 'wifi-tag wifi-tag-connected';
@@ -564,7 +569,7 @@ const TabNetwork = {
     if (!pwdEl) return;
     const show = pwdEl.type === 'password';
     pwdEl.type = show ? 'text' : 'password';
-    if (btn) btn.textContent = show ? '🙈' : '👁️';
+    if (btn) btn.textContent = show ? '隐藏' : '显示';
   },
 
   onSelectWifiAp(ssid) {
@@ -593,7 +598,7 @@ const TabNetwork = {
       showToast(`安全保护：禁止操作有线/系统网卡 ${ifname}`, 'error');
       return;
     }
-    this.appendWifiLog(`⏳ [${this._transportLabel(this._activeTransport)}] 正在探测机器人无线网卡 (${ifname}) ...`);
+    this.appendWifiLog(`[${this._transportLabel(this._activeTransport)}] 正在探测机器人无线网卡 (${ifname}) ...`);
     try {
       const res = await API.wifiProbe(ifname);
       if (res.transport) this._activeTransport = res.transport;
@@ -606,7 +611,7 @@ const TabNetwork = {
       await this._syncRobotControlFleet(res);
       this.appendWifiLog(res.message || '探测完成', res.success ? 'success' : 'error');
     } catch (err) {
-      this.appendWifiLog(`❌ 网卡探测异常: ${err.message}`, 'error');
+      this.appendWifiLog(`网卡探测异常: ${err.message}`, 'error');
     }
   },
 
@@ -621,15 +626,15 @@ const TabNetwork = {
     this._lastScanError = '';
     const btn = document.getElementById('tp-btn-wifi-scan');
     const listEl = document.getElementById('tp-wifi-ap-list');
-    const prevBtnText = btn ? btn.textContent : '📡 刷新 Wi-Fi';
+    const prevBtnText = btn ? btn.textContent : '刷新';
     if (btn) {
       btn.disabled = true;
-      btn.textContent = '⏳ 扫描中...';
+      btn.textContent = '扫描中...';
     }
     if (listEl) {
-      listEl.innerHTML = '<div class="ops-empty-hint" style="padding: 18px 8px; text-align: center;">⏳ 正在实时扫描机器人周围 Wi-Fi 热点，请稍候...</div>';
+      listEl.innerHTML = '<div class="ops-empty-hint" style="padding: 18px 8px; text-align: center;">正在扫描附近 Wi-Fi 热点...</div>';
     }
-    this.appendWifiLog(`📡 [${this._transportLabel(this._activeTransport)}] 正在通过 ${ifname} 扫描周围 Wi-Fi ...`);
+    this.appendWifiLog(`[${this._transportLabel(this._activeTransport)}] 正在通过 ${ifname} 扫描周围 Wi-Fi ...`);
     try {
       const res = await API.wifiScan(ifname, 'yes');
       if (res.transport) {
@@ -654,20 +659,20 @@ const TabNetwork = {
           this._wifiNetworks = [];
         }
         this.renderWifiCards();
-        this.appendWifiLog(`❌ ${errMsg}`, 'error');
+        this.appendWifiLog(errMsg, 'error');
         showToast(errMsg, 'error');
       }
     } catch (err) {
       const errMsg = `Wi-Fi 扫网异常: ${err.message}`;
       this._lastScanError = errMsg;
       this.renderWifiCards();
-      this.appendWifiLog(`❌ ${errMsg}`, 'error');
+      this.appendWifiLog(errMsg, 'error');
       showToast(errMsg, 'error');
     } finally {
       this._scanning = false;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = prevBtnText || '📡 刷新 Wi-Fi';
+        btn.textContent = prevBtnText || '刷新';
       }
     }
   },
@@ -708,9 +713,23 @@ const TabNetwork = {
 
     const btn = document.getElementById('tp-btn-wifi-connect');
     if (btn) btn.disabled = true;
-    this.appendWifiLog(`🔗 [${this._transportLabel(this._activeTransport)}] 正在连接 Wi-Fi: ${ssid} (${ifname}) ...`);
+    this.appendWifiLog(`[${this._transportLabel(this._activeTransport)}] 正在连接 Wi-Fi: ${ssid} (${ifname}) ...`);
     try {
       const res = await API.wifiConnect(ssid, password, ifname, ipCheck.ipv4);
+      if (res.transport) {
+        this._activeTransport = res.transport;
+        this._applyTransportBadge(res.transport, res);
+      }
+      if (res.switching_over_wifi) {
+        const ipEl = document.getElementById('tp-wifi-current-ip');
+        if (ipEl) {
+          ipEl.textContent = '切换中（请连至目标 Wi-Fi 后重新检测）';
+          delete ipEl.dataset.ip;
+        }
+        this.appendWifiLog(`${res.message || '已通过当前 Wi-Fi 下发切换指令'}`, 'success');
+        showToast('切换指令已送达机器人，请切换电脑 Wi-Fi 后点击「重新检测」', 'success', 4500);
+        return;
+      }
       if (res.state) {
         this._wifiState = res.state;
         this._updateWifiIpLabel(res.state);
@@ -723,7 +742,7 @@ const TabNetwork = {
         showToast(res.message || '连接 Wi-Fi 失败', 'error');
       }
     } catch (err) {
-      this.appendWifiLog(`❌ 连接 Wi-Fi 异常: ${err.message}`, 'error');
+      this.appendWifiLog(`连接 Wi-Fi 异常: ${err.message}`, 'error');
       showToast(`连接 Wi-Fi 异常: ${err.message}`, 'error');
     } finally {
       if (btn) btn.disabled = false;
@@ -745,9 +764,20 @@ const TabNetwork = {
       showToast('禁止与有线管理段 192.168.123.0/24 重叠', 'error');
       return;
     }
-    this.appendWifiLog(`⚙️ [${this._transportLabel(this._activeTransport)}] 正在设置 ${ifname} 无线 IPv4 (${method}) ...`);
+    const btn = document.getElementById('tp-btn-wifi-ipv4');
+    if (btn) btn.disabled = true;
+    this.appendWifiLog(`[${this._transportLabel(this._activeTransport)}] 正在设置 ${ifname} 无线 IPv4 (${method}) ...`);
     try {
       const res = await API.wifiSetIpv4({ ifname, method, address, netmask, gateway, dns });
+      if (res.transport) {
+        this._activeTransport = res.transport;
+        this._applyTransportBadge(res.transport, res);
+      }
+      if (res.switching_over_wifi) {
+        this.appendWifiLog(`${res.message || '已通过当前 Wi-Fi 应用无线 IP 修改'}`, 'success');
+        showToast('无线 IP 修改指令已送达机器人，请重新检测新地址', 'success', 4000);
+        return;
+      }
       if (res.state) {
         this._wifiState = res.state;
         this._updateWifiIpLabel(res.state);
@@ -756,8 +786,10 @@ const TabNetwork = {
       this.appendWifiLog(res.message || '配置完成', res.success ? 'success' : 'error');
       if (!res.success) showToast(res.message || 'IPv4 配置失败', 'error');
     } catch (err) {
-      this.appendWifiLog(`❌ IPv4 配置异常: ${err.message}`, 'error');
+      this.appendWifiLog(`IPv4 配置异常: ${err.message}`, 'error');
       showToast(`IPv4 配置异常: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 
@@ -781,7 +813,7 @@ const TabNetwork = {
       const res = await API.bindHttpRobot(robotId, ip, 8090);
       if (res && res.success) {
         if (typeof RobotControl !== 'undefined') RobotControl.upsertRobotEndpoint(robotId, ip, 8090);
-        this.appendWifiLog(`✅ 已将无线 IP ${ip}:8090 绑定至 Robot ${robotId} (Wi-Fi HTTP 群控通道)`, 'success');
+        this.appendWifiLog(`已将无线 IP ${ip}:8090 绑定至 Robot ${robotId} (Wi-Fi HTTP 群控通道)`, 'success');
         if (typeof App !== 'undefined' && App.updateStatus) App.updateStatus();
       } else {
         showToast(`绑定 HTTP 失败: ${res?.msg || '未知原因'}`, 'error');
@@ -800,7 +832,7 @@ const TabPrecheck = {
   async run() {
     const container = document.getElementById('tp-precheck-items');
     if (!container) return;
-    container.innerHTML = '<div style="padding: 20px; color: var(--accent-cyan);">⏳ 正在执行环境预检，请稍候...</div>';
+    container.innerHTML = '<div style="padding: 20px; color: var(--accent-cyan);">正在执行环境预检，请稍候...</div>';
 
     try {
       const res = await API.getPrecheck();
@@ -808,27 +840,28 @@ const TabPrecheck = {
         container.innerHTML = `<div style="padding: 20px; color: var(--accent-red);">预检失败: ${escapeHtml(res.msg || '未知错误')}</div>`;
         return;
       }
-      const items = res.data.items;
+      const items = res.data.items || {};
       const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       const copyTexts = [];
       let html = '';
       for (const key in items) {
         const item = items[key];
         const idx = copyTexts.length;
-        let statusIcon = '✅';
-        if (item.status === 'error') statusIcon = '❌';
-        else if (item.status === 'warning') statusIcon = '⚠️';
-        else if (item.status === 'info') statusIcon = 'ℹ️';
+        let statusText = '[正常]';
+        let statusColor = '#34d399';
+        if (item.status === 'error') { statusText = '[异常]'; statusColor = '#f87171'; }
+        else if (item.status === 'warning') { statusText = '[警告]'; statusColor = '#fbbf24'; }
+        else if (item.status === 'info') { statusText = '[可选]'; statusColor = '#94a3b8'; }
 
         copyTexts.push(`【${item.name}】状态: ${item.status}\n指标/版本: ${item.version}\n说明: ${item.msg}`);
         html += `
           <div class="precheck-item-card" data-key="${esc(key)}">
             <div class="pc-head">
-              <span class="pc-icon">${statusIcon}</span>
+              <span class="pc-icon" style="color: ${statusColor}; font-size: 0.72rem; font-weight: 700;">${statusText}</span>
               <span class="pc-name" title="${esc(item.name)}">${esc(item.name)}</span>
               <div class="pc-actions">
-                <button type="button" class="btn-copy-mini btn-copy-precheck" data-idx="${idx}" style="font-size: 0.68rem; padding: 1px 5px;" title="复制指标信息">📋 复制</button>
-                ${item.can_fix ? `<button type="button" class="btn btn-primary btn-xs btn-fix-precheck" data-key="${esc(key)}" style="font-size: 0.7rem; font-weight: 700; padding: 2px 6px; white-space: nowrap;">🛠️ 修复</button>` : ''}
+                <button type="button" class="btn-copy-mini btn-copy-precheck" data-idx="${idx}" style="font-size: 0.68rem; padding: 1px 5px;" title="复制指标信息">复制</button>
+                ${item.can_fix ? `<button type="button" class="btn btn-primary btn-xs btn-fix-precheck" data-key="${esc(key)}" style="font-size: 0.7rem; font-weight: 700; padding: 2px 6px; white-space: nowrap;">修复</button>` : ''}
               </div>
             </div>
             <span class="pc-version" title="${esc(item.version || '')}">${esc(item.version || '已就绪')}</span>
@@ -846,17 +879,16 @@ const TabPrecheck = {
         btn.addEventListener('click', () => this.fixItem(btn.dataset.key));
       });
 
-      // 控制顶部下位机驱动修复按钮：始终可见并高亮
+      // 仅当存在可修复的下位机 CH341 异常时展示 SSH 修复按钮
       const btnHeaderFix = document.getElementById('btn-tp-fix-ch341');
       if (btnHeaderFix) {
-        btnHeaderFix.style.display = 'inline-block';
-        btnHeaderFix.innerHTML = '🤖 安装下位机 LoRa 驱动';
+        const needCh341Fix = !!(items.serial_ch341 && items.serial_ch341.can_fix);
+        btnHeaderFix.style.display = needCh341Fix ? 'inline-block' : 'none';
+        if (needCh341Fix) btnHeaderFix.textContent = '安装下位机 LoRa 驱动 (SSH)';
       }
 
-      if (res.data.all_passed) {
-        // 静默通过，仅在 UI 上显示绿勾，不再弹出 toast
-      } else {
-        showToast('⚠️ 检测到部分环境指标异常，请使用【一键修复】按钮解决', 'warning', 4000);
+      if (!res.data.all_passed) {
+        showToast('检测到部分环境指标异常，请检查对应预检项', 'warning', 4000);
       }
     } catch (err) {
       container.innerHTML = `<div style="padding: 20px; color: var(--accent-red);">预检异常: ${err.message}</div>`;
@@ -876,7 +908,7 @@ const TabPrecheck = {
     allFixBtns.forEach(btn => {
       btn.disabled = true;
       if (!btn.dataset.origText) btn.dataset.origText = btn.innerHTML;
-      btn.innerHTML = '⏳ 正在修复 LoRa 通信环境...';
+      btn.textContent = '正在修复 LoRa 通信环境...';
       btn.classList.add('loading');
     });
 
@@ -890,10 +922,10 @@ const TabPrecheck = {
     const modalIcon = document.getElementById('fix-modal-icon');
 
     if (modalTitle) modalTitle.textContent = '正在执行 LoRa 串口驱动与群控通信环境深度自愈修复';
-    if (modalIcon) modalIcon.textContent = '🛠️';
+    if (modalIcon) modalIcon.textContent = '';
     if (progressBar) progressBar.style.width = '10%';
     if (progressPct) progressPct.textContent = '10%';
-    if (progressTxt) progressTxt.textContent = '⏳ 正在连接机器人并初始化修复环境...';
+    if (progressTxt) progressTxt.textContent = '正在连接机器人并初始化修复环境...';
 
     if (modal) modal.style.display = 'flex';
     if (consoleEl) consoleEl.innerHTML = '<div class="log-info">[INFO] 准备开始 LoRa 通信自愈修复，下发指令并监听输出...</div>';
@@ -904,27 +936,27 @@ const TabPrecheck = {
       if (l.includes('step 1') || l.includes('检查 ch341 内核驱动')) {
         progressBar.style.width = '20%';
         progressPct.textContent = '20%';
-        progressTxt.textContent = '🔍 [1/6] 检查与加载 CH341 Linux 内核驱动模块...';
+        progressTxt.textContent = '[1/6] 检查与加载 CH341 Linux 内核驱动模块...';
       } else if (l.includes('step 2') || l.includes('配置 udev') || l.includes('权限')) {
         progressBar.style.width = '35%';
         progressPct.textContent = '35%';
-        progressTxt.textContent = '🛡️ [2/6] 配置 udev 规则并放行 0666 设备读写权限...';
+        progressTxt.textContent = '[2/6] 配置 udev 规则并放行 0666 设备读写权限...';
       } else if (l.includes('step 3') || l.includes('lora_recv_group.yaml')) {
         progressBar.style.width = '50%';
         progressPct.textContent = '50%';
-        progressTxt.textContent = '⚙️ [3/6] 优化 lora_recv_group.yaml 串口稳定参数...';
+        progressTxt.textContent = '[3/6] 优化 lora_recv_group.yaml 串口稳定参数...';
       } else if (l.includes('step 4') || l.includes('热补丁') || l.includes('make.sh')) {
         progressBar.style.width = '70%';
         progressPct.textContent = '70%';
-        progressTxt.textContent = '🔧 [4/6] 注入多端口自适应热补丁并编译 lora_recv_group...';
+        progressTxt.textContent = '[4/6] 注入多端口自适应热补丁并编译 lora_recv_group...';
       } else if (l.includes('step 5') || l.includes('run_bg.sh')) {
         progressBar.style.width = '85%';
         progressPct.textContent = '85%';
-        progressTxt.textContent = '📝 [5/6] 写入自适应多节点扫描 run_bg.sh 启动与守护脚本...';
+        progressTxt.textContent = '[5/6] 写入自适应多节点扫描 run_bg.sh 启动与守护脚本...';
       } else if (l.includes('step 6') || l.includes('拉起 lora')) {
         progressBar.style.width = '95%';
         progressPct.textContent = '95%';
-        progressTxt.textContent = '🚀 [6/6] 校验并守护拉起机载 LoRa 接收程序...';
+        progressTxt.textContent = '[6/6] 校验并守护拉起机载 LoRa 接收程序...';
       }
     };
 
@@ -943,40 +975,40 @@ const TabPrecheck = {
         }, (ok) => {
           allFixBtns.forEach(btn => {
             btn.disabled = false;
-            btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+            btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
             btn.classList.remove('loading');
           });
 
           if (ok) {
             if (progressBar) progressBar.style.width = '100%';
             if (progressPct) progressPct.textContent = '100%';
-            if (progressTxt) progressTxt.textContent = '✅ LoRa 串口与群控通信环境自愈修复成功！';
-            showToast('✅ LoRa 通信环境修复完成！', 'success', 3000);
+            if (progressTxt) progressTxt.textContent = 'LoRa 串口与群控通信环境自愈修复成功！';
+            showToast('LoRa 通信环境修复完成！', 'success', 3000);
             setTimeout(() => {
               const m = document.getElementById('fix-stream-modal');
               if (m) m.style.display = 'none';
               TabPrecheck.run();
             }, 1200);
           } else {
-            if (progressTxt) progressTxt.textContent = '❌ 修复遇到问题，请检查日志输出';
-            showToast('❌ 修复遇到问题，请检查日志', 'error', 4000);
+            if (progressTxt) progressTxt.textContent = '修复遇到问题，请检查日志输出';
+            showToast('修复遇到问题，请检查日志', 'error', 4000);
             TabPrecheck.run();
           }
         }, () => {
           // W-5: SSE 断流兜底——复位按钮避免永久 disabled
           allFixBtns.forEach(btn => {
             btn.disabled = false;
-            btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+            btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
             btn.classList.remove('loading');
           });
-          if (progressTxt) progressTxt.textContent = '❌ 日志流连接中断，请重试';
+          if (progressTxt) progressTxt.textContent = '日志流连接中断，请重试';
           showToast('修复日志流中断，请重试', 'error', 4000);
           TabPrecheck.run();
         });
       } else {
         allFixBtns.forEach(btn => {
           btn.disabled = false;
-          btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+          btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
           btn.classList.remove('loading');
         });
         showToast('启动修复任务失败: ' + (res.msg || '未知错误'), 'error');
@@ -984,7 +1016,7 @@ const TabPrecheck = {
     } catch (err) {
       allFixBtns.forEach(btn => {
         btn.disabled = false;
-        btn.innerHTML = btn.dataset.origText || '🛠️ 一键修复 LoRa 通信';
+        btn.innerHTML = btn.dataset.origText || '一键修复 LoRa 通信';
         btn.classList.remove('loading');
       });
       showToast('调用修复接口异常: ' + err.message, 'error');
@@ -1051,9 +1083,9 @@ const TabImage = {
           btnStart.classList.add('btn-primary');
           btnStart.classList.remove('btn-secondary');
           if (d.running || d.is_container_running) {
-            btnStart.textContent = `🔄 重新固化启动 / 更新 vsis_g1 (当前运行中)`;
+            btnStart.textContent = '重启 / 更新容器';
           } else {
-            btnStart.textContent = `⚡ 固化启动容器 (vsis_g1)`;
+            btnStart.textContent = '启动容器';
           }
         }
 
@@ -1088,7 +1120,7 @@ const TabImage = {
     if (!valResult.valid) {
       if (showIfInvalid) {
         if (errEl) {
-          errEl.innerHTML = `⚠️ ${valResult.error}`;
+          errEl.innerHTML = `${valResult.error}`;
           errEl.style.display = 'block';
         }
         if (inputEl) {
@@ -1124,9 +1156,9 @@ const TabImage = {
     btn.classList.remove('btn-secondary');
     btn.classList.add('btn-success');
     if (this.isIdConfigured) {
-      btn.textContent = `⚙️ 重新写入 ID${idLabel}`;
+      btn.textContent = `更新 ID${idLabel}`;
     } else {
-      btn.textContent = `💾 写入 ID${idLabel}`;
+      btn.textContent = `写入 ID${idLabel}`;
     }
   },
 
@@ -1177,7 +1209,7 @@ const TabImage = {
         this.uploadInterval = null;
       }
       this._resetUploadButtons();
-      this.appendLog('上传已被用户取消。', true, '🛑');
+      this.appendLog('上传已被用户取消。', true);
       showToast('已取消上传任务', 'info');
     } catch (err) {
       showToast(`取消上传失败: ${err.message}`, 'error');
@@ -1200,7 +1232,7 @@ const TabImage = {
     const listEl = document.getElementById(targetElId);
     if (!listEl) return;
     if (!containers || containers.length === 0) {
-      listEl.innerHTML = '<div style="font-size: 0.8rem; color: var(--text-muted); padding: 4px 0;">⚪ 暂无正在运行中的容器</div>';
+      listEl.innerHTML = '<div style="font-size: 0.8rem; color: var(--text-muted); padding: 4px 0;">暂无运行中容器</div>';
       return;
     }
     const isWizard = targetElId.includes('wizard');
@@ -1209,17 +1241,17 @@ const TabImage = {
       // W-3: SSH 通道容器项带 is_running 字段，HTTP 通道仅有 status (如 "Up 2 hours")，双通道兼容判定
       const isUp = c.is_running !== undefined ? !!c.is_running : String(c.status || '').toLowerCase().startsWith('up');
       const statusBadge = isUp 
-        ? `<span class="container-status-badge running">🟢 运行中</span>`
-        : `<span class="container-status-badge stopped">⚪ ${escapeHtml(c.status || '已停止')}</span>`;
+        ? `<span class="container-status-badge running">运行中</span>`
+        : `<span class="container-status-badge stopped">${escapeHtml(c.status || '已停止')}</span>`;
       const stopBtn = isUp 
-        ? `<button type="button" class="btn btn-danger btn-xs btn-stop-container" data-container="${escapeHtml(c.name)}" style="padding: 4px 10px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; cursor: pointer; flex-shrink: 0;" title="停止并关闭该容器">⏹️ 关闭容器</button>`
+        ? `<button type="button" class="btn btn-danger btn-xs btn-stop-container" data-container="${escapeHtml(c.name)}" style="padding: 4px 10px; font-size: 0.75rem; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; cursor: pointer; flex-shrink: 0;" title="停止并关闭该容器">关闭容器</button>`
         : '';
       const portInfo = c.ports ? `<div style="font-size: 0.72rem; color: var(--text-muted); font-family: monospace; word-break: break-all; margin-top: 2px;">端口: ${escapeHtml(c.ports)}</div>` : '';
       html += `
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; background: rgba(0, 0, 0, 0.25); border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.05); gap: 12px;">
           <div style="min-width: 0; flex: 1;">
             <div style="font-weight: 700; font-size: 0.85rem; color: #ffffff; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span>📦 ${escapeHtml(c.name)}</span>
+              <span>${escapeHtml(c.name)}</span>
               <span style="font-size: 0.75rem; color: var(--accent-cyan); font-family: monospace; font-weight: normal; word-break: break-all;">[${escapeHtml(c.image)}]</span>
             </div>
             ${portInfo}
@@ -1299,7 +1331,7 @@ const TabImage = {
     const remotePath = remoteInput ? remoteInput.value.trim() : '';
 
     if (!localPath) {
-      showToast('请点击【📁 浏览本地镜像文件】选取镜像，或输入本机文件完整绝对路径', 'warning');
+      showToast('请点击「浏览」选取镜像文件，或输入本机文件绝对路径', 'warning');
       return;
     }
 
@@ -1311,7 +1343,7 @@ const TabImage = {
     const btnCancel = document.getElementById('tp-btn-cancel-upload');
 
     if (progressBox) progressBox.style.display = 'block';
-    this.appendLog('正在校验远端镜像状态...', false, '📤');
+    this.appendLog('正在校验远端镜像状态...', false);
     if (btnStart) btnStart.disabled = true;
     if (btnCancel) btnCancel.style.display = 'block';
 
@@ -1329,7 +1361,7 @@ const TabImage = {
         this._resetUploadButtons();
         this._updateProgress({ percent: 100, transferred_bytes: 1, total_bytes: 1, speed_mbps: 0, eta_seconds: 0 });
         showToast('远端已存在同名同大小镜像包，正在自动执行 Docker 镜像安装...', 'success');
-        this.appendLog(`✅ 检测到远端已存在完全一致的镜像文件 (${res.remote_path})，无需重复上传，立即自动安装镜像！`, false);
+        this.appendLog(`检测到远端已存在完全一致的镜像文件 (${res.remote_path})，无需重复上传，立即自动安装镜像！`, false);
         setTimeout(() => this.dockerLoad(), 500);
         return;
       }
@@ -1360,7 +1392,7 @@ const TabImage = {
           this.uploadInterval = null;
           this._resetUploadButtons();
           showToast('镜像上传成功！正在自动执行 Docker 镜像安装...', 'success');
-          this.appendLog(`✅ 文件上传成功 (${res.remote_path})，立即自动执行 docker load 安装镜像...`, false);
+          this.appendLog(`文件上传成功 (${res.remote_path})，立即自动执行 docker load 安装镜像...`, false);
           setTimeout(() => this.dockerLoad(), 600);
         } else if (prog.status === 'error' || prog.status === 'canceled') {
           clearInterval(this.uploadInterval);
@@ -1403,7 +1435,7 @@ const TabImage = {
     if (btnLoad) {
       btnLoad.disabled = true;
       btnLoad.classList.add('loading');
-      btnLoad.textContent = '⏳ 安装中 (1~3分钟)...';
+      btnLoad.textContent = '安装中 (1~3分钟)...';
     }
 
     const pBox = document.getElementById('tp-docker-load-progress-box');
@@ -1424,7 +1456,7 @@ const TabImage = {
       if (pText && stage) pText.textContent = stage;
       if (pSub && sub) pSub.textContent = sub;
     };
-    setProgress(15, '⏳ 检查镜像包压缩状态与磁盘空间...', '准备文件解压与 Docker 归档导入...');
+    setProgress(15, '检查镜像包压缩状态与磁盘空间...', '准备文件解压与 Docker 归档导入...');
 
     let ticker = setInterval(() => {
       if (currentPct < 92) {
@@ -1433,7 +1465,7 @@ const TabImage = {
       }
     }, 800);
 
-    this.appendLog(`正在执行 docker load -i ${remotePath} ...`, false, '⚡');
+    this.appendLog(`正在执行 docker load -i ${remotePath} ...`, false);
 
     try {
       const res = await API.loadImage(remotePath);
@@ -1443,37 +1475,37 @@ const TabImage = {
 
           const text = String(line || '');
           if (text.includes('[STEP 1/')) {
-            setProgress(15, '🔍 步骤 1/5: 检查镜像包格式与磁盘...', '检测 GZIP / TAR 压缩状态与 NVMe 剩余空间');
+            setProgress(15, '步骤 1/5: 检查镜像包格式与磁盘...', '检测 GZIP / TAR 压缩状态与 NVMe 剩余空间');
           } else if (text.includes('[STEP 2/') || text.includes('解压') || text.includes('pigz') || text.includes('gzip')) {
-            setProgress(35, '📦 步骤 2/5: 正在物理完整解压镜像 TAR 归档...', '利用多核 pigz/gzip 高速解压缩 (预计 30~60 秒)');
+            setProgress(35, '步骤 2/5: 正在解压镜像 TAR 归档...', '利用多核 pigz/gzip 解压缩 (预计 30~60 秒)');
           } else if (text.includes('解压完成')) {
-            setProgress(50, '✅ TAR 归档解压完成，准备导入 Docker 引擎...', '已落盘，正在调用 docker load 引擎');
+            setProgress(50, 'TAR 归档解压完成，准备导入 Docker...', '已落盘，正在调用 docker load');
           } else if (text.includes('[STEP 3/') || text.includes('docker load')) {
-            setProgress(65, '⚡ 步骤 3/5: 正在向 Docker 引擎加载镜像层...', '写入 Layer 分层数据与 OCI 格式元数据');
+            setProgress(65, '步骤 3/5: 正在向 Docker 引擎加载镜像层...', '写入 Layer 分层数据与元数据');
           } else if (text.includes('[STEP 4/') || text.includes('准备固化启动容器') || text.includes('以固化参数启动容器') || text.includes('正在自动固化启动容器')) {
-            setProgress(80, '🚀 步骤 4/5: 镜像导入成功，正在自动固化启动容器 vsis_g1...', '配置宿主网络、共享内存与硬件直通');
+            setProgress(80, '步骤 4/5: 镜像导入成功，正在启动容器 vsis_g1...', '配置宿主网络、共享内存与硬件直通');
           } else if (text.includes('[STEP 5/') || text.includes('自动编译') || text.includes('正在进入 vsis_g1 容器编译') || text.includes('正在自动执行机载程序编译')) {
-            setProgress(90, '⚙️ 步骤 5/5: 容器已启动，正在自动编译运控与通信程序...', '执行 make.sh / cmake 原生编译生成 aarch64 二进制');
-          } else if (text.includes('[SUCCESS]') || text.includes('🎉')) {
-            setProgress(100, '✅ 镜像导入、编译与启动全部完成！', 'vsis_g1 容器已成功启动并就绪');
+            setProgress(90, '步骤 5/5: 容器已启动，正在自动编译运控与通信程序...', '执行 make.sh / cmake 编译');
+          } else if (text.includes('[SUCCESS]') || text.includes('完成')) {
+            setProgress(100, '镜像导入、编译与启动全部完成！', 'vsis_g1 容器已启动并就绪');
           }
         }, async (ok) => {
           if (ticker) clearInterval(ticker);
           if (btnLoad) {
             btnLoad.disabled = false;
             btnLoad.classList.remove('loading');
-            btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+            btnLoad.textContent = '执行 docker load';
           }
           if (ok) {
-            setProgress(100, '✅ 镜像导入、自动编译与容器启动成功！', 'vsis_g1 容器已处于运行就绪状态。');
-            this.appendLog('✅ 镜像导入成功，已自动完成程序编译并成功启动 vsis_g1 容器！', false);
-            showToast('✅ 镜像导入、编译与启动容器成功！', 'success', 3500);
+            setProgress(100, '镜像导入、自动编译与容器启动成功！', 'vsis_g1 容器已处于运行就绪状态。');
+            this.appendLog('镜像导入成功，已自动完成程序编译并启动 vsis_g1 容器！', false);
+            showToast('镜像导入、编译与启动容器成功！', 'success', 3500);
             await this.loadImages();
             await this.checkAndFixEnvironment();
           } else {
-            setProgress(currentPct, '❌ 镜像安装遇到异常', '请查看右侧控制台详细错误日志');
+            setProgress(currentPct, '镜像安装遇到异常', '请查看日志输出');
             if (pBar) pBar.style.background = '#f87171';
-            showToast('❌ 镜像导入异常，请查看右侧终端输出', 'error');
+            showToast('镜像导入异常，请查看执行日志', 'error');
           }
         }, () => {
           // W-5: SSE 断流兜底——停 ticker、复位按钮避免永久 disabled
@@ -1481,9 +1513,9 @@ const TabImage = {
           if (btnLoad) {
             btnLoad.disabled = false;
             btnLoad.classList.remove('loading');
-            btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+            btnLoad.textContent = '执行 docker load';
           }
-          setProgress(currentPct, '❌ 日志流连接中断', '任务可能仍在后台执行，可稍后刷新查看');
+          setProgress(currentPct, '日志流连接中断', '任务可能仍在后台执行，可稍后刷新查看');
           showToast('docker load 日志流中断，请稍后刷新状态', 'error');
         });
       } else {
@@ -1491,7 +1523,7 @@ const TabImage = {
         if (btnLoad) {
           btnLoad.disabled = false;
           btnLoad.classList.remove('loading');
-          btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+          btnLoad.textContent = '执行 docker load';
         }
         showToast(`启动失败: ${res?.msg || '未知错误'}`, 'error');
       }
@@ -1500,7 +1532,7 @@ const TabImage = {
       if (btnLoad) {
         btnLoad.disabled = false;
         btnLoad.classList.remove('loading');
-        btnLoad.textContent = '⚡ 执行 docker load (导入并启动)';
+        btnLoad.textContent = '执行 docker load';
       }
       showToast(`执行异常: ${err.message}`, 'error');
       this.appendLog(`执行异常: ${err.message}`, true);
@@ -1515,19 +1547,19 @@ const TabImage = {
     if (btnStart) {
       btnStart.disabled = true;
       btnStart.classList.add('loading');
-      btnStart.textContent = '⏳ 正在启动 vsis_g1 容器...';
+      btnStart.textContent = '正在启动容器...';
     }
 
     try {
       // 步骤 1 (优先): 优先配置开机自启并写入 Robot ID
-      this.appendLog('【步骤 1/2 优先执行】正在配置开机自启并写入 Robot ID...', false, '⚙️');
+      this.appendLog('【步骤 1/2】正在配置开机自启并写入 Robot ID...', false);
       const inputEl = document.getElementById('tp-robot-id-select');
       const valResult = this.validateInputId(true);
       if (!valResult.valid) {
-        this.appendLog(`❌ 校验失败: ${valResult.error}`, true);
+        this.appendLog(`校验失败: ${valResult.error}`, true);
         showToast(valResult.error, 'error');
         if (inputEl) inputEl.focus();
-        if (btnStart) { btnStart.disabled = false; btnStart.classList.remove('loading'); btnStart.textContent = '⚡ 固化启动 vsis_g1 容器'; }
+        if (btnStart) { btnStart.disabled = false; btnStart.classList.remove('loading'); btnStart.textContent = '启动容器'; }
         return;
       }
       const robotId = valResult.cleanId;
@@ -1535,39 +1567,39 @@ const TabImage = {
 
       const autostartRes = await API.configAutostart(robotId);
       if (!autostartRes.success) {
-        this.appendLog(`❌ 写入 Robot ID 失败: ${autostartRes.msg}`, true);
+        this.appendLog(`写入 Robot ID 失败: ${autostartRes.msg}`, true);
         showToast(`写入失败: ${autostartRes.msg}`, 'error');
-        if (btnStart) { btnStart.disabled = false; btnStart.classList.remove('loading'); btnStart.textContent = '⚡ 固化启动 vsis_g1 容器'; }
+        if (btnStart) { btnStart.disabled = false; btnStart.classList.remove('loading'); btnStart.textContent = '启动容器'; }
         return;
       }
       this.isIdConfigured = true;
-      this.appendLog(`✅ Robot ID [${robotId}] 与开机自启动钩子写入成功！`, false);
+      this.appendLog(`Robot ID [${robotId}] 与自启动配置写入成功！`, false);
 
-      // 步骤 2 (然后): 固化启动容器 vsis_g1 (不自动执行 run_bg.sh)
-      this.appendLog(`【步骤 2/2 然后执行】正在固化启动容器 vsis_g1 (镜像: ${imageName})...`, false, '🚀');
+      // 步骤 2 (然后): 启动容器 vsis_g1
+      this.appendLog(`【步骤 2/2】正在启动容器 vsis_g1 (镜像: ${imageName})...`, false);
       const res = await API.startContainer(imageName);
       if (res.success && res.task_id) {
         API.listenStream(res.task_id, (line, isErr) => {
           this.appendLog(line, isErr);
         }, async (ok) => {
           if (ok) {
-            this.appendLog('✅ 容器 vsis_g1 已固化启动完成！已就绪。', false);
-            showToast('✓ 容器 vsis_g1 已固化启动就绪！', 'success');
+            this.appendLog('容器 vsis_g1 已启动完成并就绪。', false);
+            showToast('容器 vsis_g1 已启动就绪！', 'success');
             await this.loadImages();
           } else {
-            showToast('容器启动失败，请查看右侧日志', 'error');
+            showToast('容器启动失败，请查看执行日志', 'error');
           }
           if (btnStart) {
             btnStart.disabled = false;
             btnStart.classList.remove('loading');
-            btnStart.textContent = '⚡ 固化启动 vsis_g1 容器';
+            btnStart.textContent = '启动容器';
           }
         }, () => {
           // W-5: SSE 断流兜底——复位按钮避免永久 disabled
           if (btnStart) {
             btnStart.disabled = false;
             btnStart.classList.remove('loading');
-            btnStart.textContent = '⚡ 固化启动 vsis_g1 容器';
+            btnStart.textContent = '启动容器';
           }
           showToast('容器启动日志流中断，请稍后刷新状态', 'error');
           this.appendLog('容器启动日志流中断', true);
@@ -1576,7 +1608,7 @@ const TabImage = {
         if (btnStart) {
           btnStart.disabled = false;
           btnStart.classList.remove('loading');
-          btnStart.textContent = '⚡ 固化启动 vsis_g1 容器';
+          btnStart.textContent = '启动容器';
         }
         showToast(`启动失败: ${res?.msg || '未知错误'}`, 'error');
       }
@@ -1584,7 +1616,7 @@ const TabImage = {
       if (btnStart) {
         btnStart.disabled = false;
         btnStart.classList.remove('loading');
-        btnStart.textContent = '⚡ 固化启动 vsis_g1 容器';
+        btnStart.textContent = '启动容器';
       }
       showToast(`启动异常: ${err.message}`, 'error');
       this.appendLog(`启动异常: ${err.message}`, true);
@@ -1607,17 +1639,17 @@ const TabImage = {
     const btn = document.getElementById('tp-btn-write-autostart');
     if (btn) {
       btn.disabled = true;
-      btn.textContent = `⏳ 正在写入 ID [${robotId}] ...`;
+      btn.textContent = `正在写入 ID [${robotId}] ...`;
     }
 
-    this.appendLog(`正在配置开机自启并写入 Robot ID [${robotId}] ...`, false, '⚙️');
+    this.appendLog(`正在配置开机自启并写入 Robot ID [${robotId}] ...`, false);
     showToast(`正在配置开机自启并写入 Robot ID [${robotId}] ...`, 'info');
 
     try {
       // 1. 写入 ID 与自启钩子
       const res = await API.configAutostart(robotId);
       if (!res.success) {
-        this.appendLog(`❌ 写入失败: ${res.msg}`, true);
+        this.appendLog(`写入失败: ${res.msg}`, true);
         showToast(`写入失败: ${res.msg}`, 'error');
         if (btn) btn.disabled = false;
         this.updateWriteIdButtonText();
@@ -1625,7 +1657,7 @@ const TabImage = {
       }
 
       this.isIdConfigured = true;
-      this.appendLog(`✅ Robot ID [${robotId}] 与自启动钩子写入成功！`, false);
+      this.appendLog(`Robot ID [${robotId}] 与自启动配置写入成功！`, false);
 
       // 2. 检查宿主机当前容器状态，若 vsis_g1 已存在/运行，自动重启容器
       const cStatus = await API.getContainerStatus();
@@ -1638,21 +1670,21 @@ const TabImage = {
       );
 
       if (hasContainer) {
-        this.appendLog(`[INFO] 检测到 vsis_g1 容器已就绪，正在自动重启容器以应用新 ID [${robotId}] ...`, false, '🔄');
+        this.appendLog(`[INFO] 检测到 vsis_g1 容器已就绪，正在自动重启容器以应用新 ID [${robotId}] ...`, false);
         showToast(`已写入 ID [${robotId}]，正在自动重启 vsis_g1 容器...`, 'info');
-        if (btn) btn.textContent = '⏳ 正在重启容器 vsis_g1 ...';
+        if (btn) btn.textContent = '正在重启容器...';
 
         const restartRes = await API.restartContainer('vsis_g1');
         if (restartRes.success) {
-          this.appendLog(`[SUCCESS] ✅ 容器 vsis_g1 已重启，新 ID [${robotId}] 已应用生效！`, false);
-          showToast(`🎉 Robot ID [${robotId}] 已写入，容器已重启就绪！`, 'success');
+          this.appendLog(`[SUCCESS] 容器 vsis_g1 已重启，新 ID [${robotId}] 已应用生效！`, false);
+          showToast(`Robot ID [${robotId}] 已写入，容器已重启就绪！`, 'success');
         } else {
-          this.appendLog(`❌ 重启容器失败: ${restartRes.msg}`, true);
+          this.appendLog(`重启容器失败: ${restartRes.msg}`, true);
           showToast(`重启容器失败: ${restartRes.msg}`, 'error');
         }
       } else {
-        this.appendLog(`[INFO] 容器尚未创建。Robot ID [${robotId}] 已就绪，请在上方点击【⚡ 固化启动 vsis_g1 容器】。`, false);
-        showToast(`✅ Robot ID [${robotId}] 写入成功！请启动容器`, 'success');
+        this.appendLog(`[INFO] 容器尚未创建。Robot ID [${robotId}] 已就绪，请点击「启动容器」。`, false);
+        showToast(`Robot ID [${robotId}] 写入成功！请启动容器`, 'success');
       }
 
       if (btn) btn.disabled = false;
@@ -1670,16 +1702,16 @@ const TabImage = {
     if (!confirm(`确定要关闭/停止正在运行的容器 [${containerName}] 吗？\n停止后该容器内的运控程序将退出，且该镜像将重新在待启动镜像列表中可选。`)) {
       return;
     }
-    this.appendLog(`正在关闭容器 [${containerName}] ...`, false, '⏹️');
+    this.appendLog(`正在关闭容器 [${containerName}] ...`, false);
     showToast(`正在关闭容器 [${containerName}] ...`, 'info');
     try {
       const res = await API.stopContainer(containerName);
       if (res.success) {
-        this.appendLog(`✅ ${res.msg}`, false);
-        showToast(`✅ ${res.msg}`, 'success');
+        this.appendLog(`${res.msg}`, false);
+        showToast(`${res.msg}`, 'success');
         await this.loadImages();
       } else {
-        this.appendLog(`❌ 关闭失败: ${res.msg}`, true);
+        this.appendLog(`关闭失败: ${res.msg}`, true);
         showToast(`关闭失败: ${res.msg}`, 'error');
       }
     } catch (err) {
@@ -1718,27 +1750,28 @@ const TabImage = {
 
       if (ctrlSub) {
         ctrlSub.className = res.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
-        ctrlSub.textContent = res.g1_ctrl_running ? '🟢 运行中' : '⚪ 未运行';
+        ctrlSub.textContent = res.g1_ctrl_running ? '运行中' : '未运行';
       }
+      const httpRunning = res.http_agent_running !== undefined ? !!res.http_agent_running : (!!res.http_used || !!res.lora_recv_running);
       if (loraSub) {
-        loraSub.className = res.lora_recv_running ? 'container-status-badge running' : 'container-status-badge stopped';
-        loraSub.textContent = res.lora_recv_running ? '🟢 运行中' : '⚪ 未运行';
+        loraSub.className = httpRunning ? 'container-status-badge running' : 'container-status-badge stopped';
+        loraSub.textContent = httpRunning ? '运行中' : '未运行';
       }
 
       if (dotEl && textEl && badgeEl) {
-        if (res.all_running) {
+        if (res.all_running || (res.g1_ctrl_running && httpRunning)) {
           dotEl.style.background = '#34d399';
           dotEl.className = 'pulse-dot active';
           textEl.textContent = '运行中';
           badgeEl.style.borderColor = 'rgba(52, 211, 153, 0.4)';
           badgeEl.style.background = 'rgba(16, 185, 129, 0.12)';
-        } else if (res.g1_ctrl_running && !res.lora_recv_running) {
+        } else if (res.g1_ctrl_running && !httpRunning) {
           dotEl.style.background = '#fbbf24';
           dotEl.className = 'pulse-dot active';
           textEl.textContent = '仅运控';
           badgeEl.style.borderColor = 'rgba(251, 191, 36, 0.4)';
           badgeEl.style.background = 'rgba(245, 158, 11, 0.12)';
-        } else if (!res.g1_ctrl_running && res.lora_recv_running) {
+        } else if (!res.g1_ctrl_running && httpRunning) {
           dotEl.style.background = '#fbbf24';
           dotEl.className = 'pulse-dot active';
           textEl.textContent = '仅通信';
@@ -1757,10 +1790,10 @@ const TabImage = {
 
   async startRobotProcesses() {
     const btnStart = document.getElementById('tp-btn-start-process');
-    this.appendLog('正在远程拉起机器人机载程序 (run_bg.sh)...', false, '🤖');
+    this.appendLog('正在启动机器人机载运控服务...', false);
     if (btnStart) {
       btnStart.disabled = true;
-      btnStart.textContent = '⏳ 正在启动机载程序...';
+      btnStart.textContent = '正在启动服务...';
     }
 
     try {
@@ -1771,47 +1804,54 @@ const TabImage = {
         }, async (ok) => {
           if (btnStart) {
             btnStart.disabled = false;
-            btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+            btnStart.textContent = '启动服务';
           }
           if (ok) {
-            this.appendLog('✅ 机载程序 (run_bg.sh) 启动完成，正在后台运行。', false);
+            this.appendLog('机载服务启动完成，正在后台运行。', false);
           } else {
-            this.appendLog('⚠️ 机载程序启动遇到异常，请检查上方日志输出。', true);
+            this.appendLog('机载服务启动遇到异常，请检查上方日志输出。', true);
           }
           await this.checkProcessStatus();
         }, () => {
           // W-5: SSE 断流兜底——复位按钮避免永久 disabled
           if (btnStart) {
             btnStart.disabled = false;
-            btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+            btnStart.textContent = '启动服务';
           }
           this.appendLog('启动日志流中断，请检查连接后重试', true);
           this.checkProcessStatus();
         });
+      } else if (res && res.success) {
+        if (btnStart) {
+          btnStart.disabled = false;
+          btnStart.textContent = '启动服务';
+        }
+        this.appendLog(res.msg || '机载运控服务启动指令已通过 HTTP 下发。', false);
+        await this.checkProcessStatus();
       } else {
         if (btnStart) {
           btnStart.disabled = false;
-          btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+          btnStart.textContent = '启动服务';
         }
         this.appendLog(`启动失败: ${res?.msg || '未知错误'}`, true);
       }
     } catch (err) {
       if (btnStart) {
         btnStart.disabled = false;
-        btnStart.textContent = '🚀 启动机载程序 (run_bg.sh)';
+        btnStart.textContent = '启动服务';
       }
       this.appendLog(`请求异常: ${err.message || err}`, true);
     }
   },
 
   async stopRobotProcesses() {
-    if (!confirm('确定要停止机器人机载跳舞运控与 LoRa 接收进程 (pkill) 吗？')) return;
-    this.appendLog('正在发送停止机载进程指令 (pkill -f g1_ctrl_vsis ; pkill -f lora_recv_group)...', false, '⏹️');
+    if (!confirm('确定要停止机器人机载运控服务吗？')) return;
+    this.appendLog('正在停止机载运控进程...', false);
 
     try {
       const res = await API.stopRobotProcesses();
       if (res && res.success) {
-        this.appendLog('⚠️ 机器人机载运控与 LoRa 接收进程已停止。', false);
+        this.appendLog('机器人机载运控进程已停止。', false);
         setTimeout(() => this.checkProcessStatus(), 1000);
       } else {
         this.appendLog(`停止失败: ${res?.msg || '未知错误'}`, true);
@@ -1838,10 +1878,10 @@ const TabImage = {
     if (isErr || textMsg.includes('ERROR') || textMsg.includes('failed') || textMsg.includes('失败') || textMsg.includes('Permission denied')) {
       div.className = 'log-error';
       div.textContent = `[${timeStr}] ${prefixStr}${textMsg}`;
-    } else if (textMsg.includes('WARN') || textMsg.includes('警告') || textMsg.includes('warning') || textMsg.includes('⚠️')) {
+    } else if (textMsg.includes('WARN') || textMsg.includes('警告') || textMsg.includes('warning')) {
       div.className = 'log-warn';
       div.textContent = `[${timeStr}] ${prefixStr}${textMsg}`;
-    } else if (textMsg.includes('SUCCESS') || textMsg.includes('✅') || textMsg.includes('成功') || textMsg.includes('🎉') || textMsg.includes('就绪')) {
+    } else if (textMsg.includes('SUCCESS') || textMsg.includes('成功') || textMsg.includes('就绪')) {
       div.className = 'log-success';
       div.textContent = `[${timeStr}] ${prefixStr}${textMsg}`;
     } else {
@@ -1861,8 +1901,8 @@ const TabImage = {
   },
 
   async checkAndFixEnvironment() {
-    this.appendLog('正在对机器人环境与底层权限进行检测并自动修复...', false, '🛠️');
-    showToast('正在检测并修复机器人运行环境...', 'info');
+    this.appendLog('正在检测机器人运行环境...', false);
+    showToast('正在检测机器人运行环境...', 'info');
 
     try {
       const res = await API.checkRobotEnv();
@@ -1871,7 +1911,7 @@ const TabImage = {
           this.appendLog(line, isErr);
         }, async (ok) => {
           if (ok) {
-            showToast('✅ 机器人环境与权限修复已完成', 'success');
+            showToast('机器人环境检测已完成', 'success');
             await this.checkStatus();
             await this.checkProcessStatus();
           } else {
@@ -2021,7 +2061,7 @@ const TabLicense = {
           let dancesHtml = (p.dances || []).map(d => `<span class="card-badge" style="margin: 2px;">${escapeHtml(d)}</span>`).join(' ');
           this._showResult(`
             <div style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); padding: 12px; border-radius: 6px; color: #38bdf8; font-weight: 600; margin-bottom: 12px;">
-              📄 License 文件已加载，点击下方【部署 License 至机器人】开始写入并重启校验。
+              License 文件已加载，点击下方「部署 License」开始写入并校验。
             </div>
             <div class="card" style="padding: 14px;">
               <div style="font-size: 0.85rem; margin-bottom: 6px; user-select: text;"><b>授权客户:</b> ${escapeHtml(p.customer || '商业客户')} | <b>适用机型:</b> ${escapeHtml(p.model || 'G1')}</div>
@@ -2032,16 +2072,16 @@ const TabLicense = {
           `);
         } else {
           this._showResult(`<div style="color: var(--accent-cyan); padding: 12px; background: rgba(56,189,248,0.08); border-radius: 8px; border: 1px solid rgba(56,189,248,0.3);">
-            📄 <b>${escapeHtml(file.name)}</b> 已就绪，点击【部署 License 至机器人】写入并重启校验。
+            <b>${escapeHtml(file.name)}</b> 已就绪，点击「部署 License」写入并校验。
           </div>`);
         }
       } catch (_) {
         this._showResult(`<div style="color: var(--accent-cyan); padding: 12px; background: rgba(56,189,248,0.08); border-radius: 8px; border: 1px solid rgba(56,189,248,0.3);">
-          📄 <b>${escapeHtml(file.name)}</b> 已就绪，点击【部署 License 至机器人】写入并重启校验。
+          <b>${escapeHtml(file.name)}</b> 已就绪，点击「部署 License」写入并校验。
         </div>`);
       }
 
-      showToast('License 文件已读取，点击【部署 License】开始校验', 'info');
+      showToast('License 文件已读取，点击「部署 License」开始校验', 'info');
     };
     reader.readAsText(file);
   },
@@ -2052,7 +2092,7 @@ const TabLicense = {
   },
 
   clearResult() {
-    this._showResult('<div class="ops-empty-hint">选择或拖入 <code>license.json</code> 后，此处将展示授权客户、有效期、动作清单与下发校验结果。</div>');
+    this._showResult('<div class="ops-empty-hint">导入 <code>license.json</code> 后显示授权与校验结果。</div>');
   },
 
   async deploy() {
@@ -2061,31 +2101,58 @@ const TabLicense = {
       return;
     }
     const btn = document.getElementById('tp-deploy-btn');
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在部署 License...'; }
+    if (btn) { btn.disabled = true; btn.textContent = '正在部署 License...'; }
 
     showToast('正在写入 License 并校验授权...', 'info');
     try {
       const res = await API.deployLicense(this.licenseContent);
       if (res.success) {
-        showToast('✓ License 部署成功！正在自动拉起机载程序 (run_bg.sh)...', 'success', 3000);
+        showToast('License 部署成功，正在检查并启动机载服务...', 'success', 3000);
         let html = `
           <div style="background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); border-radius: 8px; padding: 16px; margin-bottom: 12px;">
-            <div style="color: #34d399; font-weight: 700; margin-bottom: 8px;">✅ 授权与生效校验成功！</div>
+            <div style="color: #34d399; font-weight: 700; margin-bottom: 8px;">授权与生效校验成功</div>
             <div style="font-size: 0.85rem; color: #a7f3d0;">${escapeHtml(res.msg)}</div>
             ${res.log_snippet ? `<div style="margin-top: 8px; font-family: monospace; font-size: 0.75rem; color: #a7f3d0; background: rgba(0,0,0,0.3); padding: 8px; border-radius: 4px; white-space: pre-wrap; max-height: 120px; overflow-y: auto;">${escapeHtml(res.log_snippet)}</div>` : ''}
           </div>
           <div id="tp-license-process-box" style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px; padding: 14px;">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 6px;" id="tp-lic-proc-title">🚀 正在拉起机载运控与通信程序 (run_bg.sh)...</div>
-            <div style="font-size: 0.78rem; color: var(--text-secondary);" id="tp-lic-proc-desc">正在启动跳舞运控 (g1_ctrl_vsis) 与 LoRa 接收程序，请稍候...</div>
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 6px;" id="tp-lic-proc-title">正在启动机载服务...</div>
+            <div style="font-size: 0.78rem; color: var(--text-secondary);" id="tp-lic-proc-desc">正在启动运控服务，请稍候...</div>
             <div style="display: flex; gap: 8px; margin-top: 8px;">
-              <span id="tp-lic-ctrl-badge" class="container-status-badge stopped" style="font-size: 0.72rem; padding: 2px 8px;">🦾 运控: 启动中</span>
-              <span id="tp-lic-lora-badge" class="container-status-badge stopped" style="font-size: 0.72rem; padding: 2px 8px;">📡 LoRa: 启动中</span>
+              <span id="tp-lic-ctrl-badge" class="container-status-badge stopped" style="font-size: 0.72rem; padding: 2px 8px;">运控: 启动中</span>
+              <span id="tp-lic-lora-badge" class="container-status-badge stopped" style="font-size: 0.72rem; padding: 2px 8px;">HTTP: 检测中</span>
             </div>
           </div>
         `;
         this._showResult(html);
 
-        // 自动拉起机载程序 run_bg.sh 并实时监听真实运控日志
+        const applyProcBadges = (pRes, ok) => {
+          const ctrlB = document.getElementById('tp-lic-ctrl-badge');
+          const loraB = document.getElementById('tp-lic-lora-badge');
+          const procTitle = document.getElementById('tp-lic-proc-title');
+          const procDesc = document.getElementById('tp-lic-proc-desc');
+          const httpOn = pRes?.http_agent_running !== undefined ? !!pRes.http_agent_running : (!!pRes?.http_used || !!pRes?.lora_recv_running);
+
+          if (ctrlB) {
+            ctrlB.className = pRes?.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
+            ctrlB.textContent = pRes?.g1_ctrl_running ? '运控: 运行中' : '运控: 未运行';
+          }
+          if (loraB) {
+            loraB.className = httpOn ? 'container-status-badge running' : 'container-status-badge stopped';
+            loraB.textContent = httpOn ? 'HTTP: 运行中' : 'HTTP: 未运行';
+          }
+
+          if (ok && (pRes?.all_running || pRes?.g1_ctrl_running)) {
+            if (procTitle) procTitle.textContent = '机载程序已启动就绪';
+            if (procDesc) procDesc.textContent = '运控与通信服务运行正常。';
+            showToast('机载程序启动成功！', 'success');
+          } else {
+            if (procTitle) procTitle.textContent = '启动指令已完成';
+            if (procDesc) procDesc.textContent = '服务已在后台处理，可刷新查看最新状态。';
+            showToast('机载程序已拉起', 'info');
+          }
+          this.syncAllStates();
+        };
+
         try {
           const startRes = await API.startRobotProcesses();
           if (startRes && startRes.success && startRes.task_id) {
@@ -2095,7 +2162,7 @@ const TabLicense = {
               if (line.includes('[PROGRESS')) {
                 const match = line.match(/\[PROGRESS\s+(\d+)%\]\s*(.*)/i);
                 if (match && procTitle) {
-                  procTitle.textContent = `🚀 启动进度 [${match[1]}%]: ${match[2] || ''}`;
+                  procTitle.textContent = `启动进度 [${match[1]}%]: ${match[2] || ''}`;
                 }
               } else if (line.includes('[运控日志]')) {
                 const clean = line.replace('[运控日志]', '').trim();
@@ -2106,48 +2173,30 @@ const TabLicense = {
               }
             }, async (ok) => {
               const pRes = await API.getRobotProcessStatus();
-              const ctrlB = document.getElementById('tp-lic-ctrl-badge');
-              const loraB = document.getElementById('tp-lic-lora-badge');
-              const procTitle = document.getElementById('tp-lic-proc-title');
-              const procDesc = document.getElementById('tp-lic-proc-desc');
-
-              if (ctrlB) {
-                ctrlB.className = pRes?.g1_ctrl_running ? 'container-status-badge running' : 'container-status-badge stopped';
-                ctrlB.textContent = pRes?.g1_ctrl_running ? '🦾 运行中' : '🦾 未运行';
-              }
-              if (loraB) {
-                loraB.className = pRes?.lora_recv_running ? 'container-status-badge running' : 'container-status-badge stopped';
-                loraB.textContent = pRes?.lora_recv_running ? '📡 运行中' : '📡 未运行';
-              }
-
-              if (ok && pRes?.all_running) {
-                if (procTitle) procTitle.textContent = '🎉 机载程序已启动就绪！';
-                if (procDesc) procDesc.textContent = '✅ 运控与通信服务运行正常。';
-                showToast('🎉 机载程序启动成功！', 'success');
-              } else {
-                if (procTitle) procTitle.textContent = '⚠️ 启动指令已完成';
-                if (procDesc) procDesc.textContent = '服务正在后台运行，可刷新查看最新状态。';
-                showToast('机载程序已拉起', 'info');
-              }
-              this.syncAllStates();
+              applyProcBadges(pRes, ok);
             }, () => {
-              // W-5: SSE 断流兜底——更新部署结果面板，避免进程状态卡片停留在“启动中”
               const procTitle = document.getElementById('tp-lic-proc-title');
               const procDesc = document.getElementById('tp-lic-proc-desc');
-              if (procTitle) procTitle.textContent = '⚠️ 启动日志流中断';
+              if (procTitle) procTitle.textContent = '启动日志流中断';
               if (procDesc) procDesc.textContent = '任务可能仍在后台执行，可稍后刷新状态查看。';
               showToast('机载程序启动日志流中断，可稍后刷新查看', 'warning');
               this.syncAllStates();
             });
+          } else if (startRes && startRes.success) {
+            const pRes = await API.getRobotProcessStatus();
+            applyProcBadges(pRes, true);
+          } else {
+            const pRes = await API.getRobotProcessStatus();
+            applyProcBadges(pRes, false);
           }
         } catch (e) {
           console.warn('拉起机载程序异常:', e);
         }
 
       } else {
-        showToast(`❌ 机器端校验失败: ${res.msg}`, 'error');
+        showToast(`机器端校验失败: ${res.msg}`, 'error');
         let html = `<div style="background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; padding: 16px;">
-          <div style="color: #f87171; font-weight: 700; margin-bottom: 8px;">❌ 校验失败: ${escapeHtml(res.msg)}</div>`;
+          <div style="color: #f87171; font-weight: 700; margin-bottom: 8px;">校验失败: ${escapeHtml(res.msg)}</div>`;
         if (res.log_snippet) {
           html += `<div style="margin-top: 8px; font-family: monospace; font-size: 0.75rem; color: #fca5a5; background: rgba(0,0,0,0.3); padding: 8px; border-radius: 4px; white-space: pre-wrap; max-height: 120px; overflow-y: auto;">${escapeHtml(res.log_snippet)}</div>`;
         }
@@ -2158,7 +2207,7 @@ const TabLicense = {
     } catch (err) {
       showToast(`部署 License 异常: ${err.message}`, 'error');
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '🚀 重新部署 License 至机器人'; }
+      if (btn) { btn.disabled = false; btn.textContent = '重新部署 License'; }
     }
   },
 

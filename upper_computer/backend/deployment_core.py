@@ -136,18 +136,12 @@ class DeploymentCore:
         if has_dev and has_perm and (has_bin or not os.path.exists("/home/ubuntu/vsis_mimic_deploy")):
             ch341_status = "ok"
             ch341_ver = f"已识别串口: {', '.join(active_nodes)}" + (f" (进程运行中 PID: {proc_out.strip()})" if is_proc_running else "")
-            ch341_msg = f"CH341 / USB 串口驱动及设备节点正常，权限已放行 (0666)"
-            ch341_can_fix = not is_proc_running and os.path.exists("/home/ubuntu/vsis_mimic_deploy")
-        elif ch341_found:
-            ch341_status = "warning"
-            ch341_ver = "CH341 内核模块已安装 (ch341.ko)"
-            ch341_msg = "内核驱动已就绪但未探测到插入的 USB 串口硬件，或权限需放行 (点击【一键修复】可自动配置 udev 与守护)"
-            ch341_can_fix = True
+            ch341_msg = "CH341 / USB 串口与权限正常"
         else:
-            ch341_status = "error"
-            ch341_ver = "未安装 (/dev/ttyCH341USB0 缺失)"
-            ch341_msg = "未检测到 CH341 驱动，请点击【一键修复】自动编译安装驱动并配置 LoRa 通信"
-            ch341_can_fix = True
+            ch341_status = "info"
+            ch341_ver = "未检测到（可选）"
+            ch341_msg = "网络已连通，日常控制走 Wi-Fi HTTP，无需 LoRa 串口"
+        ch341_can_fix = False
 
         # 6. 磁盘空间
         code, df_out, _ = ssh_manager.execute_command("df -BG / | tail -n 1")
@@ -170,7 +164,7 @@ class DeploymentCore:
                 except Exception:
                     disk_ver = df_out.strip()
 
-        all_ok = docker_ok and ch341_found and disk_ok
+        all_ok = docker_ok and disk_ok
 
         results["all_passed"] = all_ok
         results["items"] = {
@@ -196,8 +190,9 @@ class DeploymentCore:
                 "can_fix": False
             },
             "serial_ch341": {
-                "name": "LoRa CH341 串口与群控通信",
+                "name": "LoRa CH341 串口",
                 "status": ch341_status,
+                "optional": True,
                 "version": ch341_ver,
                 "msg": ch341_msg,
                 "can_fix": ch341_can_fix

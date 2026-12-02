@@ -6,7 +6,7 @@
         <div class="remote-guide-container">
           <div class="card">
             <div class="card-header">
-              <div class="card-title">🎮 宇树物理遥控器按键图解</div>
+              <div class="card-title">宇树物理遥控器按键图解</div>
             </div>
             <div style="background: rgba(0,0,0,0.4); border-radius: 8px; padding: 12px; text-align: center;">
               <img src="assets/remote_guide.svg" alt="遥控器图解" style="max-width: 100%; height: auto;">
@@ -15,55 +15,50 @@
 
           <div class="card">
             <div class="card-header">
-              <div class="card-title">📋 现场操作顺序与命令表</div>
+              <div class="card-title">操作顺序与 Wi-Fi HTTP 指令表</div>
             </div>
             <div style="font-size: 0.85rem; color: #93c5fd; margin-bottom: 12px;">
-              <b>标准动作执行顺序：</b> 站立 (STAND) ➔ 等待3秒 ➔ 步态 (GAIT) ➔ 舞蹈 (DANCE) ➔ 软停/急停
+              <b>标准控制顺序：</b> 站立 (STAND) -&gt; 步态 (GAIT) -&gt; 移动 / 舞蹈 -&gt; 停止 (STOP)（日常控制走 Wi-Fi 局域网 HTTP :8090，无需 SSH 或 LoRa）
             </div>
 
             <table class="cmd-table">
               <thead>
                 <tr>
-                  <th>命令字</th>
-                  <th>按键映射</th>
+                  <th>HTTP 指令</th>
+                  <th>对应快捷键 / 手柄</th>
                   <th>功能说明</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td><span class="cmd-code">ALL|STAND</span></td>
-                  <td>L1+START</td>
-                  <td>进入 FixStand 固定站立状态</td>
+                  <td><span class="cmd-code">STAND</span></td>
+                  <td>键盘 1 / L1+START</td>
+                  <td>进入固定站立姿态（已处于导航时自动退出导航）</td>
                 </tr>
                 <tr>
-                  <td><span class="cmd-code">ALL|GAIT</span></td>
-                  <td>R1+START</td>
-                  <td>进入 RL_MJAMP 步态（可移动）</td>
+                  <td><span class="cmd-code">GAIT</span></td>
+                  <td>键盘 2 / R1+START</td>
+                  <td>进入步态平衡状态，允许移动或触发舞蹈动作</td>
                 </tr>
                 <tr>
-                  <td><span class="cmd-code">ALL|DANCE,G1_TIKTOK</span></td>
-                  <td>L1+UP</td>
-                  <td>播放抖音摇摆舞 (Group 1)</td>
+                  <td><span class="cmd-code">FORWARD,&lt;t&gt; / BACKWARD,&lt;t&gt;</span></td>
+                  <td>W / S</td>
+                  <td>前进 / 后退（A / D 左右平移，Q / E 原地转向）</td>
                 </tr>
                 <tr>
-                  <td><span class="cmd-code">ALL|DANCE,G1_TURN_JUMP</span></td>
-                  <td>L1+DOWN</td>
-                  <td>播放旋转跳跃舞</td>
+                  <td><span class="cmd-code">DANCE,&lt;别名&gt;</span></td>
+                  <td>动作面板点击</td>
+                  <td>执行机载授权舞蹈动作（别名与机载列表自动同步）</td>
                 </tr>
                 <tr>
-                  <td><span class="cmd-code">ALL|DANCE,G2_WAVE</span></td>
-                  <td>R1+UP</td>
-                  <td>播放机械手臂波浪舞 (Group 2)</td>
+                  <td><span class="cmd-code">STOP</span></td>
+                  <td>空格 / B 键</td>
+                  <td>停止速度并恢复稳定站立（急停立即归零）</td>
                 </tr>
                 <tr>
-                  <td><span class="cmd-code">ALL|STOP</span></td>
-                  <td>B 键</td>
-                  <td>软停：减速归零，保持站立</td>
-                </tr>
-                <tr>
-                  <td><span class="cmd-code">ALL|EMERGENCY</span></td>
-                  <td>L2+R2+B</td>
-                  <td><b style="color: #f87171;">硬停：立即零轴取消所有控制</b></td>
+                  <td><span class="cmd-code">PASSIVE</span></td>
+                  <td>趴下卸力按钮（需确认）</td>
+                  <td><b style="color: #f87171;">阻尼卸力保护：仅在安全着地或架起时确认执行</b></td>
                 </tr>
               </tbody>
             </table>

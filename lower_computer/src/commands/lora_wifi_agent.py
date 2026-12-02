@@ -10,6 +10,7 @@ import shlex
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from src.commands.wifi_nmcli_ops import build_configure_ipv4_script, build_connect_script
 from src.commands.wifi_nmcli_parser import (
     is_forbidden_iface_name,
     parse_device_state,
@@ -193,16 +194,8 @@ class LoraWifiAgent:
         if self._bridge is not None:
             return self._bridge.wifi_connect(ssid=clean_ssid, password=password, ifname=ifname, ipv4=ipv4)
 
-        q_if, q_ssid = shlex.quote(ifname), shlex.quote(clean_ssid)
-        pwd_arg = f" password {shlex.quote(password)}" if password else ""
-        cmd = (
-            "export LC_ALL=C TERM=dumb PAGER=\n"
-            "nmcli radio wifi on >/dev/null 2>&1 || true\n"
-            f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true\n"
-            f"nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_arg} ifname {q_if} || exit $?\n"
-            f"nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}"
-        )
-        rc, out, err_s = self._shell(cmd, 65.0)
+        cmd = build_connect_script(ifname, clean_ssid, password)
+        rc, out, err_s = self._shell(cmd, 70.0)
         if rc != 0:
             return {
                 "ok": False, "ssid": clean_ssid, "ifname": ifname, "raw_output": (out or err_s).strip(),
@@ -213,6 +206,7 @@ class LoraWifiAgent:
                 ifname=ifname, method=str(ipv4.get("method", "auto")),
                 address=str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "255.255.255.0")),
                 gateway=str(ipv4.get("gateway", "")), dns=str(ipv4.get("dns", "")),
+                target_ssid=clean_ssid, skip_if_same_auto=True,
             )
             if not ip_res.get("ok"):
                 return ip_res
@@ -233,6 +227,7 @@ class LoraWifiAgent:
     def configure_ipv4(
         self, ifname: str = "wlan0", method: str = "manual", address: str = "",
         netmask: str = "255.255.255.0", gateway: str = "", dns: str = "",
+        target_ssid: str = "", skip_if_same_auto: bool = False,
     ) -> Dict[str, Any]:
         guard = self._assert_wifi_device(ifname)
         if guard is not None:
@@ -255,25 +250,11 @@ class LoraWifiAgent:
         else:
             addr_str, gw_str, dns_str, ign_dns = "", "", "", "no"
 
-        q_if = shlex.quote(ifname)
-        mod_args = " ".join([
-            "ipv4.method", shlex.quote(mode),
-            "ipv4.addresses", shlex.quote(addr_str),
-            "ipv4.gateway", shlex.quote(gw_str),
-            "ipv4.dns", shlex.quote(dns_str),
-            "ipv4.ignore-auto-dns", ign_dns,
-        ])
-        cmd = (
-            "export LC_ALL=C TERM=dumb PAGER=\n"
-            f'uuid=$(nmcli -t -f UUID,DEVICE connection show --active | awk -F: -v d={q_if} \'$2==d{{print $1}}\')\n'
-            '[ -n "$uuid" ] || { echo "请先连接一个 Wi-Fi 热点后再修改无线 IP" >&2; exit 2; }\n'
-            'ctype=$(nmcli -g connection.type connection show uuid "$uuid")\n'
-            '[ "$ctype" = "802-11-wireless" ] || { echo "安全拦截：禁止修改非无线配置 ($ctype)" >&2; exit 3; }\n'
-            f'nmcli connection modify uuid "$uuid" {mod_args} && '
-            f'nmcli connection up uuid "$uuid" ifname {q_if} && '
-            f'nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}'
+        cmd = build_configure_ipv4_script(
+            ifname=ifname, mode=mode, addr_str=addr_str, gw_str=gw_str,
+            dns_str=dns_str, ign_dns=ign_dns, target_ssid=target_ssid, skip_if_same_auto=skip_if_same_auto,
         )
-        rc, out, err_s = self._shell(cmd, 30.0)
+        rc, out, err_s = self._shell(cmd, 35.0)
         state = parse_device_state(out)
         if not state.get("ip_address") and mode == "manual":
             state["ip_address"] = address.split("/", 1)[0]

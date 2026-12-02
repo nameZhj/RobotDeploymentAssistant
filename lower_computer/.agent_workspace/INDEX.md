@@ -22,6 +22,7 @@ src/commands/motion_command_executor.py | Dispatches G1 LRMP/ROS/UDP commands, e
 src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
 src/commands/system_ops_service.py | Onboard system service for machine ID, license deployment, dance package hot-update, processes, and logs. | SystemOpsService
 src/commands/teleop_order_guard.py | Monotonic session sequence guard preventing stale delayed teleop HTTP requests from overriding STOP. | extract_teleop_meta, TeleopOrderGuard
+src/commands/wifi_nmcli_ops.py | Resilient nmcli shell command builders for onboard Wi-Fi connect and IPv4 modification. | build_connect_script, build_configure_ipv4_script
 src/commands/wifi_nmcli_parser.py | Pure nmcli/ip parsers, saved-profile extractors, and wired-protection validators for onboard Wi-Fi management. | WIRED_DEFAULT_SUBNET, is_forbidden_iface_name, parse_device_state, parse_wired_interfaces, parse_saved_wifi_profiles, parse_scan_networks, validate_wifi_static_ipv4
 src/config/__init__.py | Exports for lower computer ROS environment constants and onboard configuration readers. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig, RobotConfigReader
 src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, log_agent_event

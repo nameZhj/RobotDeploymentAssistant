@@ -394,6 +394,17 @@ def configure_robot_wifi_ipv4():
     return _wifi_json_response(res)
 
 
+def _should_return_http_result(http_res: dict) -> bool:
+    """Return True when HTTP bridge succeeded, received a real HTTP response, or no SSH session is open."""
+    if not isinstance(http_res, dict):
+        return False
+    if http_res.get("ok"):
+        return True
+    if http_res.get("http_used"):
+        return int(http_res.get("status_code", 0) or 0) > 0 or not ssh_manager.is_connected()
+    return False
+
+
 # ==========================================
 # 3. 环境预检与一键修复 API
 # ==========================================
@@ -402,7 +413,7 @@ def run_precheck():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.precheck(robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = deployment_core.run_environment_precheck()
     return jsonify({"success": True, "data": res})
@@ -449,13 +460,19 @@ def list_images():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_docker_status(robot_ip=robot_ip)
-        if http_res.get("ok"):
-            d = http_res.get("data") or {}
-            imgs = d.get("images", [])
+        if _should_return_http_result(http_res):
+            if http_res.get("ok"):
+                d = http_res.get("data") or {}
+                imgs = d.get("images", [])
+                return jsonify({
+                    "success": True, "http_used": True,
+                    "images": imgs, "available_images": imgs, "all_images": imgs,
+                    "running_containers": d.get("running_containers", []),
+                })
             return jsonify({
-                "success": True, "http_used": True,
-                "images": imgs, "available_images": imgs, "all_images": imgs,
-                "running_containers": d.get("running_containers", []),
+                "success": False, "http_used": True,
+                "images": [], "available_images": [], "all_images": [],
+                "running_containers": [], "msg": http_res.get("msg", ""),
             })
     res = deployment_core.list_docker_images()
     return jsonify({
@@ -472,8 +489,13 @@ def list_containers():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_docker_status(robot_ip=robot_ip)
-        if http_res.get("ok"):
-            return jsonify({"success": True, "http_used": True, "containers": (http_res.get("data") or {}).get("containers", [])})
+        if _should_return_http_result(http_res):
+            return jsonify({
+                "success": bool(http_res.get("ok")),
+                "http_used": True,
+                "containers": (http_res.get("data") or {}).get("containers", []),
+                "msg": http_res.get("msg", ""),
+            })
     containers = deployment_core.list_containers()
     return jsonify({"success": True, "containers": containers})
 
@@ -509,7 +531,7 @@ def upload_image():
     if not ssh_manager.is_connected():
         conn_ok, msg = ssh_manager.connect()
         if not conn_ok:
-            return jsonify({"success": False, "msg": f"未连接至机器人 (192.168.123.164): {msg}，请先在顶部连接机器人"})
+            return jsonify({"success": False, "msg": f"未建立有线 SSH 维护连接 (192.168.123.164): {msg}，Docker 镜像上传需通过有线 SSH 执行"})
 
     filename = os.path.basename(local_path)
     file_size = os.path.getsize(local_path)
@@ -672,8 +694,8 @@ def get_container_status():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_docker_status(robot_ip=robot_ip)
-        if http_res.get("ok"):
-            return jsonify({"success": True, "http_used": True, "data": http_res.get("data", {})})
+        if _should_return_http_result(http_res):
+            return jsonify({"success": bool(http_res.get("ok")), "http_used": True, "data": http_res.get("data", {}), "msg": http_res.get("msg", "")})
     res = deployment_core.check_container_and_autostart_status()
     return jsonify({"success": True, "data": res})
 
@@ -682,12 +704,24 @@ def get_container_status():
 def start_container():
     data = request.json or {}
     image_name = data.get("image_name", "rl_cu118:2.0")
+    robot_ip = data.get("robot_ip", "")
     task_id = f"docker_start_{int(time.time())}"
     q = _create_stream_queue(task_id)
 
     def _worker():
         def _cb(line, is_err):
             push_stream_msg(task_id, line, is_err)
+
+        if robot_ip or http_lower_bridge.active_robot_ip:
+            docker_st = http_lower_bridge.get_docker_status(robot_ip=robot_ip)
+            is_running = bool(docker_st.get("ok") and (docker_st.get("data") or {}).get("is_container_running"))
+            action = "restart" if is_running else "start"
+            _cb(f"正在通过 HTTP {'重启' if action == 'restart' else '启动'}容器 vsis_g1 ...\n", False)
+            http_res = http_lower_bridge.control_container(action, container_name="vsis_g1", robot_ip=robot_ip)
+            _cb(f"{http_res.get('msg') or ('容器操作成功' if http_res.get('ok') else '容器操作失败')}\n", not http_res.get("ok"))
+            if _should_return_http_result(http_res):
+                push_stream_msg(task_id, f"__TASK_DONE__:{bool(http_res.get('ok'))}\n", False)
+                return
 
         ok, msg = deployment_core.start_container(image_name, _cb)
         push_stream_msg(task_id, f"__TASK_DONE__:{ok}\n", False)
@@ -703,7 +737,7 @@ def stop_container_route():
     robot_ip = data.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_container("stop", container_name=container_name, robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     ok, msg = deployment_core.stop_container(container_name)
     return jsonify({"success": ok, "msg": msg})
@@ -716,7 +750,7 @@ def restart_container_route():
     robot_ip = data.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_container("restart", container_name=container_name, robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     ok, msg = deployment_core.restart_container(container_name)
     return jsonify({"success": ok, "msg": msg})
@@ -729,7 +763,7 @@ def config_autostart():
     robot_ip = data.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.set_robot_id(robot_id, robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = deployment_core.configure_autostart_and_robot_id(robot_id)
     return jsonify(res)
@@ -737,12 +771,27 @@ def config_autostart():
 
 @app.route("/api/robot/check_env", methods=["POST"])
 def check_robot_env():
+    data = request.get_json(silent=True) or {}
+    robot_ip = data.get("robot_ip", "")
     task_id = f"check_env_{int(time.time())}"
     q = _create_stream_queue(task_id)
 
     def _worker():
         def _cb(line, is_err):
             push_stream_msg(task_id, line, is_err)
+
+        if (robot_ip or http_lower_bridge.active_robot_ip) and not ssh_manager.is_connected():
+            _cb("正在通过 Wi-Fi HTTP 检查机器人环境...\n", False)
+            http_res = http_lower_bridge.precheck(robot_ip=robot_ip)
+            items = (http_res.get("data") or {}).get("items") or {}
+            for item in items.values():
+                st = item.get("status", "info")
+                _cb(f"[{st.upper()}] {item.get('name', '')}: {item.get('version', '')} ({item.get('msg', '')})\n", st == "error")
+            if not http_res.get("ok"):
+                _cb(f"[ERROR] {http_res.get('msg') or 'HTTP 环境检测失败'}\n", True)
+            all_ok = bool(http_res.get("ok") and (http_res.get("data") or {}).get("all_passed", True))
+            push_stream_msg(task_id, f"__TASK_DONE__:{all_ok}\n", False)
+            return
 
         res = deployment_core.check_and_fix_robot_environment(_cb)
         ok = res.get("success", False) and res.get("has_valid_id", False)
@@ -757,7 +806,7 @@ def get_robot_process_status():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_processes(robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = deployment_core.get_robot_process_status()
     return jsonify(res)
@@ -770,7 +819,7 @@ def start_robot_processes_route():
     robot_ip = data.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_processes("start", robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     task_id = f"robot_proc_start_{int(time.time())}"
     q = _create_stream_queue(task_id)
@@ -793,7 +842,7 @@ def stop_robot_processes_route():
     robot_ip = data.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_processes("stop", robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     ok, msg = deployment_core.stop_robot_processes()
     return jsonify({"success": ok, "msg": msg})
@@ -828,7 +877,7 @@ def get_machine_id():
     robot_ip = request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_machine_id(robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = deployment_core.read_machine_id()
     return jsonify(res)
@@ -876,7 +925,7 @@ def deploy_license():
 
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.deploy_license(content_str, robot_ip=robot_ip)
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = license_service.deploy_license_to_robot(content_str)
     return jsonify(res)
@@ -956,12 +1005,12 @@ def update_dance():
 
         try:
             if http_lower_bridge.active_robot_ip:
-                _cb(f"[HTTP STEP 1/2] 🚀 通过 Wi-Fi HTTP 上传并解压动作包 [{os.path.basename(temp_zip_path)}] ...\n", False)
+                _cb(f"[HTTP STEP 1/2] 通过 Wi-Fi HTTP 上传并解压动作包 [{os.path.basename(temp_zip_path)}] ...\n", False)
                 http_dp = http_lower_bridge.deploy_dance_zip(temp_zip_path)
                 if http_dp.get("ok"):
-                    _cb(f"[HTTP STEP 2/2] 🔄 {http_dp.get('msg', '动作包已部署')}，正在通过 HTTP 重启机载进程...\n", False)
+                    _cb(f"[HTTP STEP 2/2] {http_dp.get('msg', '动作包已部署')}，正在通过 HTTP 重启机载进程...\n", False)
                     http_lower_bridge.control_processes("restart")
-                    _cb("[SUCCESS] 🎉 舞蹈动作包已通过 Wi-Fi HTTP 部署完成！\n", False)
+                    _cb("[SUCCESS] 舞蹈动作包已通过 Wi-Fi HTTP 部署完成！\n", False)
                     push_stream_msg(task_id, "__TASK_DONE__:True\n", False)
                     return
                 _cb(f"[WARN] Wi-Fi HTTP 部署失败 ({http_dp.get('msg')})，尝试回退检查...\n", True)
@@ -970,7 +1019,7 @@ def update_dance():
                 push_stream_msg(task_id, "__TASK_DONE__:False\n", False)
                 return
 
-            _cb(f"[STEP 1/2] 🚀 开始导入舞蹈动作包 [{os.path.basename(temp_zip_path)}] ...\n", False)
+            _cb(f"[STEP 1/2] 开始导入舞蹈动作包 [{os.path.basename(temp_zip_path)}] ...\n", False)
 
             # 1. 解压并覆盖至目标目录 /secure/config_vsis
             ok_zip, msg_zip = dance_updater.deploy_zip_package(temp_zip_path, _cb, dest_path=dest_path)
@@ -980,14 +1029,14 @@ def update_dance():
                 return
 
             # 2. 自动热重启机载进程
-            _cb("[STEP 2/2] 🔄 正在自动热重启机载运控与跳舞进程使新配置生效...\n", False)
+            _cb("[STEP 2/2] 正在自动热重启机载运控与跳舞进程使新配置生效...\n", False)
             ok_restart = dance_updater.restart_control_processes(_cb)
             if ok_restart:
-                _cb("[SUCCESS] 🎉 舞蹈动作压缩包导入、解压覆盖与跳舞程序自动热重启已全部圆满完成！\n", False)
-                _cb("[READY] 💡 新舞蹈动作已就绪，可随时在群控页面下发指令进行测试。\n", False)
+                _cb("[SUCCESS] 舞蹈动作压缩包导入、解压覆盖与跳舞程序自动热重启已完成！\n", False)
+                _cb("[READY] 新舞蹈动作已就绪，可随时在群控页面下发测试。\n", False)
                 push_stream_msg(task_id, "__TASK_DONE__:True\n", False)
             else:
-                _cb("[WARN] 机载进程重启遇到异常，请在【镜像与容器管理】页面检查运行状态。\n", True)
+                _cb("[WARN] 机载进程重启遇到异常，请在【舞蹈与镜像管理】页面检查运行状态。\n", True)
                 push_stream_msg(task_id, "__TASK_DONE__:False\n", False)
 
         except Exception as e:
@@ -1110,7 +1159,9 @@ def get_logs():
         http_res = http_lower_bridge.fetch_logs(
             log_type=log_type, lines=lines, container=container_name, robot_ip=robot_ip
         )
-        if http_res.get("ok"):
+        if _should_return_http_result(http_res):
+            if not http_res.get("ok") and not http_res.get("raw_text"):
+                http_res["raw_text"] = http_res.get("msg") or "拉取日志失败"
             return jsonify(http_res)
     res = log_diagnostics.fetch_logs(log_type, container_name, lines)
     return jsonify(res)

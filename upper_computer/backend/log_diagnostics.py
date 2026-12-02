@@ -11,8 +11,8 @@ DIAGNOSTIC_RULES = [
         "id": "missing_ch341",
         "regex": r"(/dev/ttyCH341USB0.*(?:No such file|not found|cannot open)|open serial error|CH341.*failed)",
         "title": "CH341 串口驱动缺失或硬件未插",
-        "severity": "danger",
-        "description": "系统未能找到 /dev/ttyCH341USB0 串口设备。驱动装在宿主机上，如果缺失将导致 LoRa 群控接收端无法接收无线指令。",
+        "severity": "warning",
+        "description": "未检测到 /dev/ttyCH341USB0 串口设备（仅影响 LoRa 串口配网，不影响 Wi-Fi HTTP 控制）。",
         "fix_title": "一键修复 CH341 驱动",
         "fix_action": "fix_ch341"
     },
@@ -57,7 +57,7 @@ DIAGNOSTIC_RULES = [
         "regex": r"(robot_id.*empty|robot_id cannot be ALL|invalid robot_id)",
         "title": "Robot ID 格式错误",
         "severity": "warning",
-        "description": "lora_robot_id.txt 中的 ID 必须为 A/B/C/D 中的一个，且不可为 ALL 或为空。",
+        "description": "Robot ID 须为 1~20 位字母、数字、下划线或短横线，且不可为空或 ALL。",
         "fix_title": "一键重置 Robot ID 为 A",
         "fix_action": "fix_robot_id"
     }
@@ -81,7 +81,7 @@ class LogDiagnostics:
                 "log_type": log_type,
                 "target_container": "",
                 "available_containers": [],
-                "raw_text": "【未连接至机器人】请先点击顶部的【连接机器人】(192.168.123.164)。",
+                "raw_text": "未连接机器人，请先在「机器人管理」添加在线设备。",
                 "lines_count": 0,
                 "diagnostics": []
             }
@@ -133,14 +133,14 @@ class LogDiagnostics:
             # 主控运控日志：优先直接从 vsis_g1 容器内读取完整日志与实时进程
             cmd = (
                 "echo '=========================================' && "
-                "echo '🤖 [1. 运控进程运行状态 (g1_ctrl_vsis / sec_run)]' && "
+                "echo '[1. 运控进程运行状态 (g1_ctrl_vsis / sec_run)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} ps aux 2>/dev/null | grep -E 'g1_ctrl_vsis|sec_run' | grep -v grep "
                 "|| ps aux | grep -E 'g1_ctrl_vsis|sec_run' | grep -v grep "
                 "|| echo '[OFFLINE] 容器与宿主机均未检测到 g1_ctrl_vsis 运行进程' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '📋 [2. 运控核心实时日志 (最新 {lines} 行)]' && "
+                "echo '[2. 运控核心实时日志 (最新 {lines} 行)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null "
                 "|| ( [ -f /home/ubuntu/vsis_mimic_deploy/log/sec_run.log ] && tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/sec_run.log ) "
@@ -151,28 +151,28 @@ class LogDiagnostics:
             # LoRa 群控通信与接收日志
             cmd = (
                 "echo '=========================================' && "
-                "echo '📡 [1. 硬件 USB 串口设备检测 (/dev/ttyCH341* /dev/ttyUSB*)]' && "
+                "echo '[1. 硬件 USB 串口设备检测 (/dev/ttyCH341* /dev/ttyUSB*)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} ls -l /dev/ttyCH341* /dev/ttyUSB* 2>/dev/null "
                 "|| ls -l /dev/ttyCH341* /dev/ttyUSB* 2>/dev/null "
                 "|| echo '[WARN] 未检测到 /dev/ttyCH341USB0 串口（请确认 USB 模块已插入）' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '🆔 [2. 本机分配的 Robot ID (群控寻址唯一标识)]' && "
+                "echo '[2. 本机分配的 Robot ID (群控寻址唯一标识)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null "
                 "|| cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null "
                 "|| echo '[提示] 尚未分配 Robot ID' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '⚡ [3. LoRa 群控接收进程状态 (lora_recv_group)]' && "
+                "echo '[3. LoRa 群控接收进程状态 (lora_recv_group)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} ps aux 2>/dev/null | grep -E 'lora_recv_group|lora_send' | grep -v grep "
                 "|| ps aux | grep -E 'lora_recv_group|lora_send' | grep -v grep "
                 "|| echo '[OFFLINE] 容器与宿主机均未运行 lora_recv_group 接收进程' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '📋 [4. LoRa 无线通信接收实时日志 (最新 {lines} 行)]' && "
+                "echo '[4. LoRa 无线通信接收实时日志 (最新 {lines} 行)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log 2>/dev/null "
                 "|| ( [ -f /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log ] && tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log ) "

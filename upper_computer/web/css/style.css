@@ -755,6 +755,11 @@ body {
   flex: 1;
 }
 
+.net-transport-status-wrap .card-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .net-transport-desc {
   font-size: 0.75rem;
   color: var(--text-secondary);

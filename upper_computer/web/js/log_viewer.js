@@ -126,7 +126,7 @@ const LogViewer = {
     for (const c of containers) {
       const opt = document.createElement('option');
       opt.value = c.name;
-      opt.textContent = `📦 ${c.name} (${c.status})`;
+      opt.textContent = `${c.name} (${c.status})`;
       if (c.name === currentVal) {
         opt.selected = true;
       }
@@ -266,7 +266,7 @@ const LogViewer = {
       if (filterVal && !line.toLowerCase().includes(filterVal)) continue;
 
       // 进程状态 section 标题行或长分隔线单独作为横条展示，不加时间戳
-      if ((line.startsWith('===') && line.endsWith('===')) || line.startsWith('=========================================') || /^[🤖📋📡⚡🆔🔌]\s*\[/.test(line)) {
+      if ((line.startsWith('===') && line.endsWith('===')) || line.startsWith('=========================================')) {
         formattedHtml += `<div class="log-section-header">${this.escapeHtml(line)}</div>`;
         continue;
       }
@@ -331,7 +331,6 @@ const LogViewer = {
     if (!diagnostics || diagnostics.length === 0) {
       diagContainer.innerHTML = `
         <div style="padding: 10px 14px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; color: #34d399; font-size: 0.82rem; display: flex; align-items: center; gap: 8px;">
-          <span>✅</span>
           <span>智能诊断：未发现异常故障，各组件运行指标正常。</span>
         </div>
       `;
@@ -347,7 +346,7 @@ const LogViewer = {
       html += `
         <div class="diag-alert ${isDanger ? '' : 'warning'}">
           <div style="flex: 1;">
-            <div class="diag-title">⚠️ ${this.escapeHtml(diag.title)}</div>
+            <div class="diag-title">${this.escapeHtml(diag.title)}</div>
             <div class="diag-desc">${this.escapeHtml(diag.description)}</div>
             <div style="margin-top: 6px; font-family: monospace; font-size: 0.75rem; color: #9ca3af; background: rgba(0,0,0,0.3); padding: 4px 8px; border-radius: 4px; user-select: text;">
               匹配特征: ${this.escapeHtml(diag.matched_text)}
@@ -355,10 +354,10 @@ const LogViewer = {
           </div>
           <div style="display: flex; flex-direction: column; gap: 6px; align-items: flex-end;">
             <button class="btn ${isDanger ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="LogViewer.triggerFix('${diag.fix_action}')">
-              🛠️ ${diag.fix_title}
+              ${diag.fix_title}
             </button>
             <button type="button" class="btn-copy-mini btn-copy-diag" data-idx="${copyIdx}">
-              📋 复制诊断
+              复制诊断
             </button>
           </div>
         </div>
@@ -378,10 +377,11 @@ const LogViewer = {
       App.switchTab('tab-precheck');
       TabPrecheck.fixCh341();
     } else if (action === 'goto_license') {
-      App.switchTab('tab-network');
+      App.switchTab('tab-license');
     } else if (action === 'restart_processes') {
       showToast('正在重启控制进程...', 'info');
-      Wizard.restartProcesses();
+      App.switchTab('tab-image');
+      TabImage.startRobotProcesses();
     } else if (action === 'goto_precheck') {
       App.switchTab('tab-precheck');
     } else if (action === 'fix_robot_id') {
@@ -403,10 +403,10 @@ const LogViewer = {
 
     if (card.classList.contains('fullscreen-console')) {
       card.classList.remove('fullscreen-console');
-      if (btn) btn.textContent = '⛶ 全屏';
+      if (btn) btn.textContent = '全屏';
     } else {
       card.classList.add('fullscreen-console');
-      if (btn) btn.textContent = '🗗 还原';
+      if (btn) btn.textContent = '还原';
     }
   },
 

@@ -91,6 +91,23 @@ def _docker_control_exec(runner: ShellArgvFn, action: str, container_name: str) 
     }
 
 
+def _docker_logs_exec(runner: ShellArgvFn, container_name: str, lines: int) -> Dict[str, Any]:
+    name = (container_name or "vsis_g1").strip()
+    if not re.match(r"^[A-Za-z0-9_.-]+$", name):
+        return {"ok": False, "log_type": "container", "target_container": name, "lines": [], "raw_text": "", "message": f"非法容器名: {container_name}"}
+    n = max(10, min(2000, int(lines)))
+    rc, out, err_s = runner(["docker", "logs", "--timestamps", "--tail", str(n), name], 10.0)
+    text = out or err_s
+    return {
+        "ok": rc == 0,
+        "log_type": "container",
+        "target_container": name,
+        "lines": text.splitlines(),
+        "raw_text": text,
+        "message": "" if rc == 0 else (err_s or "docker logs 失败"),
+    }
+
+
 def dispatch_bridge_request(
     agent: LoraWifiAgent,
     runner: ShellArgvFn,
@@ -142,6 +159,14 @@ def dispatch_bridge_request(
     if m == "GET" and path == "/internal/docker/status":
         res = _docker_status_summary(runner)
         return (200 if res.get("ok") else 503), res
+    if m == "GET" and path == "/internal/docker/logs":
+        cname = str(query.get("container", ["vsis_g1"])[0] or "vsis_g1").strip()
+        try:
+            lines = int(query.get("lines", ["200"])[0] or 200)
+        except ValueError:
+            lines = 200
+        res = _docker_logs_exec(runner, cname, lines)
+        return (200 if res.get("ok") else 404), res
     if m == "POST" and path == "/internal/docker/control":
         res = _docker_control_exec(runner, str(body.get("action", "")), str(body.get("container_name", "vsis_g1")))
         return (200 if res.get("ok") else 400), res
