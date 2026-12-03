@@ -490,6 +490,22 @@ const TabNetwork = {
         b.textContent = '已连接';
         badges.appendChild(b);
       }
+      if (net.dual_band) {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag wifi-tag-saved';
+        b.textContent = net.is_5ghz ? '双频·5G优先' : '双频·2.4G降级';
+        badges.appendChild(b);
+      } else if (net.is_5ghz) {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag wifi-tag-saved';
+        b.textContent = '5GHz';
+        badges.appendChild(b);
+      } else if (net.band === '2.4GHz') {
+        const b = document.createElement('span');
+        b.className = 'wifi-tag';
+        b.textContent = '2.4G降级';
+        badges.appendChild(b);
+      }
       if (net.saved || net.saved_ipv4 || this._savedProfiles[net.ssid]) {
         const b = document.createElement('span');
         b.className = 'wifi-tag wifi-tag-saved';

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlai
 from src.core.event_bus import StudioEvent
 from src.domain.trajectory_entities import ControlPoint2D, TrajectoryEntity
 from src.math.trajectory_sampler import sample_trajectory_50fps
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
@@ -138,12 +139,11 @@ class TrajectoryEditorModal(UDialog):
             self.confirm_btn.clicked.connect(self._on_save)
         self._recalc_metrics()
         self._on_point_selected(self.canvas.selected_idx if self.canvas.selected_idx is not None else -1)
-        if not state.live_poses.get_all_stage_poses():
-            for r_ip in sorted({str(t.robot_ip).strip() for t in state.tracks if getattr(t, "robot_ip", "").strip()}):
-                run_in_background(
-                    lambda rip=r_ip: state.http_rpc.ensure_localization(rip, prepare_posture=False, allow_interrupt_mapping=False),
-                    busy_text=None,
-                )
+        if not state.live_poses.get_all_stage_poses(selected_only=True):
+            store = get_fleet_selection_store()
+            sel = set(store.get_selected_ids()) if store.get_robots() else None
+            for r_ip in sorted({str(t.robot_ip).strip() for t in state.tracks if getattr(t, "robot_ip", "").strip() and (sel is None or t.target_id.strip().upper() in sel)}):
+                run_in_background(lambda rip=r_ip: state.http_rpc.ensure_localization(rip, prepare_posture=False, allow_interrupt_mapping=False), busy_text=None)
 
     def done(self, r: int) -> None:
         self.teleop_panel.stop_teleop(); self.canvas.cleanup(); super().done(r)
@@ -252,8 +252,9 @@ class TrajectoryEditorModal(UDialog):
         self._sync_fields_and_preview()
         if not self.traj.control_points:
             self.http_badge.setText("请先在画布添加至少 1 个航点"); self.http_badge.set_tone("warn"); return None
-        ip = next((t.robot_ip.strip() for t in self.state.tracks if t.robot_ip), "")
-        tgt = next((t.target_id for t in self.state.tracks if t.robot_ip), "A")
+        st = get_fleet_selection_store(); sel = set(st.get_selected_ids()) if st.get_robots() else None
+        pick = next((t for t in self.state.tracks if t.robot_ip and (sel is None or t.target_id.strip().upper() in sel)), None) or next((t for t in self.state.tracks if t.robot_ip), None)
+        ip, tgt = (pick.robot_ip.strip(), pick.target_id) if pick else ("", "A")
         if not ip:
             self.http_badge.setText("未配置机器人地址"); self.http_badge.set_tone("warn"); return None
         payload = self._build_chain_payload(tgt, ip)

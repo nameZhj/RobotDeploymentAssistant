@@ -7,6 +7,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Dict, List
 
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.protocol.robot_http_client import RobotHttpClient
 from src.services.studio_http_ops import _endpoint_for_track, _missing_ip_msg
 from src.services.task_chain_normalizer import compile_track_chain_payload
@@ -15,14 +16,23 @@ if TYPE_CHECKING:
     from src.services.studio_state_service import StudioStateService
 
 
+def _resolve_show_tracks(svc: StudioStateService) -> List[Any]:
+    """Return unmuted tracks filtered strictly to GlobalFleetSelectionStore.selected_ids when non-empty."""
+    active = [tr for tr in svc.tracks if not tr.muted]
+    selected = set(get_fleet_selection_store().get_selected_ids())
+    if not selected:
+        return active
+    return [tr for tr in active if tr.target_id.strip().upper() in selected]
+
+
 def launch_show_chains_http_op(
     svc: StudioStateService,
     plan_id: str = "8001",
     run_id: str = "9001",
 ) -> List[Dict[str, Any]]:
-    """Compile and atomically launch task chains across all active tracks (no manual PREP/BARRIER needed)."""
+    """Compile and atomically launch task chains across selected active tracks."""
     actions_by_id = {a.id: a for a in svc.action_repo.list_actions() if a.id is not None}
-    targets = [tr for tr in svc.tracks if not tr.muted]
+    targets = _resolve_show_tracks(svc)
     if not targets:
         return []
 
@@ -58,8 +68,8 @@ def launch_show_chains_http_op(
 
 
 def pause_show_chains_http_op(svc: StudioStateService) -> List[Dict[str, Any]]:
-    """Pause running task chains across all active tracks in parallel."""
-    targets = [tr for tr in svc.tracks if not tr.muted]
+    """Pause running task chains across selected active tracks in parallel."""
+    targets = _resolve_show_tracks(svc)
     if not targets:
         return []
     fast_client = RobotHttpClient(timeout_s=3.0)
@@ -78,8 +88,8 @@ def pause_show_chains_http_op(svc: StudioStateService) -> List[Dict[str, Any]]:
 
 
 def resume_show_chains_http_op(svc: StudioStateService) -> List[Dict[str, Any]]:
-    """Resume paused task chains across all active tracks in parallel."""
-    targets = [tr for tr in svc.tracks if not tr.muted]
+    """Resume paused task chains across selected active tracks in parallel."""
+    targets = _resolve_show_tracks(svc)
     if not targets:
         return []
     client = RobotHttpClient(timeout_s=15.0)

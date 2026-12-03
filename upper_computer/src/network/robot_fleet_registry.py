@@ -107,9 +107,11 @@ class RobotFleetRegistry:
                 rid = str(item["id"]).strip().upper()
                 ip = str(item.get("ip", "")).strip()
                 port = int(item.get("port") or self.default_port)
-                self._robots.append({"id": rid, "ip": ip, "port": port})
-                if ip:
-                    self._ip_map[rid], self._port_map[rid], self._active_ip = ip, port, ip
+                uuid_s = str(item.get("uuid", "")).strip().lower()
+                rec: Dict[str, Any] = {"id": rid, "ip": ip, "port": port}
+                if uuid_s: rec["uuid"] = uuid_s
+                self._robots.append(rec)
+                if ip: self._ip_map[rid], self._port_map[rid], self._active_ip = ip, port, ip
             self._selected.extend(str(s).strip().upper() for s in (data.get("selected") or []) if str(s).strip())
 
     def get_robots(self) -> List[Dict[str, Any]]:
@@ -168,64 +170,70 @@ class RobotFleetRegistry:
         with self._lock:
             clean, seen, prev_active = [], set(), self._active_ip
             ip_map, port_map, active_ip = {}, {}, ""
+            prev_uuids = {r["id"]: str(r.get("uuid") or "").strip().lower() for r in self._robots if r.get("uuid")}
             for item in robots or []:
                 rid = str(item.get("id", "") if isinstance(item, dict) else item).strip().upper()
-                if not rid or rid == "ALL" or rid in seen:
-                    continue
+                if not rid or rid == "ALL" or rid in seen: continue
                 seen.add(rid)
                 ip = str(item.get("ip", "")).strip() if isinstance(item, dict) else self._ip_map.get(rid, "")
                 port = int((item.get("port") if isinstance(item, dict) else self._port_map.get(rid)) or self.default_port)
-                clean.append({"id": rid, "ip": ip, "port": port})
-                if ip:
-                    ip_map[rid], port_map[rid], active_ip = ip, port, ip
+                uuid_s = str(item.get("uuid", "")).strip().lower() if isinstance(item, dict) and "uuid" in item else prev_uuids.get(rid, "")
+                rec: Dict[str, Any] = {"id": rid, "ip": ip, "port": port}
+                if uuid_s: rec["uuid"] = uuid_s
+                clean.append(rec)
+                if ip: ip_map[rid], port_map[rid], active_ip = ip, port, ip
             self._robots[:] = clean
-            self._ip_map.clear()
-            self._ip_map.update(ip_map)
-            self._port_map.clear()
-            self._port_map.update(port_map)
+            self._ip_map.clear(); self._ip_map.update(ip_map)
+            self._port_map.clear(); self._port_map.update(port_map)
             self._active_ip = active_ip or (prev_active if prev_active in ip_map.values() else "")
             self._selected[:] = [str(s).strip().upper() for s in (selected or []) if str(s).strip()]
             try:
                 self._storage_file.parent.mkdir(parents=True, exist_ok=True)
                 self._storage_file.write_text(json.dumps({"robots": self._robots, "selected": self._selected}, ensure_ascii=False, indent=2), encoding="utf-8")
-            except OSError:
-                pass
-            canonical = self.is_canonical
-            snap = dict(self._ip_map)
-            full_ip_map = {r["id"]: r["ip"] for r in self._robots}
-        if canonical and sync_studio_db and full_ip_map:
-            sync_db_path_from_fleet_map(full_ip_map)
-        self._emit(snap)
-        return {"success": True, "robots": self.get_robots(), "selected": self.get_selected()}
+            except OSError: pass
+            canonical, snap, full_ip_map = self.is_canonical, dict(self._ip_map), {r["id"]: r["ip"] for r in self._robots}
+        if canonical and sync_studio_db and full_ip_map: sync_db_path_from_fleet_map(full_ip_map)
+        self._emit(snap); return {"success": True, "robots": self.get_robots(), "selected": self.get_selected()}
 
     def upsert_endpoint(self, target_id: str, ip: str, port: Optional[int] = None, sync_studio_db: bool = True) -> Dict[str, Any]:
-        tgt = (target_id or "A").strip().upper()
-        clean_ip = (ip or "").strip()
-        changed = False
+        tgt, clean_ip, changed = (target_id or "A").strip().upper(), (ip or "").strip(), False
         with self._lock:
-            robots = [dict(r) for r in self._robots]
-            selected = list(self._selected)
+            robots, selected = [dict(r) for r in self._robots], list(self._selected)
             entry = next((r for r in robots if r["id"] == tgt), None)
             use_port = int(port) if port else (int(entry["port"]) if (entry is not None and entry.get("port")) else self.default_port)
             if clean_ip:
-                if entry is not None:
-                    entry["ip"], entry["port"] = clean_ip, use_port
-                else:
-                    robots.append({"id": tgt, "ip": clean_ip, "port": use_port})
-                if tgt not in selected:
-                    selected.append(tgt)
+                if entry is not None: entry["ip"], entry["port"] = clean_ip, use_port
+                else: robots.append({"id": tgt, "ip": clean_ip, "port": use_port})
+                if tgt not in selected: selected.append(tgt)
                 changed = True
             elif entry is not None and entry.get("ip"):
-                entry["ip"] = ""
-                changed = True
-        if changed:
-            self.save_fleet(robots, selected, sync_studio_db=sync_studio_db)
+                entry["ip"] = ""; changed = True
+        if changed: self.save_fleet(robots, selected, sync_studio_db=sync_studio_db)
         return {"ok": bool(clean_ip), "target_id": tgt, "robot_ip": clean_ip, "port": use_port, "map": self.get_ip_map()}
+
+    def set_robot_uuid(
+        self, target_id: str, robot_uuid: str, sync_studio_db: bool = False, clear_duplicates: bool = False,
+    ) -> None:
+        tgt, clean_uuid = (target_id or "").strip().upper(), (robot_uuid or "").strip().lower()
+        if not tgt: return
+        with self._lock:
+            robots = [dict(r) for r in self._robots]
+            entry = next((r for r in robots if r.get("id") == tgt), None)
+            if entry is None: return
+            cleared = False
+            if clear_duplicates and clean_uuid:
+                for other in robots:
+                    if other.get("id") != tgt and str(other.get("uuid") or "").strip().lower() == clean_uuid:
+                        other["uuid"] = ""
+                        cleared = True
+            if not cleared and str(entry.get("uuid") or "").strip().lower() == clean_uuid: return
+            entry["uuid"] = clean_uuid
+            selected = list(self._selected)
+        self.save_fleet(robots, selected, sync_studio_db=sync_studio_db)
 
     def remove_endpoint(self, target_id: str, sync_studio_db: bool = False) -> None:
         tgt = (target_id or "").strip().upper()
-        if not tgt:
-            return
+        if not tgt: return
         with self._lock:
             robots = [dict(r) for r in self._robots if r.get("id") != tgt]
             selected = [s for s in self._selected if s != tgt]
@@ -237,12 +245,9 @@ class RobotFleetRegistry:
         tgt = (target_id or "").strip().upper()
         with self._lock:
             ip = (explicit_ip or "").strip() or self._ip_map.get(tgt, "")
-            if not ip and allow_active_fallback and (not tgt or tgt == "ALL" or not self._ip_map):
-                ip = self._active_ip
-            if explicit_port:
-                port = int(explicit_port)
-            elif tgt and tgt in self._port_map:
-                port = self._port_map[tgt]
+            if not ip and allow_active_fallback and (not tgt or tgt == "ALL" or not self._ip_map): ip = self._active_ip
+            if explicit_port: port = int(explicit_port)
+            elif tgt and tgt in self._port_map: port = self._port_map[tgt]
             else:
                 matched = next((r.get("port") for r in self._robots if ip and r.get("ip") == ip and r.get("port")), None)
                 port = int(matched) if matched else self.default_port
@@ -250,8 +255,7 @@ class RobotFleetRegistry:
 
     def resolve_port_for_ip(self, robot_ip: str) -> Optional[int]:
         clean = (robot_ip or "").strip()
-        if not clean:
-            return None
+        if not clean: return None
         with self._lock:
             matched = next((r.get("port") for r in self._robots if r.get("ip") == clean and r.get("port")), None)
             return int(matched) if matched else None
@@ -263,22 +267,17 @@ class RobotFleetRegistry:
                 item.get("port") for item in self._robots if not wanted_ids or item.get("id") in wanted_ids
             ]
         for p in [*raw, self.default_port, 8090]:
-            if p and int(p) not in ports:
-                ports.append(int(p))
+            if p and int(p) not in ports: ports.append(int(p))
         return ports or [8090]
 
     def sync_studio_tracks(self, db: Any) -> int:
-        if not self.is_canonical:
-            return 0
+        if not self.is_canonical: return 0
         try:
-            if db.db_path.resolve() != get_paths().db_path.resolve():
-                return 0
-        except OSError:
-            return 0
+            if db.db_path.resolve() != get_paths().db_path.resolve(): return 0
+        except OSError: return 0
         self.reload()
         full_ip_map = {r["id"]: r["ip"] for r in self.get_robots()}
-        if not full_ip_map:
-            return 0
+        if not full_ip_map: return 0
         with db.session() as conn:
             return _apply_ip_map_to_conn(conn, full_ip_map, insert_when_nonempty=True)
 

@@ -33,6 +33,7 @@ class FormationPlannerCanvas(QWidget):
         self.ppm: float = 42.0
         self.pan_offset = QPointF(0.0, 0.0)
         self.sources: List[Point2D] = []
+        self.source_meta: List[Tuple[str, str]] = []
         self.targets: List[Point2D] = []
         self.assignment: List[int] = []
         self.knots: List[List[Point2D]] = []
@@ -84,8 +85,8 @@ class FormationPlannerCanvas(QWidget):
             for idx, pts in enumerate(self.knots):
                 if len(pts) < 2:
                     continue
-                col = QColor(pick_track_color(idx + 1))
-                p.setPen(QPen(col, 2.2))
+                col_hex = self.source_meta[idx][1] if idx < len(self.source_meta) else pick_track_color(idx + 1)
+                p.setPen(QPen(QColor(col_hex), 2.2))
                 limit = max(2, int(len(pts) * self.sim_progress))
                 p.drawPolyline(QPolygonF([world_to_screen(x, y, origin, self.ppm) for x, y in pts[:limit]]))
         elif self.sources and self.targets and self.assignment:
@@ -98,17 +99,20 @@ class FormationPlannerCanvas(QWidget):
                         world_to_screen(tx, ty, origin, self.ppm),
                     )
 
-        # Draw source robots (green circles scaled to G1 real width)
+        # Draw source robots (circles scaled to G1 real width)
         rad_px = robot_marker_radius_px(self.ppm)
         for i, (sx, sy) in enumerate(self.sources):
             sc = world_to_screen(sx, sy, origin, self.ppm)
-            p.setBrush(QColor(C_OK))
+            s_lbl, s_col = self.source_meta[i] if i < len(self.source_meta) else (f"S{i + 1}", C_OK)
+            p.setBrush(QColor(s_col))
             p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.4, rad_px * 0.16))))
             p.drawEllipse(sc, rad_px, rad_px)
-            p.drawText(int(sc.x() + rad_px + 3), int(sc.y() - 4), f"S{i + 1}")
+            p.drawText(int(sc.x() + rad_px + 3), int(sc.y() - 4), s_lbl)
 
         # Draw real-time live robot poses synced across the fleet
-        for tid, (lx, ly, lyaw) in self.state.live_poses.get_all_stage_poses().items():
+        by_tid = {tr.target_id.strip().upper(): tr for tr in self.state.tracks}
+        for idx, (tid, (lx, ly, lyaw)) in enumerate(sorted(self.state.live_poses.get_all_stage_poses().items())):
+            col_hex = by_tid[tid].color_hex if tid in by_tid else pick_track_color(idx + 1)
             rsc = world_to_screen(float(lx), float(ly), origin, self.ppm)
             rtip = world_to_screen(float(lx) + 0.55 * math.cos(lyaw), float(ly) + 0.55 * math.sin(lyaw), origin, self.ppm)
             ring_r = rad_px + max(2.0, min(5.0, rad_px * 0.32))
@@ -116,7 +120,7 @@ class FormationPlannerCanvas(QWidget):
             p.setPen(QPen(QColor("#10b981"), 2.2))
             p.drawEllipse(rsc, ring_r, ring_r)
             p.drawLine(rsc, rtip)
-            p.setBrush(QColor("#10b981"))
+            p.setBrush(QColor(col_hex))
             p.setPen(QPen(QColor("#ffffff"), max(1.0, min(1.5, rad_px * 0.16))))
             p.drawEllipse(rsc, rad_px, rad_px)
             p.setPen(QColor("#6ee7b7"))

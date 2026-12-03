@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 
+from src.domain.track_entities import pick_track_color
 from src.domain.trajectory_entities import ControlPoint2D
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_ACCENT, C_CANVAS, C_DANGER, C_OK, C_TEXT_2, C_TEXT_3, C_WARN
@@ -182,27 +183,30 @@ def paint_robots_and_collisions(
     live_map = {str(k).upper(): v for k, v in (live_poses or {}).items()}
     poses: Dict[str, tuple[float, float, float]] = {}
 
+    live_items = sorted(live_map.items())
+    prox_bad: Set[str] = {
+        name for i, (t1, (x1, y1, _)) in enumerate(live_items) for t2, (x2, y2, _) in live_items[i + 1:]
+        if math.hypot(x1 - x2, y1 - y2) < safety_dist - 1e-6 for name in (t1, t2)
+    }
     if live_only_mode:
-        for tid, (lx, ly, lyaw) in live_map.items():
+        p.setPen(QPen(QColor(C_DANGER), 2.0, Qt.PenStyle.DashLine))
+        for i, (_t1, (x1, y1, _)) in enumerate(live_items):
+            for _t2, (x2, y2, _) in live_items[i + 1:]:
+                if math.hypot(x1 - x2, y1 - y2) < safety_dist - 1e-6:
+                    p.drawLine(world_to_screen(float(x1), float(y1), origin, ppm), world_to_screen(float(x2), float(y2), origin, ppm))
+        for idx, (tid, (lx, ly, lyaw)) in enumerate(live_items):
             tr = by_tid.get(tid)
-            col_hex = tr.color_hex if tr else "#38bdf8"
-            _draw_robot_marker(p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, tid)
+            col_hex = tr.color_hex if tr else pick_track_color(idx + 1)
+            rec = state.live_poses.get_record(tid)
+            _draw_robot_marker(p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, tid, is_err=((tid in prox_bad) or bool(rec and rec.fault)))
     else:
         for track in state.tracks:
-            x, y, yaw = state.evaluate_robot_pose(track, t)
-            poses[track.name] = (x, y, yaw)
-            is_sel = highlight_track_id is not None and track.id == highlight_track_id
-            _draw_robot_marker(
-                p, origin, ppm, safety_dist, x, y, yaw, track.color_hex, track.target_id,
-                is_err=(track.name in colliding), is_sel=is_sel, dimmed=bool(live_map),
-            )
-        for tid, (lx, ly, lyaw) in live_map.items():
-            tr = by_tid.get(tid)
-            col_hex = tr.color_hex if tr else "#38bdf8"
-            _draw_robot_marker(
-                p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, f"{tid}·实机",
-                is_live_overlay=True,
-            )
+            x, y, yaw = state.evaluate_robot_pose(track, t); poses[track.name] = (x, y, yaw)
+            _draw_robot_marker(p, origin, ppm, safety_dist, x, y, yaw, track.color_hex, track.target_id, is_err=(track.name in colliding), is_sel=(highlight_track_id is not None and track.id == highlight_track_id), dimmed=bool(live_map))
+        for idx, (tid, (lx, ly, lyaw)) in enumerate(live_items):
+            tr, rec = by_tid.get(tid), state.live_poses.get_record(tid)
+            col_hex = tr.color_hex if tr else pick_track_color(idx + 1)
+            _draw_robot_marker(p, origin, ppm, safety_dist, float(lx), float(ly), float(lyaw), col_hex, f"{tid}·实机", is_err=((tid in prox_bad) or bool(rec and rec.fault)), is_live_overlay=True)
 
     p.setPen(QPen(QColor(C_DANGER), 2.0, Qt.PenStyle.DashLine))
     for c in active_colls:
@@ -216,7 +220,7 @@ def paint_robots_and_collisions(
             p.drawText(12, 22, f"实机实时位置 | {len(live_map)} 台在线")
     else:
         from src.services.task_chain_normalizer import active_chain_node_label
-        p.drawText(12, 22, f"{active_chain_node_label(state.blocks, t)} | {len(state.tracks)} 台 G1")
+        p.drawText(12, 22, f"{active_chain_node_label(state.blocks, t)} | {len(state.tracks)} 轨 · {len(live_map)} 实机")
 
 
 def paint_sketches(

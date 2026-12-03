@@ -89,6 +89,8 @@ class LowerComputerHttpServer:
                         except Exception as ex:
                             self._send(400, {"ok": False, "message": f"流式接收上传失败: {ex}"}, "application/json")
                             return
+                    elif clean_path == "/api/v1/maps/upload_chunk" and "json" not in ctype_req:
+                        parsed_json = {"_raw_bytes": self.rfile.read(length)}
                     else:
                         raw_body = self.rfile.read(length)
                         try:
@@ -96,6 +98,8 @@ class LowerComputerHttpServer:
                         except Exception:
                             self._send(400, {"ok": False, "message": "无效的 JSON 请求体"}, "application/json")
                             return
+                elif method.upper() == "GET" and clean_path.startswith("/api/v1/maps/") and clean_path.endswith("/bundle"):
+                    parsed_json = {"_range_header": self.headers.get("Range", "")}
                 try:
                     code, payload, ctype = dispatch_http_request(ctx, method, self.path, parsed_json)
                     extra: Dict[str, str] = {}
@@ -121,8 +125,10 @@ class LowerComputerHttpServer:
                 total_len = payload.stat().st_size if is_file else len(body)
                 self.send_response(code)
                 self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LRMP-Target")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LRMP-Target, Range")
+                if is_file:
+                    self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ctype == "application/json" else ctype)
                 self.send_header("Content-Length", str(total_len))
                 for k, v in hdrs.items():
@@ -136,7 +142,10 @@ class LowerComputerHttpServer:
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                 elif body:
-                    self.wfile.write(body)
+                    try:
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
 
             def _serve_slam_sse_stream(self) -> None:
                 self.close_connection = True
@@ -186,7 +195,7 @@ class LowerComputerHttpServer:
                 self._send(405, {"ok": False, "message": "Method Not Allowed"}, "application/json")
 
             def do_DELETE(self) -> None:  # noqa: N802
-                self._send(405, {"ok": False, "message": "Method Not Allowed"}, "application/json")
+                self._handle("DELETE")
 
         self._httpd = _ReusableThreadingHTTPServer((self.host, self.port), _Handler)
         if blocking:
@@ -198,6 +207,9 @@ class LowerComputerHttpServer:
 
     def stop(self) -> None:
         self._stop_flag.set()
+        if getattr(self.ctx, "watchdog", None) is not None:
+            self.ctx.watchdog.stop()
+        self.ctx.scheduled_actions.abort_all("SHUTDOWN")
         self.ctx.slam_tap.stop()
         if self.ctx.motion_udp is not None:
             self.ctx.motion_udp.close()

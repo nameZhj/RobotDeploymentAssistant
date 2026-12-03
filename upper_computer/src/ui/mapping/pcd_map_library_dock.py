@@ -241,13 +241,16 @@ class PcdMapLibraryDock(UPanel):
         self._sync_robot_map_async(cur, robot_ip, gen)
 
     def _sync_robot_map_async(self, cur: PcdMapEntity, robot_ip: str, gen: int) -> Optional[TaskHandle]:
-        if not robot_ip:
-            return None
+        if not robot_ip: return None
+        def _done(res: Tuple[str, str]) -> None:
+            if gen != self._load_gen: return
+            if res[1] == "ok":
+                tids = [t.target_id for t in self.state.tracks if t.robot_ip.strip() == robot_ip]
+                if tids: self.state.live_poses.clear_poses_for_targets(tids, mark_needs_reloc=True)
+            self.state.notify(res[0], res[1])
         return run_in_background(
-            lambda: sync_robot_active_map(self.state, cur, robot_ip=robot_ip, restart_localization=True),
-            on_done=lambda res: self.state.notify(res[0], res[1]) if gen == self._load_gen else None,
-            on_error=lambda _e: self.state.notify(f"地图「{cur.name}」已加载，同步机器人失败", "warn") if gen == self._load_gen else None,
-            blocking_delay_ms=-1,
+            lambda: sync_robot_active_map(self.state, cur, robot_ip=robot_ip, restart_localization=True), on_done=_done,
+            on_error=lambda _e: self.state.notify(f"地图「{cur.name}」已加载，同步机器人失败", "warn") if gen == self._load_gen else None, blocking_delay_ms=-1,
         )
 
     def _activate_map(

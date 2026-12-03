@@ -275,6 +275,8 @@ class RosRuntimeDiscovery:
             except OSError:
                 continue
             for fp in cand_files:
+                if ".cas" in fp.parts:
+                    continue
                 key = str(fp)
                 if key not in seen_paths and fp.is_file():
                     seen_paths.add(key)

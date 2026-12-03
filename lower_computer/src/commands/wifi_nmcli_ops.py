@@ -18,25 +18,74 @@ def _ssid_lookup_loop(target_var: str, out_var: str) -> str:
     )
 
 
+def _clear_band_lock_snippet(ifname_quoted: str) -> str:
+    return (
+        f'act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={ifname_quoted} \'$2==d{{print $1; exit}}\')\n'
+        '[ -n "$act_uuid" ] && nmcli connection modify uuid "$act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true'
+    )
+
+
+def _pick_best_5g_bssid_snippet(ifname_quoted: str, min_signal: int = 35) -> str:
+    return (
+        f'BEST_5G_BSSID=$(nmcli --mode tabular --colors no -t --escape yes -f FREQ,SIGNAL,BSSID,SSID device wifi list ifname {ifname_quoted} --rescan no 2>/dev/null | '
+        f'awk -v target="$TARGET_SSID" -v min_sig={int(min_signal)} \'{{ gsub(/\\\\:/, "\\037"); n=split($0,a,":"); '
+        'if(n>=4){ fq=a[1]+0; sg=a[2]+0; b=a[3]; s=a[4]; for(k=5;k<=n;k++) s=s ":" a[k]; '
+        'gsub(/\\037/, ":", b); gsub(/\\037/, ":", s); if(s==target && fq>=4900 && sg>=min_sig && sg>best_sig){ best_sig=sg; best=b; } } } END{ print best }\' || true)'
+    )
+
+
+def _active_wifi_freq_snippet(ifname_quoted: str) -> str:
+    return (
+        f'nmcli --mode tabular --colors no -t --escape yes -f IN-USE,FREQ,SIGNAL device wifi list ifname {ifname_quoted} '
+        '--rescan no 2>/dev/null | awk -F: \'$1=="*"{print "WIFI.ACTIVE_FREQ:" $2; print "WIFI.ACTIVE_SIGNAL:" $3; exit}\' || true'
+    )
+
+
 def build_connect_script(ifname: str, ssid: str, password: str) -> str:
-    """Build resilient nmcli Wi-Fi connect shell script supporting saved-profile reuse and state settling."""
+    """Build dual-band resilient nmcli connect script: 5 GHz BSSID primary, saved-UUID reuse, 2.4 GHz fallback."""
     q_if, q_ssid = shlex.quote(ifname), shlex.quote(ssid)
+    pwd_arg = f" password {shlex.quote(password)}" if password else ""
     lines = [
         "export LC_ALL=C TERM=dumb PAGER=",
         "nmcli radio wifi on >/dev/null 2>&1 || true",
         f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true",
         f"TARGET_SSID={q_ssid}",
+        _pick_best_5g_bssid_snippet(q_if, min_signal=35),
+        "CONN_OK=0",
     ]
     if password:
-        pwd_arg = f" password {shlex.quote(password)}"
-        lines.append(f"nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_arg} ifname {q_if} || exit $?")
+        lines.extend([
+            'if [ -n "$BEST_5G_BSSID" ]; then',
+            f'  if nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID"{pwd_arg} ifname {q_if}; then',
+            "    CONN_OK=1",
+            "    " + _clear_band_lock_snippet(q_if).replace("\n", "\n    "),
+            "  fi",
+            "fi",
+            'if [ "$CONN_OK" -ne 1 ]; then',
+            f"  nmcli --colors no --wait 35 device wifi connect {q_ssid}{pwd_arg} ifname {q_if} || exit $?",
+            "fi",
+        ])
     else:
         lines.extend([
             _ssid_lookup_loop("TARGET_SSID", "SAVED_UUID"),
-            'if [ -n "$SAVED_UUID" ]; then',
-            f'  nmcli --colors no --wait 45 connection up uuid "$SAVED_UUID" ifname {q_if} || nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if} || exit $?',
-            "else",
-            f"  nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if} || exit $?",
+            'if [ -n "$BEST_5G_BSSID" ]; then',
+            '  if [ -n "$SAVED_UUID" ]; then',
+            '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "$BEST_5G_BSSID" >/dev/null 2>&1 || true',
+            f'    if nmcli --colors no --wait 25 connection up uuid "$SAVED_UUID" ifname {q_if}; then CONN_OK=1; fi',
+            '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true',
+            "  else",
+            f'    if nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID" ifname {q_if}; then',
+            "      CONN_OK=1",
+            "      " + _clear_band_lock_snippet(q_if).replace("\n", "\n      "),
+            "    fi",
+            "  fi",
+            "fi",
+            'if [ "$CONN_OK" -ne 1 ]; then',
+            '  if [ -n "$SAVED_UUID" ]; then',
+            f'    nmcli --colors no --wait 30 connection up uuid "$SAVED_UUID" ifname {q_if} || nmcli --colors no --wait 35 device wifi connect {q_ssid} ifname {q_if} || exit $?',
+            "  else",
+            f"    nmcli --colors no --wait 35 device wifi connect {q_ssid} ifname {q_if} || exit $?",
+            "  fi",
             "fi",
         ])
     lines.extend([
@@ -47,6 +96,7 @@ def build_connect_script(ifname: str, ssid: str, password: str) -> str:
         "  sleep 0.5",
         "done",
         f"nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}",
+        _active_wifi_freq_snippet(q_if),
     ])
     return "\n".join(lines)
 
@@ -98,14 +148,16 @@ def build_configure_ipv4_script(
             '  case "$cur_state" in',
             '    100*)',
             f'      nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}',
+            f"      {_active_wifi_freq_snippet(q_if)}",
             "      exit 0",
             "      ;;",
             "  esac",
             "fi",
         ])
     lines.extend([
-        f'nmcli connection modify uuid "$uuid" {mod_args} && '
+        f'(nmcli connection modify uuid "$uuid" {mod_args} && '
         f'nmcli --colors no --wait 25 connection up uuid "$uuid" ifname {q_if} && '
-        f'nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}',
+        f'nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}) || exit $?',
+        _active_wifi_freq_snippet(q_if),
     ])
     return "\n".join(lines)

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QWidg
 
 from src.core.event_bus import StudioEvent
 from src.domain.map_entities import PcdMapEntity
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
@@ -20,7 +21,9 @@ from src.ui.design_system.u_inputs import USelect
 from src.ui.design_system.u_panels import UPanel
 from src.ui.mapping.nav_relocalize_helper import format_motion_state_cn
 from src.ui.mapping.pcd_remote_sync import resolve_unique_map_name, suggest_unique_map_name
-from src.ui.mapping.teleop_dock_helper import TeleopQtBridge, persist_slam_pcd_map
+from src.ui.mapping.teleop_dock_helper import (
+    TeleopQtBridge, bind_fleet_targets_refresh, persist_slam_pcd_map, record_saved_map_cas_async, validate_mapping_start_prereqs,
+)
 
 
 class TeleopMappingDock(UPanel):
@@ -29,12 +32,10 @@ class TeleopMappingDock(UPanel):
     slamCloudUpdated = Signal(object, object)  # (xyz, rgb)
     targetChanged = Signal(str, str)  # (target_id, robot_ip)
     mappingActiveChanged = Signal(bool)
+    _fleetChangedSignal = Signal()
 
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
-        super().__init__(
-            title="遥控建图", header_widgets=[], parent=parent,
-            help_text="与主页移动转向控制一致：W/S 前后、A/D 左右、Q/E 转向、空格急停、1站/2步。开启右上角「启动遥控」后也可在任意页面控制。",
-        )
+        super().__init__(title="遥控建图", header_widgets=[], parent=parent, help_text="与主页移动转向控制一致：W/S 前后、A/D 左右、Q/E 转向、空格急停、1站/2步。开启右上角「启动遥控」后也可在任意页面控制。")
         self.state = state
         self.setFixedWidth(296)
         self.body_layout.setSpacing(8)
@@ -49,6 +50,8 @@ class TeleopMappingDock(UPanel):
         row1.addWidget(self.status_badge)
         self.body_layout.addLayout(row1)
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.refresh_targets())
+        self._fleetChangedSignal.connect(self.refresh_targets, Qt.ConnectionType.QueuedConnection)
+        bind_fleet_targets_refresh(self, self._fleetChangedSignal.emit)
         self.refresh_targets()
 
         row2 = QHBoxLayout()
@@ -56,8 +59,7 @@ class TeleopMappingDock(UPanel):
         self.cancel_b = UButton("取消建图", variant="danger", size="sm", parent=self.body_widget)
         self.start_b.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.cancel_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.start_b.clicked.connect(self._on_start); self.cancel_b.clicked.connect(self._on_cancel)
-        self.stop_b = self.cancel_b
-        row2.addWidget(self.start_b); row2.addWidget(self.cancel_b)
+        self.stop_b = self.cancel_b; row2.addWidget(self.start_b); row2.addWidget(self.cancel_b)
         self.body_layout.addLayout(row2)
 
         hint = QLabel("键盘遥控: W/S 前后 · A/D 左右 · Q/E 转向 · 空格急停 · 1站 2步", self.body_widget)
@@ -106,20 +108,16 @@ class TeleopMappingDock(UPanel):
         self._sync_mapping_buttons(False)
 
     def _sync_mapping_buttons(self, active: bool) -> None:
-        self.start_b.setText("建图中" if active else "启动建图")
-        self.start_b.setEnabled(not active)
-        self.cancel_b.setEnabled(active)
-        self.save_b.setEnabled(active)
+        self.start_b.setText("建图中" if active else "启动建图"); self.target_sel.setEnabled(not active)
+        self.start_b.setEnabled(not active); self.cancel_b.setEnabled(active); self.save_b.setEnabled(active)
 
-    def set_raw_cloud_provider(self, provider: Optional[Callable[[], Any]]) -> None:
-        self._raw_cloud_provider = provider
-
-    def is_mapping_active(self) -> bool:
-        return bool(self.state.slam_client.state.active)
+    def is_mapping_active(self) -> bool: return bool(self.state.slam_client.state.active)
+    def set_raw_cloud_provider(self, provider: Optional[Callable[[], Any]]) -> None: self._raw_cloud_provider = provider
 
     def _on_target_changed(self) -> None:
         data = self.target_sel.current_data()
         if isinstance(data, tuple) and len(data) >= 2:
+            get_fleet_selection_store().set_mapping_robot_id(str(data[0]))
             self.targetChanged.emit(str(data[0]), str(data[1]))
 
     def refresh_targets(self) -> None:
@@ -149,9 +147,10 @@ class TeleopMappingDock(UPanel):
         data = self.target_sel.current_data()
         if not isinstance(data, tuple):
             return self.state.notify("暂无真实机器人轨道，请先添加机器人后再建图", "warn")
-        self._clear_input_focus()
         tgt, ip = str(data[0]), str(data[1])
-        self.status_badge.setText("建图启动中...")
+        err = validate_mapping_start_prereqs(self.state, tgt)
+        if err: return self.state.notify(err, "warn")
+        self._clear_input_focus(); self.status_badge.setText("建图启动中...")
         return run_in_background(
             lambda: self._start_mapping_bg(tgt, ip),
             on_done=lambda payload: self._on_start_done(tgt, ip, payload),
@@ -292,9 +291,9 @@ class TeleopMappingDock(UPanel):
     def _on_map_saved(self, payload: Tuple[PcdMapEntity, Any]) -> None:
         saved = payload[0] if isinstance(payload, tuple) else payload
         self.state.switch_active_map(saved.id)
+        record_saved_map_cas_async(saved, self.state.slam_client.state.target_id)
         self._clear_input_focus(); self.status_badge.setText("已保存·导航退出"); self.status_badge.set_tone("ok")
         self._sync_mapping_buttons(False); self.mappingActiveChanged.emit(False)
-        for ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED): self.state.bus.publish(ev, saved.id)
-        for ev in (StudioEvent.TRAJECTORY_LIB_UPDATED, StudioEvent.TIMELINE_UPDATED): self.state.bus.publish(ev, None)
-        self.map_name_edit.setText(suggest_unique_map_name(self.state))
-        self.state.notify(f"已保存建图「{saved.name}」并自动加载至舞台", "ok")
+        for ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED, StudioEvent.TRAJECTORY_LIB_UPDATED, StudioEvent.TIMELINE_UPDATED):
+            self.state.bus.publish(ev, saved.id if ev in (StudioEvent.MAP_LIST_UPDATED, StudioEvent.MAP_LOADED) else None)
+        self.map_name_edit.setText(suggest_unique_map_name(self.state)); self.state.notify(f"已保存建图「{saved.name}」并自动加载至舞台", "ok")

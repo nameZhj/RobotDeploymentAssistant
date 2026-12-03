@@ -211,3 +211,44 @@ class RobotHttpSystemMixin:
             },
             port=port,
         )
+
+    def clear_estop(self, robot_ip: str, port: int | None = None) -> RobotHttpResponse:
+        return self._request_json("POST", robot_ip, "/api/v1/control/clear_estop", payload={}, port=port)
+
+    def time_sync(self, robot_ip: str, t1_ms: int, port: int | None = None) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/time/sync", payload={"t1_ms": int(t1_ms)}, port=port, timeout_override=1.2,
+        )
+
+    def prepare_scheduled_action(
+        self, robot_ip: str, batch_id: str, alias: str, expected_version: str = "", port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/action/prepare",
+            payload={"batch_id": batch_id, "alias": alias, "expected_version": expected_version},
+            port=port, timeout_override=3.0,
+        )
+
+    def commit_scheduled_action(
+        self, robot_ip: str, batch_id: str, alias: str, local_target_ms: int,
+        exec_at_ms: int, max_late_tolerance_ms: int = 80, port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/action/commit",
+            payload={
+                "batch_id": batch_id,
+                "alias": alias,
+                "local_target_ms": int(local_target_ms),
+                "exec_at_ms": int(exec_at_ms),
+                "max_late_tolerance_ms": int(max_late_tolerance_ms),
+            },
+            port=port, timeout_override=3.0,
+        )
+
+    def abort_scheduled_action(
+        self, robot_ip: str, batch_id: str = "", reason: str = "ABORT", port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/control/action/abort",
+            payload={"batch_id": batch_id, "reason": reason}, port=port, timeout_override=2.0,
+        )

@@ -101,6 +101,10 @@ def ensure_gait_for_nav(
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """Sync live state first and step PASSIVE->STAND->GAIT, STANDING->PASSIVE->STAND->GAIT, STAND->GAIT, or GAIT directly."""
     trace: Dict[str, Any] = {"initial_state": "", "steps": [], "final_state": "", "nav_input": ""}
+    if stop_event is not None and stop_event.is_set():
+        return False, "任务已中止", trace
+    if motion_exec.arbiter.is_estop_locked:
+        return False, "急停锁定生效 (ESTOP_LOCKED)，禁止切换步态", trace
     udp = motion_exec.motion_udp
     if udp is None:
         cur = str(motion_exec._active_motion.get("state") or "PASSIVE").upper()

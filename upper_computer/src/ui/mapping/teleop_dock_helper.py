@@ -1,9 +1,10 @@
 # @file: src/ui/mapping/teleop_dock_helper.py
 # @brief: Thin SLAM teleop bridge delegating to UnifiedQtTeleopController, off-GUI cloud frame builder, and PCD persistence.
-# @exports: TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map
+# @exports: TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map, record_saved_map_cas_async, bind_fleet_targets_refresh, validate_mapping_start_prereqs
 
 from __future__ import annotations
 
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -13,8 +14,11 @@ from PySide6.QtCore import QObject, Signal
 from src.core.paths import get_paths
 from src.domain.map_entities import PcdMapEntity
 from src.math.map_stage_transform import resolve_pcd_floor_leveling
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.persistence.pcd_grid_generator import generate_occupancy_grid_png, rasterize_cloud_to_qimage
 from src.persistence.pcd_parser import PcdPointCloud, load_pcd
+from src.protocol.receipt_bus import get_receipt_bus
+from src.services.host_cas_map_store import get_host_cas_map_store, sanitize_map_id
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.unified_teleop_controller import (
     UnifiedQtTeleopController,
@@ -184,3 +188,47 @@ def persist_slam_pcd_map(
     )
     saved = state.map_repo.upsert_map(ent)
     return saved, cloud
+
+
+def record_saved_map_cas_async(saved: PcdMapEntity, robot_id: str = "") -> None:
+    """Index saved PCD map in HostCasMapStore in background and emit MAP_SAVED_AND_CACHED receipt."""
+    if isinstance(saved.calib_matrix, dict) and saved.calib_matrix.get("onboard_preview_only"):
+        return
+    def _worker() -> None:
+        try:
+            pcd_p = Path(str(saved.file_path or ""))
+            if not pcd_p.is_file():
+                return
+            cid = sanitize_map_id(pcd_p.stem)
+            mf = get_host_cas_map_store().index_local_pcd(cid, pcd_p, display_name=saved.name or cid)
+            get_receipt_bus().emit(
+                robot_id=robot_id or "HOST", category="MAP", level="SUCCESS",
+                code="MAP_SAVED_AND_CACHED",
+                message=f"地图「{saved.name}」已保存并缓存至 CAS ({str(mf.get('content_hash') or '')[:16]})",
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True, name="CasSaveIndex").start()
+
+
+def bind_fleet_targets_refresh(owner: Any, emit_fn: Callable[[], None]) -> None:
+    """Subscribe owner safely to GlobalFleetSelectionStore with auto-unsubscribe on Qt destroyed."""
+    def _cb(_snap: Dict[str, Any]) -> None:
+        try:
+            emit_fn()
+        except RuntimeError:
+            pass
+
+    get_fleet_selection_store().subscribe(_cb)
+    owner.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(_cb))
+
+
+def validate_mapping_start_prereqs(state: StudioStateService, target_id: str) -> Optional[str]:
+    """Reject mapping start if show/task chain is running or target robot has identity conflict."""
+    if getattr(state, "is_show_running", False):
+        return "编排表演或任务链执行中，禁止启动遥控建图"
+    conflict = get_fleet_selection_store().is_identity_conflicted(target_id)
+    if conflict:
+        return f"目标机器人身份冲突，请先在首页确认重绑: {conflict}"
+    return None

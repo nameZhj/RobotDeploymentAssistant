@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.core.event_bus import StudioEvent
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.protocol.teleop_bridge import resolve_teleop_targets
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.unified_teleop_controller import (
@@ -22,12 +23,16 @@ class GlobalTeleopManager(QObject):
     """Owns global keyboard teleop state across all Studio pages and modals."""
 
     activeChanged = Signal(bool)
+    targetChanged = Signal()
 
     def __init__(self, state: StudioStateService, host_window: QWidget, parent: Optional[QObject] = None) -> None:
         super().__init__(parent or host_window)
         self.state = state
         self._host = host_window
         self._active = False
+        self._mapping_exclusive = False
+        self._solo_tid = ""
+        self._solo_scope_active = True
         self._preferred_tid = ""
         self._preferred_ip = ""
 
@@ -57,13 +62,18 @@ class GlobalTeleopManager(QObject):
 
     def _resolve_bundle(self) -> Tuple[str, str, Dict[str, Any]]:
         sc = self.state.slam_client.state
+        m_active = bool(getattr(sc, "active", False))
+        eff_solo = self._solo_tid if self._solo_scope_active else ""
+        eff_tid = self._preferred_tid if self.is_mapping_exclusive() else (self._preferred_tid or eff_solo)
+        eff_ip = self._preferred_ip if self._preferred_tid else ""
         return resolve_teleop_targets(
-            preferred_tid=self._preferred_tid,
-            preferred_ip=self._preferred_ip,
-            mapping_active=bool(getattr(sc, "active", False)),
-            mapping_tid=str(getattr(sc, "target_id", "") or ""),
-            mapping_ip=str(getattr(sc, "robot_ip", "") or ""),
+            preferred_tid=eff_tid,
+            preferred_ip=eff_ip,
+            mapping_active=m_active,
+            mapping_tid=(str(getattr(sc, "target_id", "") or "") if m_active else ""),
+            mapping_ip=(str(getattr(sc, "robot_ip", "") or "") if m_active else ""),
             tracks=self.state.tracks,
+            mapping_exclusive=self._mapping_exclusive,
         )
 
     def _resolve_target(self) -> Tuple[str, str]:
@@ -73,13 +83,63 @@ class GlobalTeleopManager(QObject):
     def is_active(self) -> bool:
         return bool(self._active)
 
+    def set_mapping_exclusive(self, enabled: bool) -> None:
+        self._mapping_exclusive = bool(enabled)
+        self.targetChanged.emit()
+
+    def set_solo_target(self, target_id: str) -> None:
+        """Select a single robot for Choreography teleop without mutating Homepage group selection."""
+        self._solo_tid = str(target_id or "").strip().upper()
+        self.targetChanged.emit()
+
+    def clear_solo_target(self) -> None:
+        """Return Choreography teleop to Homepage-synchronized group mode."""
+        self._solo_tid = ""
+        self.targetChanged.emit()
+
+    def get_solo_target(self) -> str:
+        return self._solo_tid
+
+    def set_solo_scope_active(self, active: bool) -> None:
+        """Restrict Solo override to the Choreography page without erasing the selected Solo target."""
+        want = bool(active)
+        if self._solo_scope_active != want:
+            self._solo_scope_active = want
+            self.targetChanged.emit()
+
+    def is_mapping_exclusive(self) -> bool:
+        return bool(self._mapping_exclusive or getattr(self.state.slam_client.state, "active", False))
+
+    def active_target_summary(self) -> Tuple[str, str]:
+        store = get_fleet_selection_store()
+        conflicts = store.get_all_identity_conflicts()
+        tstr, ip, _ = self._resolve_bundle()
+        if conflicts:
+            return f"身份冲突: {','.join(sorted(conflicts.keys()))}", "danger"
+        if not ip:
+            return "受控: 未配置目标", "neutral"
+        if self.is_mapping_exclusive():
+            return f"建图单控: {tstr}", "warn"
+        if self._preferred_tid or (self._solo_tid and self._solo_scope_active):
+            return f"单控: {tstr}", "warn"
+        cnt = len([x for x in tstr.split(",") if x.strip()])
+        return (f"受控: {tstr} ({cnt}台)" if cnt > 1 else f"受控: {tstr}"), "ok"
+
     def set_preferred_target(self, target_id: str, robot_ip: str = "") -> None:
-        self._preferred_tid = str(target_id or "A").strip().upper()
-        self._preferred_ip = str(robot_ip or "").strip()
+        ntid, nip = str(target_id or "A").strip().upper(), str(robot_ip or "").strip()
+        changed = (ntid != self._preferred_tid) or (nip != self._preferred_ip)
+        self._preferred_tid, self._preferred_ip = ntid, nip
+        if self.is_mapping_exclusive():
+            get_fleet_selection_store().set_mapping_robot_id(self._preferred_tid)
+        if changed:
+            self.targetChanged.emit()
 
     def clear_preferred_target(self) -> None:
+        changed = bool(self._preferred_tid or self._preferred_ip)
         self._preferred_tid = ""
         self._preferred_ip = ""
+        if changed:
+            self.targetChanged.emit()
 
     def register_pad_buttons(self, buttons: Dict[str, Any], variant: str = "primary") -> None:
         self.controller.attach_pad_buttons(buttons, variant=variant)
@@ -91,8 +151,10 @@ class GlobalTeleopManager(QObject):
         """Re-arm controller pool and clear stale target overrides when reusing a closed Studio window."""
         self.controller.rearm()
         self.clear_preferred_target()
+        self._solo_tid = ""
         self._active = False
         self.activeChanged.emit(False)
+        self.targetChanged.emit()
         self.state.bus.publish(StudioEvent.GLOBAL_TELEOP_CHANGED, False)
 
     def suspend_for_hide(self) -> None:

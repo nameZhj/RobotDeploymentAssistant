@@ -10,11 +10,17 @@
 
     <div class="nav-right-wrapper">
       <!-- 状态指示区域（与右侧操作按钮区独立区分） -->
-      <div class="nav-status-zone">
+      <div class="nav-status-zone" style="display: flex; align-items: center; gap: 8px;">
         <div class="status-badge disconnected" id="ctrl-serial-status-badge" title="机器人连接状态">
           <span class="status-dot"></span>
           <span id="ctrl-serial-status-text">未连接</span>
         </div>
+        <div class="status-badge" id="nav-active-targets-pill" style="border-color: rgba(148, 163, 184, 0.35); background: rgba(15, 23, 42, 0.72); color: #cbd5e1;" title="当前全局受控机器人目标">
+          <span id="nav-active-targets-text">受控: 未选择</span>
+        </div>
+        <button class="btn-nav-action" id="btn-global-estop" type="button"
+          style="background: rgba(220, 38, 38, 0.28); border: 1px solid rgba(248, 113, 113, 0.75); color: #fecaca; font-weight: 700;"
+          title="无视当前勾选，向全部在线机器人下发全局急停">全队急停</button>
       </div>
 
       <!-- 操作按钮区域 -->

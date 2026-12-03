@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Set, Tuple
 import numpy as np
 
+from src.core.settings import get_settings
+from src.domain.track_entities import pick_track_color
 from src.math.map_stage_transform import resolve_active_map_transform
 from src.viewport3d.robot_render_style import draw_ground_positioning_ring
 
@@ -79,33 +82,45 @@ def collect_viewport_robots(
     t = state.playhead_s
     by_tid: Dict[str, object] = {tr.target_id.upper(): tr for tr in state.tracks}
     solved = []
+    live_items = sorted(motion_ctrl.live_poses.items())
+    d_safe = max(0.3, float(get_settings().stage_defaults.safety_distance_m))
+    prox_bad: Set[str] = {
+        name
+        for i, (t1, (x1, y1, _)) in enumerate(live_items)
+        for t2, (x2, y2, _) in live_items[i + 1:]
+        if math.hypot(x1 - x2, y1 - y2) < d_safe - 1e-6
+        for name in (t1, t2)
+    }
     if live_only_mode:
-        for tid, live_p in motion_ctrl.live_poses.items():
+        for idx, (tid, live_p) in enumerate(live_items):
             tr = by_tid.get(tid)
             live_st = motion_ctrl.live_states.get(tid, {})
             rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
-            col_hex = getattr(tr, "color_hex", "#38BDF8") if tr else "#38BDF8"
-            is_fault = bool(live_st.get("fault"))
+            col_hex = getattr(tr, "color_hex", pick_track_color(idx + 1)) if tr else pick_track_color(idx + 1)
+            is_fault = bool(live_st.get("fault")) or (tid in prox_bad)
             solved.append((tid, live_p[0], live_p[1], live_p[2], hex_to_rgb(col_hex), is_fault, tag, kinematics.solve_fk(live_p[0], live_p[1], live_p[2], rz, joints, rquat)))
         return solved
+    sim_preview = t > 0.01
     for track in state.tracks:
         tid = track.target_id.upper()
-        live_p = motion_ctrl.live_poses.get(tid)
+        live_p = None if sim_preview else motion_ctrl.live_poses.get(tid)
         live_st = motion_ctrl.live_states.get(tid, {})
         if live_p is not None:
             x, y, yaw = live_p
             rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
-            is_fault = bool(live_st.get("fault")) or track.name in colliding_names
+            tag = f"{tag}·实机" if tag else "实机"
+            is_fault = bool(live_st.get("fault")) or (tid in prox_bad)
         else:
             x, y, yaw = state.evaluate_robot_pose(track, t)
             rz, joints, rquat, tag = motion_ctrl.resolve_timeline_motion(state, track, t)
             is_fault = track.name in colliding_names
         solved.append((track.target_id, x, y, yaw, hex_to_rgb(track.color_hex), is_fault, tag, kinematics.solve_fk(x, y, yaw, rz, joints, rquat)))
-    seen = {tr.target_id.upper() for tr in state.tracks}
-    for tid, live_p in motion_ctrl.live_poses.items():
-        if tid in seen:
-            continue
-        live_st = motion_ctrl.live_states.get(tid, {})
-        rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
-        solved.append((tid, live_p[0], live_p[1], live_p[2], hex_to_rgb("#38BDF8"), bool(live_st.get("fault")), tag, kinematics.solve_fk(live_p[0], live_p[1], live_p[2], rz, joints, rquat)))
+    if not sim_preview:
+        seen = {tr.target_id.upper() for tr in state.tracks}
+        for idx, (tid, live_p) in enumerate(live_items):
+            if tid in seen:
+                continue
+            live_st = motion_ctrl.live_states.get(tid, {})
+            rz, joints, rquat, tag = motion_ctrl.resolve_live_motion(tid, now_mono)
+            solved.append((tid, live_p[0], live_p[1], live_p[2], hex_to_rgb(pick_track_color(idx + 1)), bool(live_st.get("fault")) or (tid in prox_bad), tag or "实机", kinematics.solve_fk(live_p[0], live_p[1], live_p[2], rz, joints, rquat)))
     return solved

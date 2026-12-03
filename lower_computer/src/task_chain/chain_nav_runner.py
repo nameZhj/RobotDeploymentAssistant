@@ -74,6 +74,8 @@ def _publish_goal_with_retry(
     """Retry nav goal publication across brief post-dance localization/planner warm-up windows."""
     pub_res: Dict[str, Any] = {"ok": False, "reason": "发布导航目标点失败"}
     for attempt in range(max(1, int(max_attempts))):
+        if stop_event.is_set():
+            return {"ok": False, "reason": "任务已中止"}
         pub_res = ros_bridge.publish_nav_goal(tx, ty, tyaw)
         if pub_res.get("ok"):
             return pub_res
@@ -245,8 +247,8 @@ def execute_nav_node(
                 "phase": "nav_switching", "message": "正在切换至导航模式（定位与规划初始化中）...", "state": state_dict_fn(),
             })
         ok_loc, err_loc = ensure_loc_fn()
-        if not ok_loc:
-            return False, err_loc
+        if not ok_loc or stop_event.is_set():
+            return False, (err_loc if not ok_loc else "任务已中止")
         if need_switch:
             webhook.emit_async(callback_url, "STEP_STATUS", {
                 "step_index": idx, "title": title, "target_id": target_id,

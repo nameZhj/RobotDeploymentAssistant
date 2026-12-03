@@ -5,15 +5,18 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.core.settings import get_settings
+from src.network.fleet_selection_store import get_fleet_selection_store
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.playback_coordinator import PlaybackCoordinator
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.stage_canvas_2d import StageCanvas2D
+from src.ui.common.fleet_checkbox_bar import FleetSelectionCheckboxBar
 from src.ui.design_system.tokens import FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UButton, UIconButton, USegmented
 from src.ui.design_system.u_inputs import USelect
@@ -28,6 +31,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
     """Unified one-click Live Show Console & Real Field Monitor (start/stop, pause/resume, estop, relocalize, click-to-go)."""
 
     _callbackSignal = Signal(object)
+    _fleetChangedSignal = Signal()
 
     def __init__(self, state: StudioStateService, playback: PlaybackCoordinator, parent=None) -> None:
         super().__init__(parent)
@@ -36,6 +40,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self._active_run_id: str = "9001"
         self._show_state: str = "idle"
         self._health_cache: Dict[str, str] = {}
+        self._latest_health: Dict[str, Any] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -46,7 +51,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             parent=self,
             help_text="点击「开始演出」即可自动完成定位与流程编排并启动演出；支持「暂停/继续」、「急停」、机器人「重定位」及 2D 地图「指点前往」。",
         )
-        bar.setFixedHeight(88)
+        bar.setFixedHeight(124)
         bl = QHBoxLayout()
         bl.setSpacing(8)
         self.play_stop_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget)
@@ -73,6 +78,8 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         for w in (self.nav_target_sel, self.btn_relocalize, self.btn_tool_goal, self.ping_b):
             bl.addWidget(w)
         bar.body_layout.addLayout(bl)
+        self.fleet_bar = FleetSelectionCheckboxBar(bar.body_widget)
+        bar.body_layout.addWidget(self.fleet_bar)
         root.addWidget(bar)
 
         mid = QHBoxLayout()
@@ -121,6 +128,10 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self.map2d.navGoalRequested.connect(self._send_nav_goal)
 
         self._callbackSignal.connect(self._on_http_callback, Qt.ConnectionType.QueuedConnection)
+        self._fleetChangedSignal.connect(self._on_fleet_selection_changed, Qt.ConnectionType.QueuedConnection)
+        self._fleet_cb = lambda _s: self._emit_fleet_changed()
+        get_fleet_selection_store().subscribe(self._fleet_cb)
+        self.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(self._fleet_cb))
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: (self.refresh_nav_targets(), self.sync_live_nav_stream(), self._refresh_table()))
         state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (self._refresh_map_level_tf(), self._sync_live_3d_poses(), self._sync_live_nav_overlay_from_store(), self._refresh_table()))
         state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: (self._sync_live_3d_poses(), self._sync_live_nav_overlay_from_store(), self._refresh_table()))
@@ -133,14 +144,26 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.refresh_nav_targets()
         self._sync_live_3d_poses(); self._sync_live_nav_overlay_from_store(); self._refresh_table()
-        if not self.state.live_poses.get_all_stage_poses():
-            self._ensure_live_localization_bg()
+        self._ensure_live_localization_bg()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
 
     # ------------------------------------------------------------------ live callbacks
+    def _emit_fleet_changed(self) -> None:
+        try:
+            self._fleetChangedSignal.emit()
+        except RuntimeError:
+            pass
+
+    def _on_fleet_selection_changed(self) -> None:
+        self.refresh_nav_targets()
+        self._sync_live_3d_poses()
+        self._sync_live_nav_overlay_from_store()
+        self._refresh_table()
+
     def _on_http_callback(self, evt: object) -> None:
         if isinstance(evt, dict):
             tgt = str(evt.get("target_id", "")).upper()
@@ -175,6 +198,10 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
                 self.log_box.appendPlainText(f"[HTTP-CB {tgt}] {ev_name} {title}{rem_s}{err_s}".strip())
             cb_rec = self.state.callback_listener.latest_by_target.get(tgt)
             self.state.live_poses.update_from_callback(tgt, p, cb_rec if isinstance(cb_rec, dict) else None)
+            active_scope = set(getattr(self, "_active_show_tids", None) or ()) or (set(get_fleet_selection_store().get_selected_ids()) if get_fleet_registry().get_robots() else set())
+            in_scope = (not active_scope) or (tgt in active_scope)
+            if not in_scope:
+                self._sync_live_3d_poses(); self._refresh_table(); return
 
             if ev_name == "CHAIN_PAUSED":
                 self._sync_show_buttons("paused")
@@ -229,35 +256,36 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
     def _refresh_table(self) -> None:
         d_safe = get_settings().stage_defaults.safety_distance_m
         cb_map = self.state.callback_listener.latest_by_target
-        live_poses = self.state.live_poses.get_all_stage_poses()
-        poses_xy: Dict[str, Tuple[float, float, float, bool]] = {}
-        for tr in self.state.tracks:
-            tid = tr.target_id.upper()
-            if tid in live_poses:
-                poses_xy[tid] = (*live_poses[tid], True)
-            else:
-                poses_xy[tid] = (tr.init_x, tr.init_y, tr.init_yaw, False)
-
+        live_poses = self.state.live_poses.get_all_stage_poses(selected_only=False)
+        sel_set = set(get_fleet_selection_store().get_selected_ids()) if get_fleet_registry().get_robots() else None
+        poses_xy: Dict[str, Tuple[float, float, float, bool]] = {
+            tr.target_id.upper(): ((*live_poses[tr.target_id.upper()], True) if tr.target_id.upper() in live_poses else (tr.init_x, tr.init_y, tr.init_yaw, False))
+            for tr in self.state.tracks
+        }
         self.table.setRowCount(len(self.state.tracks))
         for r, tr in enumerate(self.state.tracks):
             tid = tr.target_id.upper()
+            is_sel = (sel_set is None) or (tid in sel_set)
             x, y, yaw, is_live = poses_xy[tid]
-            min_peer = min((math.hypot(x - ox, y - oy) for ot, (ox, oy, _, _) in poses_xy.items() if ot != tid), default=99.0)
-            cb = cb_map.get(tid, {})
-            rec = self.state.live_poses.get_record(tid)
+            cb, rec = cb_map.get(tid, {}), self.state.live_poses.get_record(tid)
+            if is_sel and is_live:
+                min_peer = min((math.hypot(x - ox, y - oy) for ot, (ox, oy, _, is_l) in poses_xy.items() if ot != tid and is_l and (sel_set is None or ot in sel_set)), default=99.0)
+                clear_txt = f"告警 ({min_peer:.2f}m<{d_safe:.2f}m)" if min_peer < d_safe else f"安全 ≥{d_safe:.2f}m"
+            elif not is_sel:
+                clear_txt = "未勾选 (不参演)"
+            else:
+                clear_txt = "待重定位" if (rec and rec.needs_relocalization) else "未定位/离线"
             rem, conf = cb.get("remaining_distance_m"), cb.get("localization_confidence")
-            clear_txt = f"告警 ({min_peer:.2f}m<{d_safe:.2f}m)" if min_peer < d_safe else f"安全 ≥{d_safe:.2f}m"
-            if isinstance(rem, (int, float)):
-                clear_txt += f" · 余{rem:.2f}m"
-            if isinstance(conf, (int, float)):
-                clear_txt += f" · 置信{conf:.2f}"
+            if isinstance(rem, (int, float)): clear_txt += f" · 余{rem:.2f}m"
+            if isinstance(conf, (int, float)): clear_txt += f" · 置信{conf:.2f}"
             auth_cn = format_authority_cn(self.state.arbiter.get_state(tr.target_id).value)
             ms = rec.motion_state if rec and rec.motion_state else str(cb.get("motion_state") or "")
             dance = rec.active_dance if rec and rec.active_dance else str(cb.get("active_dance") or "")
             mode_cn = format_motion_state_cn(ms, dance)
             fault_s = " · 设备告警" if cb.get("active_faults") else ""
             status_txt = cb.get("current_node_title") or self._health_cache.get(tid) or "已就绪"
+            pos_tag = " [实机]" if is_live else (" [未勾选]" if not is_sel else (" [待重定位]" if (rec and rec.needs_relocalization) else " [原点]"))
             self.table.setItem(r, 0, QTableWidgetItem(f"{tr.name} [{tr.target_id}]"))
-            self.table.setItem(r, 1, QTableWidgetItem(f"{x:.2f}, {y:.2f}, {yaw:.2f}" + (" [实机]" if is_live else " [原点]")))
+            self.table.setItem(r, 1, QTableWidgetItem(f"{x:.2f}, {y:.2f}, {yaw:.2f}{pos_tag}"))
             self.table.setItem(r, 2, QTableWidgetItem(clear_txt))
             self.table.setItem(r, 3, QTableWidgetItem(f"{auth_cn}" + (f" · {mode_cn}" if mode_cn else "") + f"{fault_s} · {status_txt}"))

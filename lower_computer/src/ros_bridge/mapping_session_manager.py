@@ -29,9 +29,7 @@ class MappingSessionManager:
     """Orchestrates teleop mapping start, cancel, save, and shared navigation posture preparation."""
 
     def __init__(self, ctx: LowerComputerContext) -> None:
-        self.ctx = ctx
-        self._loc_lock = threading.Lock()
-        self._last_ros_pose: Optional[Tuple[float, float, float]] = None
+        self.ctx, self._loc_lock, self._last_ros_pose = ctx, threading.Lock(), None
 
     def remember_last_ros_pose(self) -> Optional[Tuple[float, float, float]]:
         """Cache latest valid ROS map pose before stopping localization for dance/teleop."""
@@ -80,8 +78,8 @@ class MappingSessionManager:
     def prepare_posture_for_nav(self, action_label: str) -> Tuple[Optional[Tuple[int, Dict[str, Any]]], Optional[Dict[str, Any]]]:
         """Verify safety lock and walk posture up to GAIT before starting mapping or localization."""
         ctx = self.ctx
-        if ctx.motion_udp is None:
-            return None, None
+        if ctx.arbiter.is_estop_locked: return (409, {"ok": False, "code": "ESTOP_LOCKED", "action": action_label, "message": "急停锁定生效，禁止姿态切换"}), None
+        if ctx.motion_udp is None: return None, None
         if ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock():
             msg = ctx.arbiter.safety_lock_reason
             return (409, {"ok": False, "available": ctx.navctl.is_available(), "action": action_label, "reason": msg, "message": msg}), None
@@ -96,6 +94,8 @@ class MappingSessionManager:
     def inspect_post_nav_state(self, action_label: str) -> Optional[Dict[str, Any]]:
         """Poll G1 UDP state right after nav start and log warning if robot dropped out of GAIT."""
         ctx = self.ctx
+        if ctx.arbiter.is_estop_locked:
+            return (409, {"ok": False, "code": "ESTOP_LOCKED", "action": action_label, "message": "急停锁定生效，禁止姿态切换"}), None
         if ctx.motion_udp is None:
             return None
         ctx.motion_udp.sync_state(ctx.motion_exec._robot_id(), timeout_s=0.4)
@@ -168,6 +168,8 @@ class MappingSessionManager:
     def start_mapping(self, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         """Ensure GAIT posture, unlink shared primary map hardlinks, start mapping via navctl, and tap live cloud."""
         ctx = self.ctx
+        if ctx.arbiter.is_estop_locked: return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止启动建图"}
+        if ctx.task_chain.state.status in ("PREPARING", "READY", "RUNNING", "PAUSED", "WAITING_BARRIER"): return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "任务链正在执行中，禁止启动建图"}
         trace: Optional[Dict[str, Any]] = None
         if bool(data.get("prepare_posture", True)):
             err_resp, trace = self.prepare_posture_for_nav("mapping")
@@ -241,8 +243,9 @@ class MappingSessionManager:
         if finish_ok:
             saved_path, unique_stem, onboard_sha = self._resolve_and_alias_saved_pcd(raw_name, fresh, before_snap, started_wall)
             if saved_path and Path(saved_path).is_file():
-                onboard_size = Path(saved_path).stat().st_size
-                onboard_points = read_pcd_point_count(Path(saved_path))
+                onboard_size, onboard_points = Path(saved_path).stat().st_size, read_pcd_point_count(Path(saved_path))
+                ctx.active_map_id, ctx.active_map_hash, ctx.active_map_logical_hash, ctx.needs_relocalization = unique_stem, onboard_sha, onboard_sha, True
+                ctx.cas_maps.ensure_bundle_async(unique_stem, Path(saved_path), display_name=unique_stem)
 
         ok = bool(finish_ok and res_stop.ok)
         if not finish_ok:

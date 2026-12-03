@@ -32,12 +32,8 @@ class TaskChainExecutor:
         self._ensure_loc_fn: Optional[Callable[[], Tuple[bool, str]]] = None
         self.state = TaskChainState()
 
-    def set_safety_coordinator(self, coordinator: Any) -> None:
-        self._safety_coordinator = coordinator
-
-    def set_ensure_localization_hook(self, fn: Callable[[], Tuple[bool, str]]) -> None:
-        self._ensure_loc_fn = fn
-
+    def set_safety_coordinator(self, coordinator: Any) -> None: self._safety_coordinator = coordinator
+    def set_ensure_localization_hook(self, fn: Callable[[], Tuple[bool, str]]) -> None: self._ensure_loc_fn = fn
     def _bind_callback_url(self, callback_url: str) -> str:
         cb = (callback_url or "").strip() or self._callback_url
         if cb:
@@ -59,7 +55,7 @@ class TaskChainExecutor:
             return self.state.to_dict()
 
     def _safety_lock_status(self) -> Tuple[bool, str]:
-        return self.arbiter.is_safety_locked, self.arbiter.safety_lock_reason
+        return (True, "急停锁定生效 (ESTOP_LOCKED)") if self.arbiter.is_estop_locked else (self.arbiter.is_safety_locked, self.arbiter.safety_lock_reason)
 
     def upload_chain(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if self._worker is not None and self._worker.is_alive():
@@ -178,8 +174,8 @@ class TaskChainExecutor:
         return {"ok": True, "status_code": 200, "message": "演出已暂停", "state": snap}
 
     def resume_chain(self) -> Dict[str, Any]:
-        if self.arbiter.is_safety_locked:
-            return {"ok": False, "status_code": 409, "message": f"安全联锁生效，禁止继续: {self.arbiter.safety_lock_reason}"}
+        if self.arbiter.is_estop_locked or self.arbiter.is_safety_locked:
+            return {"ok": False, "status_code": 409, "message": f"安全/急停联锁生效，禁止继续: {self.arbiter.safety_lock_reason}"}
         with self._lock:
             if self.state.status != "PAUSED":
                 return {"ok": False, "status_code": 409, "message": "当前未处于暂停状态"}
@@ -189,15 +185,15 @@ class TaskChainExecutor:
 
     def release_barrier(self, run_id: str, barrier_id: str, release_ms: int = 0) -> Dict[str, Any]:
         dec = self.arbiter.evaluate_and_apply("BARRIER")
-        if not dec.allowed:
-            return {"ok": False, "status_code": 409, "message": dec.reason}
+        if not dec.allowed: return {"ok": False, "status_code": 409, "message": dec.reason}
         bid = str(barrier_id).strip()
         with self._barrier_cond:
             if self.state.run_id and str(run_id) != str(self.state.run_id):
                 return {"ok": False, "status_code": 409, "message": f"run_id 不匹配 ({run_id} != {self.state.run_id})"}
             self._released_barriers.add(bid)
             if self.state.waiting_barrier_id == bid:
-                self.state.waiting_barrier_id, self.state.status = "", "RUNNING"
+                self.state.waiting_barrier_id = ""
+                if not self._pause_event.is_set(): self.state.status = "RUNNING"
             self._barrier_cond.notify_all()
         self.webhook.emit(self._callback_url, "BARRIER_RELEASED", {"barrier_id": bid, "release_ms": release_ms, "state": self.state.to_dict()})
         return {"ok": True, "status_code": 200, "message": f"同步屏障 {bid} 已放行", "state": self.state.to_dict()}
@@ -231,8 +227,8 @@ class TaskChainExecutor:
         if not return_to_origin:
             goal_res: Dict[str, Any] = {"ok": False, "skipped": True, "reason": "原地停止"}
             st_name, title, err_s, ev_name, msg = "STOPPED", "已停止", "", "CHAIN_STOPPED", "已停止演出（原地驻停）"
-        elif self.arbiter.is_safety_locked:
-            lock_msg = f"安全联锁生效，仅停机未回原点: {self.arbiter.safety_lock_reason}"
+        elif self.arbiter.is_estop_locked or self.arbiter.is_safety_locked:
+            lock_msg = f"安全/急停联锁生效，仅停机未回原点: {self.arbiter.safety_lock_reason or 'ESTOP_LOCKED'}"
             goal_res, st_name, title, err_s, msg = {"ok": False, "skipped": True, "reason": lock_msg}, "STOPPED", "安全停机", lock_msg, "已停止演出（安全联锁仅停机）"
         elif not self.ros_bridge.is_ros_master_reachable():
             goal_res, st_name, title, err_s = {"ok": False, "skipped": True, "reason": "ROS 导航未运行，已停机"}, "STOPPED", "已停止", ""
@@ -267,7 +263,7 @@ class TaskChainExecutor:
     def _run_chain_loop(self) -> None:
         try:
             for idx, node in enumerate(list(self._nodes), start=1):
-                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event) or not self._wait_barrier_if_required(node):
+                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event) or not self._wait_barrier_if_required(node) or not wait_while_paused(self._pause_event, self._stop_event):
                     return
                 title = str(node.get("title") or node.get("name") or f"Node_{idx}")
                 ntype = str(node.get("node_type") or node.get("type") or "trajectory").lower()

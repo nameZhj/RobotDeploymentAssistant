@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from src.ros_bridge.navctl_runner import NavctlRunner
+from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
 from src.ros_bridge.ros_live_slam_tap import RosLiveSlamTap
 from src.ros_bridge.ros_runtime_discovery import RosRuntimeDiscovery
 from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
@@ -206,6 +207,7 @@ class RosRelocalizer:
             nav_res = self.navctl.execute("restart localization")
             if nav_res.ok:
                 strat = "navctl_restart_localization"
+                reset_inproc_publishers()
                 self.discovery.discover_topics(force=True)
                 self.slam_tap.start()
                 seq3 = int(self.slam_tap.get_live_state().get("state_seq", 0))

@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidgetItem, QWidget
 
 from src.algorithms import generate_scatter_positions
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_TEXT_2
 from src.ui.design_system.u_buttons import UButton
@@ -47,8 +48,11 @@ class FormationGroupDock(UPanel):
         if not self.state.tracks:
             self.state.notify("暂无真实机器人，请先在『舞蹈编排』添加轨道", "warn")
             return
+        store = get_fleet_selection_store()
+        sel = set(store.get_selected_ids()) if store.get_robots() else None
+        cnt = len([t for t in self.state.tracks if sel is None or t.target_id.strip().upper() in sel]) or len(self.state.tracks)
         pts = generate_scatter_positions(
-            len(self.state.tracks),
+            cnt,
             stage_width=float(self.state.scene.stage_width or 12.0),
             stage_height=float(self.state.scene.stage_height or 8.0),
         )
@@ -59,10 +63,11 @@ class FormationGroupDock(UPanel):
         sources: List[Tuple[float, float]],
         targets: List[Tuple[float, float]],
         assignment: List[int],
+        names: Optional[List[str]] = None,
     ) -> None:
         self.table.setRowCount(len(sources))
         for i, (sx, sy) in enumerate(sources):
-            name = self.state.tracks[i].name if i < len(self.state.tracks) else f"R{i+1}"
+            name = names[i] if names and i < len(names) else (self.state.tracks[i].name if i < len(self.state.tracks) else f"R{i+1}")
             self.table.setItem(i, 0, QTableWidgetItem(name))
             self.table.setItem(i, 1, QTableWidgetItem(f"{sx:.2f},{sy:.2f}"))
             if targets and i < len(assignment) and 0 <= assignment[i] < len(targets):

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 from typing import Dict, List, Optional, Tuple
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from src.core.event_bus import StudioEvent
 from src.core.paths import get_paths
 from src.domain.action_entities import ActionEntity
+from src.services.common_action_pool import get_common_action_pool
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.action_lib_widgets import (
     ActionGroupCard,
@@ -48,6 +49,8 @@ def _fallback_group_title(gid: str) -> str:
 
 class ActionLibPanel(UPanel):
     """Right-bottom Action Library populated via Wi-Fi HTTP GET /api/v1/actions/list."""
+
+    _poolSignal = Signal(object)
 
     def __init__(self, state: StudioStateService, parent=None) -> None:
         super().__init__(title="动作库", header_widgets=[], parent=parent)
@@ -88,7 +91,30 @@ class ActionLibPanel(UPanel):
         self.body_layout.addWidget(self.scroll, 1)
 
         state.bus.subscribe(StudioEvent.ACTION_LIB_UPDATED, self._on_actions_updated)
+        self._poolSignal.connect(self._on_pool_changed, Qt.ConnectionType.QueuedConnection)
+        self._pool_cb = lambda evt: self._emit_pool_changed(evt)
+        get_common_action_pool().subscribe(self._pool_cb)
+        self.destroyed.connect(lambda: get_common_action_pool().unsubscribe(self._pool_cb))
         self.refresh()
+
+    def _emit_pool_changed(self, evt: object) -> None:
+        try:
+            self._poolSignal.emit(evt)
+        except RuntimeError:
+            pass
+
+    def _on_pool_changed(self, evt: object) -> None:
+        if not isinstance(evt, dict) or not evt.get("changed"):
+            return
+        if str(evt.get("trigger_reason") or "") == "studio_sync_http":
+            return
+        groups = list(evt.get("groups") or [])
+        if groups:
+            self.state.action_repo.replace_serial_actions(groups)
+            self._expanded_groups.clear()
+            self.refresh()
+        elif evt.get("uncached_robots") and evt.get("trigger_reason") == "selection_changed":
+            self._sync_from_http()
 
     def _on_actions_updated(self, payload) -> None:
         if payload is None:

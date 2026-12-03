@@ -51,20 +51,19 @@ class MotionCommandExecutor:
     ) -> None:
         self.arbiter, self.config_reader, self.ros_bridge = arbiter, config_reader, ros_bridge
         self._dds_hook, self._vel_hook, self.motion_udp = dds_action_hook, velocity_hook, motion_udp
-        self._stop_nav_hook = stop_nav_hook
+        self._stop_nav_hook, self._watchdog = stop_nav_hook, None
         self._transition_timeout_s = max(0.5, float(transition_timeout_s))
-        self._teleop_guard = TeleopOrderGuard()
+        self._teleop_guard, self._motion_lock = TeleopOrderGuard(), threading.Lock()
         self._active_motion: Dict[str, Any] = {"state": "PASSIVE", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
 
-    def set_stop_nav_hook(self, hook: Optional[StopNavHook]) -> None:
-        """Bind callback invoked before any dance executes to stop active ROS planning and navctl."""
-        self._stop_nav_hook = hook
-
-    def _robot_id(self) -> str:
-        return str(self.config_reader.read_robot_id().get("robot_id") or "A").strip().upper() or "A"
-
-    def _send_udp(self, cmd_line: str) -> Optional[UdpSendResult]:
-        return self.motion_udp.send_command(self._robot_id(), cmd_line) if self.motion_udp is not None else None
+    def set_watchdog(self, watchdog: Optional[Any]) -> None: self._watchdog = watchdog
+    def _arm_wd(self) -> None:
+        if self._watchdog is not None: self._watchdog.arm_move(self._robot_id())
+    def _disarm_wd(self) -> None:
+        if self._watchdog is not None: self._watchdog.disarm()
+    def set_stop_nav_hook(self, hook: Optional[StopNavHook]) -> None: self._stop_nav_hook = hook
+    def _robot_id(self) -> str: return str(self.config_reader.read_robot_id().get("robot_id") or "A").strip().upper() or "A"
+    def _send_udp(self, cmd_line: str) -> Optional[UdpSendResult]: return self.motion_udp.send_command(self._robot_id(), cmd_line) if self.motion_udp is not None else None
 
     @staticmethod
     def _udp_fail_mode(udp_res: UdpSendResult) -> str:
@@ -73,26 +72,23 @@ class MotionCommandExecutor:
     def handle_udp_event(self, event: str, payload: Dict[str, Any]) -> None:
         """Synchronize local motion state and arbiter safety lock from G1 UDP replies."""
         if self.motion_udp is not None:
-            tr = self.motion_udp.tracker
-            self.arbiter.set_safety_lock(tr.is_safety_locked, tr.safety_lock_reason())
-        if event == "DANCE_START":
-            self._active_motion["active_dance"] = str(payload.get("alias", ""))
-            if payload.get("state"):
-                self._active_motion["state"] = str(payload["state"])
-        elif event == "DANCE_DONE":
-            self._active_motion["active_dance"] = ""
-            if payload.get("state"):
-                self._active_motion["state"] = str(payload["state"])
-            elif payload.get("ok"):
-                self._active_motion["state"] = "STAND"
-            self._active_motion["last_dance_result"] = f"{payload.get('alias', '')}:{payload.get('result', '')}"
-        elif event == "STATE":
-            if payload.get("state"):
-                self._active_motion["state"] = str(payload["state"])
-            self._active_motion["active_dance"] = str(payload.get("active_dance", ""))
+            tr = self.motion_udp.tracker; self.arbiter.set_safety_lock(tr.is_safety_locked, tr.safety_lock_reason())
+        with self._motion_lock:
+            if event == "DANCE_START":
+                self._active_motion["active_dance"] = str(payload.get("alias", ""))
+                if payload.get("state"): self._active_motion["state"] = str(payload["state"])
+            elif event == "DANCE_DONE":
+                self._active_motion["active_dance"] = ""
+                if payload.get("state"): self._active_motion["state"] = str(payload["state"])
+                elif payload.get("ok"): self._active_motion["state"] = "STAND"
+                self._active_motion["last_dance_result"] = f"{payload.get('alias', '')}:{payload.get('result', '')}"
+            elif event == "STATE":
+                if payload.get("state"): self._active_motion["state"] = str(payload["state"])
+                self._active_motion["active_dance"] = str(payload.get("active_dance", ""))
 
     def _merged_motion_state(self) -> Dict[str, Any]:
-        motion = dict(self._active_motion)
+        with self._motion_lock:
+            motion = dict(self._active_motion)
         if self.motion_udp is not None:
             snap = self.motion_udp.tracker.snapshot()
             if snap["remote_state"]:
@@ -131,33 +127,33 @@ class MotionCommandExecutor:
         res = self.execute(p)
         if res.ok and wait_ready and p in ("STAND", "GAIT", "PASSIVE"):
             ok_w, err_w = self._wait_posture_settled(p)
-            if not ok_w:
-                return CommandExecutionResult(False, p, [], "UNAVAILABLE" if "超时" in err_w else "REJECTED", res.authority, err_w, {**res.details, "motion": self._merged_motion_state()})
+            if not ok_w: return CommandExecutionResult(False, p, [], "UNAVAILABLE" if "超时" in err_w else "REJECTED", res.authority, err_w, {**res.details, "motion": self._merged_motion_state()})
             res.details["motion"] = self._merged_motion_state()
         return res
 
     def execute_velocity(
-        self, direction: str = "", duration: float = 1.0,
-        vx: Optional[float] = None, vy: Optional[float] = None, vyaw: Optional[float] = None,
-        teleop_session: str = "", teleop_seq: int = 0,
+        self, direction: str = "", duration: float = 1.0, vx: Optional[float] = None, vy: Optional[float] = None,
+        vyaw: Optional[float] = None, teleop_session: str = "", teleop_seq: int = 0,
     ) -> CommandExecutionResult:
-        if direction:
-            return self.execute(direction.strip().upper(), [str(duration)], teleop_session=teleop_session, teleop_seq=teleop_seq)
+        if direction: return self.execute(direction.strip().upper(), [str(duration)], teleop_session=teleop_session, teleop_seq=teleop_seq)
         lim = self.config_reader.read_dance_registry()["motion_limits"]
-        rx = max(-1.0, min(1.0, (vx or 0.0) / max(0.05, lim["forward_axis"])))
-        ry = max(-1.0, min(1.0, (vy or 0.0) / max(0.05, lim["lateral_axis"])))
+        rx, ry = max(-1.0, min(1.0, (vx or 0.0) / max(0.05, lim["forward_axis"]))), max(-1.0, min(1.0, (vy or 0.0) / max(0.05, lim["lateral_axis"])))
         rz = max(-1.0, min(1.0, (vyaw or 0.0) / max(0.05, lim["turn_axis"])))
         return self.execute("MOVE", [str(rx), str(ry), str(rz), str(duration)], teleop_session=teleop_session, teleop_seq=teleop_seq)
 
-    def execute_dance(self, alias: str) -> CommandExecutionResult:
-        return self.execute("DANCE", [alias])
-
+    def execute_dance(self, alias: str) -> CommandExecutionResult: return self.execute("DANCE", [alias])
     def execute_stop(self, emergency: bool = False, teleop_session: str = "", teleop_seq: int = 0) -> CommandExecutionResult:
         return self.execute("EMERGENCY" if emergency else "STOP", teleop_session=teleop_session, teleop_seq=teleop_seq)
 
+    def _set_motion(self, d: Dict[str, Any]) -> None:
+        with self._motion_lock: self._active_motion = d
+
+    def _upd_motion(self, d: Dict[str, Any]) -> None:
+        with self._motion_lock: self._active_motion.update(d)
+
     def pause_motion_hold(self) -> None:
         """Pause robot movement without revoking CHOREO lease (used by task-chain pause)."""
-        self._active_motion.update({"vx": 0.0, "vy": 0.0, "vyaw": 0.0}); self._send_udp("STOP")
+        self._upd_motion({"vx": 0.0, "vy": 0.0, "vyaw": 0.0}); self._send_udp("STOP")
 
     def refresh_safety_lock(self, timeout_s: float = 0.35) -> bool:
         """Re-sync live G1 state when locked by transient comm faults (e.g. DDS_DISCONNECTED) so recovery unlocks."""
@@ -187,11 +183,12 @@ class MotionCommandExecutor:
         auth = decision.authority.value
         if cmd in ("STAND", "GAIT", "PASSIVE", "STOP", "EMERGENCY"):
             return self._dispatch_posture_or_stop(cmd, args, auth, teleop_session=teleop_session, teleop_seq=teleop_seq)
+        if cmd == "CLEAR_ESTOP": return CommandExecutionResult(True, cmd, args, "REAL", auth, "已复位急停锁定")
         if cmd == "RELEASE":
-            self._active_motion = {"state": "STAND", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
+            self._disarm_wd(); self._set_motion({"state": "STAND", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""})
             return CommandExecutionResult(True, cmd, args, "REAL", auth, "已安全释放控制权至 FREE")
         if cmd in ("PREP", "PLAY", "BARRIER"):
-            self._active_motion["state"] = "CHOREO"
+            self._upd_motion({"state": "CHOREO"})
             return CommandExecutionResult(True, cmd, args, "REAL", auth, f"编舞同步指令 {cmd} 已生效", {"choreo_cmd": cmd, "params": args})
         if cmd in ("FORWARD", "BACK", "BACKWARD", "MOVE_LEFT", "MOVE_RIGHT", "TURN_LEFT", "TURN_RIGHT", "MOVE"):
             return self._execute_velocity_cmd(cmd, args, auth, teleop_session=teleop_session, teleop_seq=teleop_seq)
@@ -202,29 +199,33 @@ class MotionCommandExecutor:
             reg = self.config_reader.read_dance_registry()
             return CommandExecutionResult(reg["available"], cmd, args, "REAL", auth, f"读取动作配置 ({reg['total_count']} 项)" if reg["available"] else reg["reason"], reg)
         if cmd in ("DANCE", "BUTTON", "MASK"):
-            return dispatch_reserved_slot(cmd, args, auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=self._stop_nav_hook, robot_id=self._robot_id())
+            self._disarm_wd()
+            return self._dispatch_slot_locked(cmd, args, auth, stop_nav_hook=self._stop_nav_hook)
         return CommandExecutionResult(False, cmd, args, "REJECTED", auth, f"未实现指令 {cmd}")
 
     def _execute_velocity_cmd(
-        self, cmd: str, args: List[str], auth: str, teleop_session: str = "", teleop_seq: int = 0,
+        self, cmd: str, args: List[str], auth: str, teleop_session: str = "", teleop_seq: int = 0, arm_watchdog: bool = True,
     ) -> CommandExecutionResult:
         lim = self.config_reader.read_dance_registry()["motion_limits"]
-        try:
-            vx, vy, vyaw, dur, udp_line = parse_velocity_args(cmd, args, lim)
-        except ValueError as ex:
-            return CommandExecutionResult(False, cmd, args, "REJECTED", auth, f"运动参数错误: {ex}")
+        try: vx, vy, vyaw, dur, udp_line = parse_velocity_args(cmd, args, lim)
+        except ValueError as ex: return CommandExecutionResult(False, cmd, args, "REJECTED", auth, f"运动参数错误: {ex}")
         vel_state = {"state": "GAIT", "vx": round(vx, 3), "vy": round(vy, 3), "vyaw": round(vyaw, 3), "duration": dur, "active_dance": ""}
+        use_wd = arm_watchdog and auth == "MANUAL"
         if self._vel_hook:
-            self._active_motion = vel_state
+            self._set_motion(vel_state)
+            if use_wd: self._arm_wd()
             return CommandExecutionResult(True, cmd, args, "REAL", auth, f"已映射速度指令 ({vx:.2f}, {vy:.2f}, {vyaw:.2f}, {dur:.1f}s)", {**vel_state, "ros_cmd_vel": self._vel_hook(vx, vy, vyaw, dur)})
         if self.motion_udp is not None:
             stale, payload = self._teleop_guard.dispatch_move(teleop_session, teleop_seq, cmd, lambda: self._send_udp(udp_line))
-            if stale:
-                return CommandExecutionResult(True, cmd, args, "STALE_DROPPED", auth, str(payload), {"stale_dropped": True, "teleop_session": teleop_session, "teleop_seq": teleop_seq})
+            if stale: return CommandExecutionResult(True, cmd, args, "STALE_DROPPED", auth, str(payload), {"stale_dropped": True, "teleop_session": teleop_session, "teleop_seq": teleop_seq})
             udp_res = payload
-            if udp_res.ok: self._active_motion = vel_state
-            return CommandExecutionResult(udp_res.ok, cmd, args, "REAL" if udp_res.ok else self._udp_fail_mode(udp_res), auth, f"已下发 UDP 运动指令 {udp_line}" if udp_res.ok else udp_res.message, {**(vel_state if udp_res.ok else self._active_motion), "udp": udp_res.to_dict()})
-        self._active_motion = vel_state
+            if udp_res.ok:
+                self._set_motion(vel_state)
+                if use_wd: self._arm_wd()
+            with self._motion_lock: cur_m = dict(self._active_motion)
+            return CommandExecutionResult(udp_res.ok, cmd, args, "REAL" if udp_res.ok else self._udp_fail_mode(udp_res), auth, f"已下发 UDP 运动指令 {udp_line}" if udp_res.ok else udp_res.message, {**(vel_state if udp_res.ok else cur_m), "udp": udp_res.to_dict()})
+        self._set_motion(vel_state)
+        if use_wd: self._arm_wd()
         return CommandExecutionResult(True, cmd, args, "REAL", auth, f"已映射速度指令 ({vx:.2f}, {vy:.2f}, {vyaw:.2f}, {dur:.1f}s)", {**vel_state, "ros_cmd_vel": self.ros_bridge.publish_cmd_vel(vx, vy, vyaw, duration_s=dur)})
 
     def _execute_status(self, args: List[str], auth: str) -> CommandExecutionResult:
@@ -243,22 +244,30 @@ class MotionCommandExecutor:
             stale, payload = self._teleop_guard.dispatch_stop(teleop_session, teleop_seq, cmd == "EMERGENCY", lambda: self._send_udp("STOP"))
             if stale:
                 return CommandExecutionResult(True, cmd, args, "STALE_DROPPED", auth, str(payload), {"stale_dropped": True, "teleop_session": teleop_session, "teleop_seq": teleop_seq})
-            self._active_motion = {"state": "STOP", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
+            self._disarm_wd()
+            with self._motion_lock: self._active_motion = {"state": "STOP", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
             udp_res = payload
             extra: Dict[str, Any] = {"ros_cancel": self.ros_bridge.cancel_planning(), "ros_cmd_vel": self.ros_bridge.stop_cmd_vel()}
             if udp_res is not None: extra["udp"] = udp_res.to_dict()
             ok = True if udp_res is None else udp_res.ok
             msg = ("已执行急停 STOP" if cmd == "EMERGENCY" else "已执行软停 STOP") if ok else udp_res.message
             return CommandExecutionResult(ok, cmd, args, "REAL" if ok else self._udp_fail_mode(udp_res), auth, msg, extra)
+        self._disarm_wd()
         udp_res = self._send_udp(cmd)
         if udp_res is not None and not udp_res.ok:
             fail_res = CommandExecutionResult(False, cmd, args, self._udp_fail_mode(udp_res), auth, udp_res.message, {"udp": udp_res.to_dict()})
             return recover_stand_from_standing(self, auth, fail_res) if (cmd == "STAND" and udp_res.error_code == "NOT_READY") else fail_res
-        self._active_motion = {"state": cmd, "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
-        extra = dict(self._active_motion)
+        with self._motion_lock:
+            self._active_motion = {"state": cmd, "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
+            extra = dict(self._active_motion)
         if self._dds_hook is not None: extra["dds"] = self._dds_hook(cmd, args, {})
         if udp_res is not None: extra["udp"] = udp_res.to_dict()
         return CommandExecutionResult(True, cmd, args, "REAL", auth, f"已切换运动状态至 {cmd}", extra)
+
+    def _dispatch_slot_locked(self, cmd: str, args: List[str], auth: str, stop_nav_hook: Optional[StopNavHook] = None, stop_event: Optional[threading.Event] = None) -> CommandExecutionResult:
+        with self._motion_lock: snap = dict(self._active_motion)
+        res_d = dispatch_reserved_slot(cmd, args, auth, self.config_reader.read_dance_registry(), snap, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=stop_nav_hook, robot_id=self._robot_id(), stop_event=stop_event)
+        self._upd_motion(snap); return res_d
 
     def execute_chain_action(self, node: Dict[str, Any], stop_event: threading.Event) -> Tuple[bool, str]:
         """Execute a sequential task-chain action node and await convergence / DANCE_DONE."""
@@ -266,30 +275,22 @@ class MotionCommandExecutor:
         parts = [p.strip() for p in raw.split(",") if p.strip()]
         cmd, args = (parts[0], parts[1:]) if parts else (raw, [])
         auth = self.arbiter.state.value
-        try:
-            dur = float(node.get("duration", node.get("time", 0.0)) or 0.0)
-        except (TypeError, ValueError):
-            dur = 0.0
-        if self.arbiter.is_safety_locked and cmd not in ("STOP", "PASSIVE"):
-            return False, f"安全联锁生效，禁止执行 {cmd}: {self.arbiter.safety_lock_reason}"
+        try: dur = float(node.get("duration", node.get("time", 0.0)) or 0.0)
+        except (TypeError, ValueError): dur = 0.0
+        if self.arbiter.is_estop_locked: return False, "急停锁定生效，禁止执行任务链动作"
+        if self.arbiter.is_safety_locked and cmd not in ("STOP", "PASSIVE"): return False, f"安全联锁生效，禁止执行 {cmd}: {self.arbiter.safety_lock_reason}"
         if cmd in ("STAND", "GAIT", "PASSIVE", "STOP"):
             res = self._dispatch_posture_or_stop(cmd, args, auth)
             return self._wait_posture_settled(cmd, stop_event) if res.ok else (False, res.message)
         if cmd in ("FORWARD", "BACK", "BACKWARD", "MOVE_LEFT", "MOVE_RIGHT", "TURN_LEFT", "TURN_RIGHT", "MOVE"):
-            if cmd != "MOVE" and not args and dur > 0.0:
-                args = [str(dur)]
-            res = self._execute_velocity_cmd(cmd, args, auth)
-            if not res.ok:
-                return False, res.message
+            if cmd != "MOVE" and not args and dur > 0.0: args = [str(dur)]
+            res = self._execute_velocity_cmd(cmd, args, auth, arm_watchdog=False)
+            if not res.ok: return False, res.message
             deadline = time.monotonic() + min(10.0, max(0.0, float(res.details.get("duration", dur))))
             while time.monotonic() < deadline:
-                if stop_event.is_set() or self.arbiter.is_safety_locked:
-                    return False, self.arbiter.safety_lock_reason or "任务已中止"
+                if stop_event.is_set() or self.arbiter.is_safety_locked or self.arbiter.is_estop_locked: return False, self.arbiter.safety_lock_reason or "任务已中止"
                 time.sleep(0.05)
             return True, res.message
-        res = dispatch_reserved_slot("DANCE", [cmd], auth, self.config_reader.read_dance_registry(), self._active_motion, self._dds_hook, self.motion_udp, self.ros_bridge, self._send_udp, self._udp_fail_mode, CommandExecutionResult, stop_nav_hook=None, robot_id=self._robot_id(), stop_event=stop_event)
-        if not res.ok:
-            return False, res.message
-        if self.motion_udp is not None:
-            return self.motion_udp.wait_dance_completion(res.params[0] if res.params else cmd, dur, stop_event, target=self._robot_id())
-        return True, res.message
+        res = self._dispatch_slot_locked("DANCE", [cmd], auth, stop_nav_hook=None, stop_event=stop_event)
+        if not res.ok: return False, res.message
+        return self.motion_udp.wait_dance_completion(res.params[0] if res.params else cmd, dur, stop_event, target=self._robot_id()) if self.motion_udp is not None else (True, res.message)

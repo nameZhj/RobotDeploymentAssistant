@@ -86,7 +86,7 @@ class ChoreographyPage(QWidget):
         hdr = self.task_editor.header
         hdr.saveClicked.connect(self.state.save_project_snapshot)
         self.preview_panel.stageSizeClicked.connect(lambda: StageSizeModal(self.state, self).exec())
-        hdr.addTrackClicked.connect(lambda: AddTrackDialog(self.state, self).exec())
+        hdr.addTrackClicked.connect(self._open_add_track_dialog)
         hdr.switchTaskClicked.connect(lambda: SwitchTaskModal(self.state, self).exec())
         hdr.initPointsClicked.connect(lambda: InitPointModal(self.state, self).exec())
         hdr.saveFragmentClicked.connect(lambda: FragmentSaveDialog(self.state, self.state.playhead_s, self).exec())
@@ -100,6 +100,12 @@ class ChoreographyPage(QWidget):
         self.task_editor.opbar.toolClicked.connect(
             lambda act: self.batch_drawer.setVisible(not self.batch_drawer.isVisible()) if act == "batch" else None
         )
+
+    def _open_add_track_dialog(self) -> None:
+        if self.state.is_show_running:
+            self.state.notify("演出正在运行或已暂停，请先停止演出后再添加机器人轨道", "warn")
+            return
+        AddTrackDialog(self.state, self).exec()
 
     def _on_timeline_block_selected(self, blk) -> None:
         self.preview_panel.canvas_2d.highlighted_track_id = blk.track_id if blk else None
