@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.domain.trajectory_entities import ControlPoint2D
+from src.network.fleet_selection_store import get_fleet_selection_store
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.playback_coordinator import PlaybackCoordinator
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
@@ -103,9 +105,20 @@ class PreviewMapPanel(UPanel):
         return self.stage_pill.clicked
 
     def _ensure_all_loc_bg(self) -> None:
-        if self.state.live_poses.get_all_stage_poses():
-            return
-        for ip in sorted({str(t.robot_ip).strip() for t in self.state.tracks if getattr(t, "robot_ip", "").strip()}):
+        live = self.state.live_poses.get_all_stage_poses(selected_only=False)
+        robots = get_fleet_registry().get_robots()
+        sel_ids = set(get_fleet_selection_store().get_selected_ids()) if robots else None
+        candidates: Dict[str, str] = {}
+        for r in robots:
+            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+            if tid and ip and (sel_ids is None or tid in sel_ids):
+                candidates[tid] = ip
+        for tr in self.state.tracks:
+            tid, ip = str(getattr(tr, "target_id", "") or "").strip().upper(), str(getattr(tr, "robot_ip", "") or "").strip()
+            if tid and ip and tid not in candidates and (sel_ids is None or tid in sel_ids):
+                candidates[tid] = ip
+        missing_ips = sorted({ip for tid, ip in candidates.items() if tid not in live})
+        for ip in missing_ips:
             run_in_background(
                 lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False),
                 busy_text=None,
@@ -167,7 +180,9 @@ class PreviewMapPanel(UPanel):
 
     def _on_toggle_traj(self, checked: bool) -> None:
         self.canvas_2d.show_trajectories = checked
+        self.viewport_3d.show_trajectories = checked
         self.canvas_2d.update()
+        self.viewport_3d.update()
 
     def _reset_camera(self) -> None:
         if self.stack.currentIndex() == 0:

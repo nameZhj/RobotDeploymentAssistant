@@ -40,6 +40,26 @@ class ControlArbiter:
         self._lease_timeout_s = max(0.5, manual_lease_timeout_s)
         self._safety_locked = False
         self._safety_reason = ""
+        self._estop_locked = False
+        self._estop_reason = ""
+
+    @property
+    def is_estop_locked(self) -> bool:
+        with self._lock:
+            return self._estop_locked
+
+    @property
+    def estop_lock_reason(self) -> str:
+        with self._lock:
+            return self._estop_reason
+
+    def set_estop_lock(self, locked: bool, reason: str = "") -> None:
+        with self._lock:
+            self._estop_locked = bool(locked)
+            self._estop_reason = reason if locked else ""
+            if locked:
+                self._state = ControlAuthority.FREE
+                self._last_activity_ts = time.monotonic()
 
     @property
     def is_safety_locked(self) -> bool:
@@ -70,8 +90,18 @@ class ControlArbiter:
         cmd = (command or "").strip().upper()
         with self._lock:
             self._expire_manual_if_needed()
-            if self._safety_locked and cmd not in ("STOP", "EMERGENCY", "PASSIVE", "RELEASE", "STATUS", "GETDANCELIST", "DISCOVER"):
+            if cmd == "CLEAR_ESTOP":
+                self._estop_locked = False
+                self._estop_reason = ""
+                return ArbiterDecision(True, self._state, "已复位急停锁定")
+            if self._safety_locked and cmd not in ("STOP", "EMERGENCY", "PASSIVE", "RELEASE", "CLEAR_ESTOP", "STATUS", "GETDANCELIST", "DISCOVER"):
                 return ArbiterDecision(False, self._state, f"安全联锁生效，禁止执行 {cmd}: {self._safety_reason}")
+            if self._estop_locked:
+                if cmd in ("STAND", "PASSIVE"):
+                    self._estop_locked = False
+                    self._estop_reason = ""
+                elif cmd not in ("STOP", "EMERGENCY", "RELEASE", "STATUS", "GETDANCELIST", "DISCOVER"):
+                    return ArbiterDecision(False, self._state, f"急停锁定生效 (ESTOP_LOCKED)，请先复位急停或站立: {self._estop_reason}")
             if cmd == "EMERGENCY":
                 self._state = ControlAuthority.FREE
                 self._last_activity_ts = time.monotonic()

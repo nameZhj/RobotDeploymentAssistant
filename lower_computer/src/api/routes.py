@@ -7,8 +7,11 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
+from src.api.cas_map_routes import dispatch_cas_map_route
+from src.api.health_builder import build_health_payload, resolve_robot_uuid
 from src.api.nav_routes import dispatch_nav_route
 from src.api.slam_routes import dispatch_slam_route
+from src.api.sync_routes import dispatch_sync_route
 from src.api.system_routes import dispatch_system_route
 from src.api.wifi_routes import dispatch_wifi_route
 from src.commands.control_arbiter import ControlArbiter
@@ -16,11 +19,15 @@ from src.commands.g1_udp_motion_bridge import G1UdpMotionBridge
 from src.commands.host_bridge_client import HostBridgeClient
 from src.commands.lora_wifi_agent import LoraWifiAgent
 from src.commands.motion_command_executor import MotionCommandExecutor
+from src.commands.scheduled_action import ScheduledActionCoordinator
 from src.commands.system_ops_service import SystemOpsService
 from src.commands.teleop_order_guard import extract_teleop_meta
+from src.commands.teleop_watchdog import TeleopDeadmanWatchdog
 from src.config.agent_logger import configure_agent_logger, log_agent_event
 from src.config.robot_config_reader import RobotConfigReader
-from src.config.ros_env_config import ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, ROS_SERVICES, ROS_TOPICS, RosEnvConfig
+from src.config.ros_env_config import ROS_LAUNCH_COMMANDS, ROS_SERVICES, ROS_TOPICS, RosEnvConfig
+from src.ros_bridge.cas_map_engine import CasMapEngine
+from src.ros_bridge.map_registry import hydrate_active_map_ctx
 from src.ros_bridge.mapping_session_manager import MappingSessionManager
 from src.ros_bridge.navctl_runner import NavctlRunner
 from src.ros_bridge.relocalize_helper import RosRelocalizer
@@ -73,13 +80,19 @@ class LowerComputerContext:
         self.task_chain.set_safety_coordinator(self.safety)
         if self.motion_udp is not None:
             self.motion_udp.set_event_callback(self.safety.on_udp_event)
-        self.motion_exec.set_stop_nav_hook(self.stop_navigation_for_dance)
-        self.slam_tap.set_robot_state(self.safety.build_robot_state())
+        self.motion_exec.set_stop_nav_hook(self.stop_navigation_for_dance); self.slam_tap.set_robot_state(self.safety.build_robot_state())
         self.host_bridge = HostBridgeClient(self.cfg.host_bridge_url) if self.cfg.host_bridge_url else None
-        self.system_ops = SystemOpsService(self.cfg, self.config_reader, host_bridge=self.host_bridge)
-        self.lora_wifi = LoraWifiAgent(host_bridge=self.host_bridge)
-        self.mapping_mgr = MappingSessionManager(self)
-        self.task_chain.set_ensure_localization_hook(self.mapping_mgr.ensure_localization_ready)
+        self.system_ops, self.lora_wifi = SystemOpsService(self.cfg, self.config_reader, host_bridge=self.host_bridge), LoraWifiAgent(host_bridge=self.host_bridge)
+        self.mapping_mgr = MappingSessionManager(self); self.task_chain.set_ensure_localization_hook(self.mapping_mgr.ensure_localization_ready)
+        self.watchdog = TeleopDeadmanWatchdog(on_timeout=self._on_watchdog_timeout, timeout_s=0.80); self.motion_exec.set_watchdog(self.watchdog)
+        self.scheduled_actions = ScheduledActionCoordinator()
+        self.needs_relocalization = False; self.active_map_id = ""; self.active_map_hash = ""; self.active_map_logical_hash = ""
+        self.cas_maps = CasMapEngine(self.cfg.maps_dir, lambda: resolve_robot_uuid(self))
+        hydrate_active_map_ctx(self)
+
+    def _on_watchdog_timeout(self) -> None:
+        self.motion_exec.execute_stop(emergency=False)
+        self.slam_tap.set_robot_state(self.safety.build_robot_state())
 
     def stop_navigation_for_dance(self, reason: str = "dance") -> Dict[str, Any]:
         """Cancel active ROS planning, zero cmd_vel, stop SLAM tap, and stop navctl if running."""
@@ -87,12 +100,7 @@ class LowerComputerContext:
         ros_cancel = self.ros_bridge.cancel_planning(); cmd_stop = self.ros_bridge.stop_cmd_vel()
         self.mapping_mgr.remember_last_ros_pose(); self.slam_tap.stop(); reset_inproc_publishers()
         nav_stop = self.navctl.stop_if_running(); self.safety.suppress_nav_noise(6.0)
-        log_agent_event(
-            "DANCE_STOP_NAV",
-            f"auto-stopped navigation for {reason}",
-            ros_cancel_ok=ros_cancel.get("ok"),
-            nav_stop=nav_stop,
-        )
+        log_agent_event("DANCE_STOP_NAV", f"auto-stopped navigation for {reason}", ros_cancel_ok=ros_cancel.get("ok"), nav_stop=nav_stop)
         return {"ok": True, "ros_cancel": ros_cancel, "cmd_vel_stop": cmd_stop, "navctl_stop": nav_stop}
 
 
@@ -111,31 +119,15 @@ def dispatch_http_request(
     parsed = urlparse(raw_path)
     path, query, data, m = parsed.path.rstrip("/") or "/", parse_qs(parsed.query), (body or {}), method.upper()
     for match in (
-        dispatch_system_route(ctx, m, path, query, data),
-        dispatch_slam_route(ctx, m, path, query, data),
-        dispatch_nav_route(ctx, m, path, data),
-        dispatch_wifi_route(ctx, m, path, query, data),
+        dispatch_system_route(ctx, m, path, query, data), dispatch_slam_route(ctx, m, path, query, data),
+        dispatch_cas_map_route(ctx, m, path, query, data), dispatch_nav_route(ctx, m, path, data),
+        dispatch_sync_route(ctx, m, path, data), dispatch_wifi_route(ctx, m, path, query, data),
     ):
         if match is not None:
             return match
 
     if m == "GET" and path == "/api/v1/health":
-        rid = ctx.config_reader.read_robot_id()
-        ctrl = ctx.motion_exec.get_state()
-        mon = ctrl["motion"]
-        return 200, {
-            "ok": True, "robot_id": rid["robot_id"], "robot_id_configured": rid["configured"],
-            "ros_master_reachable": ctx.ros_bridge.is_ros_master_reachable(),
-            "navctl_available": ctx.navctl.is_available(), "authority": ctrl["authority"],
-            "motion_state": mon["state"], "active_dance": mon.get("active_dance", ""),
-            "nav_input": mon.get("nav_input", ""), "nav_status": mon.get("nav_status", ""),
-            "nav_reason": mon.get("nav_reason", ""), "active_faults": mon.get("active_faults", []),
-            "safety_locked": mon.get("safety_locked", False), "lock_reason": mon.get("lock_reason", ""),
-            "relocalize_status": ctx.safety.get_relocalize_status(),
-            "motion_udp_enabled": ctx.motion_udp is not None,
-            "motion_udp": ctx.motion_udp.status_summary() if ctx.motion_udp else {"enabled": False, "reachable": False},
-            "ros_components": ROS_COMPONENTS,
-        }, "application/json"
+        return 200, build_health_payload(ctx), "application/json"
 
     if m == "GET" and path == "/api/v1/status":
         q = (query.get("query", ["ALL"])[0] or "ALL").upper()
@@ -157,25 +149,20 @@ def dispatch_http_request(
         except Exception as ex:
             return 400, {"ok": False, "message": f"任务链格式错误: {ex}"}, "application/json"
 
-    if m == "POST" and path == "/api/v1/task_chain/prep":
-        res = ctx.task_chain.prep_chain(str(data.get("run_id", "9001")), str(data.get("callback_url", "")))
-        return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/launch":
-        chain_payload = data.get("chain") if isinstance(data.get("chain"), dict) else data
-        res = ctx.task_chain.launch_chain(
-            chain_payload, str(data.get("run_id", "9001")),
-            str(data.get("callback_url", "")), auto_barrier=bool(data.get("auto_barrier", True)),
-        )
+    if m == "POST" and path in ("/api/v1/task_chain/prep", "/api/v1/task_chain/launch", "/api/v1/task_chain/start"):
+        if ctx.arbiter.is_estop_locked: return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止操作任务链"}, "application/json"
+        if ctx.navctl.active_mode == "mapping": return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "遥控建图进行中，禁止操作任务链"}, "application/json"
+        cp = (data.get("chain") if isinstance(data.get("chain"), dict) else data) if path.endswith("/launch") else None
+        raw_nodes = [] if cp is None else [*(cp.get("chain_nodes") or cp.get("taskChain") or []), *(n for r in (cp.get("robots") or []) if isinstance(r, dict) for n in (r.get("chain_nodes") or r.get("taskChain") or []))]
+        needs_nav = ((not ctx.task_chain._nodes) or ctx.task_chain._chain_needs_navigation()) if path.endswith("/prep") else (ctx.task_chain._chain_needs_navigation() if cp is None else any(str(n.get("node_type") or n.get("type") or "trajectory").lower() == "trajectory" for n in raw_nodes if isinstance(n, dict)))
+        if getattr(ctx, "needs_relocalization", False) and needs_nav: return 409, {"ok": False, "code": "NEEDS_RELOCALIZATION", "message": "地图已切换，请先重定位后再启动导航任务链"}, "application/json"
+        run_id, cb_url = str(data.get("run_id", "9001")), str(data.get("callback_url", ""))
+        res = ctx.task_chain.prep_chain(run_id, cb_url) if path.endswith("/prep") else (ctx.task_chain.launch_chain(cp, run_id, cb_url, auto_barrier=bool(data.get("auto_barrier", True))) if cp is not None else ctx.task_chain.start_chain(run_id, cb_url))
         return res["status_code"], res, "application/json"
     if m == "POST" and path == "/api/v1/task_chain/pause":
-        res = ctx.task_chain.pause_chain()
-        return res["status_code"], res, "application/json"
+        res = ctx.task_chain.pause_chain(); return res["status_code"], res, "application/json"
     if m == "POST" and path == "/api/v1/task_chain/resume":
-        res = ctx.task_chain.resume_chain()
-        return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/start":
-        res = ctx.task_chain.start_chain(str(data.get("run_id", "9001")), str(data.get("callback_url", "")))
-        return res["status_code"], res, "application/json"
+        res = ctx.task_chain.resume_chain(); return res["status_code"], res, "application/json"
     if m == "POST" and path == "/api/v1/task_chain/barrier":
         try:
             rel_ms = int(data.get("release_ms", 0))
@@ -216,6 +203,7 @@ def dispatch_http_request(
         return (200 if res["ok"] else 503), res, "application/json"
 
     if m == "POST" and path == "/api/v1/control/ensure_gait":
+        if ctx.arbiter.is_estop_locked: return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止切换步态", "motion": ctx.motion_exec.get_state()["motion"]}, "application/json"
         if ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock():
             msg = ctx.arbiter.safety_lock_reason
             return 409, {"ok": False, "message": msg, "motion": ctx.motion_exec.get_state()["motion"]}, "application/json"
@@ -228,9 +216,8 @@ def dispatch_http_request(
 
     if m == "POST" and path == "/api/v1/control/posture":
         posture_str = str(data.get("posture", ""))
-        if bool(data.get("exit_nav", False)) and posture_str.strip().upper() in ("STAND", "GAIT"):
-            ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER")
-            ctx.stop_navigation_for_dance("teleop")
+        if bool(data.get("exit_nav", False)) and posture_str.strip().upper() in ("STAND", "GAIT") and not ctx.arbiter.is_estop_locked and ctx.navctl.active_mode != "mapping" and not (ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock()):
+            ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER"); ctx.stop_navigation_for_dance("teleop")
         res = ctx.motion_exec.execute_posture(posture_str, wait_ready=bool(data.get("wait_ready", False)))
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         log_agent_event("HTTP_POSTURE", f"{res.command}: {res.message}", ok=res.ok, mode=res.execution_mode)
@@ -248,16 +235,29 @@ def dispatch_http_request(
         return _ctrl_http_code(res), res.to_dict(), "application/json"
 
     if m == "POST" and path == "/api/v1/control/dance":
+        if ctx.navctl.active_mode == "mapping":
+            return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "遥控建图进行中，禁止启动舞蹈动作"}, "application/json"
         alias = str(data.get("alias", "") or data.get("dance", "")).strip()
         res = ctx.motion_exec.execute_dance(alias)
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         log_agent_event("HTTP_DANCE", f"{alias}: {res.message}", ok=res.ok, mode=res.execution_mode)
         return _ctrl_http_code(res), res.to_dict(), "application/json"
 
+    if m == "POST" and path == "/api/v1/control/clear_estop":
+        hw_locked = bool(ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock())
+        res = ctx.motion_exec.execute("CLEAR_ESTOP")
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        out = {**res.to_dict(), "safety_locked": hw_locked}
+        if hw_locked: out["ok"] = False; out["message"] = f"已解除软件急停，但硬件安全联锁仍生效: {ctx.arbiter.safety_lock_reason}"
+        return (409 if hw_locked else 200), out, "application/json"
+
     if m == "POST" and path == "/api/v1/control/stop":
         emergency = bool(data.get("emergency", False)); ts, tq = extract_teleop_meta(data)
+        ctx.scheduled_actions.abort_all("EMERGENCY" if emergency else "STOP")
         ctx.task_chain.abort_running_chain(reason="EMERGENCY" if emergency else "STOP")
         res = ctx.motion_exec.execute_stop(emergency=emergency, teleop_session=ts, teleop_seq=tq)
+        if bool(data.get("latch_estop", False)):
+            ctx.arbiter.set_estop_lock(True, "全局急停锁定")
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         log_agent_event("HTTP_STOP", f"emergency={emergency}: {res.message}", ok=res.ok, mode=res.execution_mode, teleop_seq=tq or None)
         return _ctrl_http_code(res), res.to_dict(), "application/json"
@@ -271,15 +271,16 @@ def dispatch_http_request(
             parts = [p.strip() for p in cmd.split(",") if p.strip()]
             cmd, params = (parts[0] if parts else ""), parts[1:]
         cu = cmd.upper(); nav_stop = None; ts, tq = extract_teleop_meta(data)
-        if bool(data.get("exit_nav", False)) and cu in ("STAND", "GAIT"):
-            ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER")
-            nav_stop = ctx.stop_navigation_for_dance("teleop")
+        if ctx.navctl.active_mode == "mapping" and cu == "DANCE":
+            return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "遥控建图进行中，禁止启动舞蹈动作"}, "application/json"
+        if bool(data.get("exit_nav", False)) and cu in ("STAND", "GAIT") and not ctx.arbiter.is_estop_locked and ctx.navctl.active_mode != "mapping" and not (ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock()):
+            ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER"); nav_stop = ctx.stop_navigation_for_dance("teleop")
         elif cu in ("STOP", "EMERGENCY"):
+            ctx.scheduled_actions.abort_all(cu)
             ctx.task_chain.abort_running_chain(reason=cu)
         elif cu == "BARRIER" and params:
-            b_id = params[1] if len(params) > 1 else "1"
-            rel_ms = int(params[2]) if len(params) > 2 and params[2].isdigit() else 0
-            ctx.task_chain.release_barrier(params[0], b_id, rel_ms)
+            b_res = ctx.task_chain.release_barrier(params[0], params[1] if len(params) > 1 else "1", int(params[2]) if len(params) > 2 and params[2].isdigit() else 0)
+            if not b_res.get("ok"): return int(b_res.get("status_code", 409)), b_res, "application/json"
         res = ctx.motion_exec.execute(cmd, params, teleop_session=ts, teleop_seq=tq)
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
         out = res.to_dict()

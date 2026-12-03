@@ -29,6 +29,8 @@ const RobotControl = {
   healthPollTimer: null,
   _danceSyncDebounceTimer: null,
   _danceRequestId: 0,
+  _selectionEditSeq: 0,
+  _savingSelectionCount: 0,
   currentDanceGroups: [],
 
   ONE_SHOT_KEYS: { '1': 'STAND', '2': 'GAIT', 'Space': 'STOP' },
@@ -149,10 +151,14 @@ const RobotControl = {
   },
 
   saveStoredFleet() {
+    this._selectionEditSeq = (this._selectionEditSeq || 0) + 1;
     this._persistLocalOnly();
     if (typeof API !== 'undefined' && typeof API.saveFleet === 'function') {
+      this._savingSelectionCount = (this._savingSelectionCount || 0) + 1;
       API.saveFleet(this.fleet, Array.from(this.selectedTargets)).catch(err => {
         console.warn('持久化保存 HTTP 机队配置失败:', err);
+      }).finally(() => {
+        this._savingSelectionCount = Math.max(0, (this._savingSelectionCount || 1) - 1);
       });
     }
   },
@@ -164,10 +170,11 @@ const RobotControl = {
     return map;
   },
 
-  _applyBackendFleetSync(fleetList, reboundMap) {
+  _applyBackendFleetSync(fleetList, reboundMap, selectedList = null) {
     let changed = false;
+    let selChanged = false;
     const defPort = this.defaultPort || 8090;
-    if (Array.isArray(fleetList) && fleetList.length > 0) {
+    if (Array.isArray(fleetList)) {
       const byId = new Map();
       fleetList.map(x => this._normalizeRobotItem(x)).filter(Boolean).forEach(r => byId.set(r.id, r));
       const nextFleet = [];
@@ -213,6 +220,19 @@ const RobotControl = {
         }
       });
     }
+    if (Array.isArray(selectedList) && selectedList.length > 0 && this.fleet.length > 0) {
+      const validSet = new Set(this.activeRobots);
+      const remoteTokens = selectedList.map(x => String(x || '').trim().toUpperCase()).filter(x => x === 'ALL' || validSet.has(x));
+      const nextEff = remoteTokens.includes('ALL') ? [...this.activeRobots] : remoteTokens;
+      const curEff = this.getEffectiveSelectedRobots();
+      if (nextEff.length > 0 && (nextEff.length !== curEff.length || nextEff.some((v, i) => v !== curEff[i]))) {
+        this.selectedTargets = (this.fleet.length > 1 && nextEff.length === this.fleet.length)
+          ? new Set(['ALL'])
+          : new Set(nextEff);
+        changed = true;
+        selChanged = true;
+      }
+    }
     if (changed) {
       if (this.fleet.length > 0 && this.getEffectiveSelectedRobots().length === 0) {
         this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
@@ -221,6 +241,10 @@ const RobotControl = {
       this.renderTargetCards();
       this.updateNavbarHttpStatus();
       if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
+      if (selChanged) {
+        const eff = this.getEffectiveSelectedRobots();
+        if (eff.length > 0) this.fetchAndRenderDanceList(true, eff.join(','));
+      }
     }
     return changed;
   },
@@ -249,6 +273,13 @@ const RobotControl = {
     const cleanIp = String(ip || '').trim();
     const usePort = parseInt(port, 10) || this.defaultPort || 8090;
     if (!cleanNew) return;
+    if (cleanIp) {
+      const dup = this.fleet.find(r => r.id !== cleanOld && r.id !== cleanNew && (r.ip || '').trim() === cleanIp);
+      if (dup) {
+        if (typeof showToast === 'function') showToast(`IP ${cleanIp} 已被机器人 [${dup.id}] 占用，禁止重复录入`, 'error');
+        return;
+      }
+    }
 
     if (cleanOld) {
       const target = this.fleet.find(r => r.id === cleanOld);
@@ -324,6 +355,9 @@ const RobotControl = {
         this.fetchAndRenderDanceList(true, targetStr);
       });
     }
+
+    const btnGlobalEstop = document.getElementById('btn-global-estop');
+    if (btnGlobalEstop) btnGlobalEstop.addEventListener('click', () => this.triggerGlobalEstop());
 
     this.bindCommandButtons();
   },
@@ -509,6 +543,12 @@ const RobotControl = {
       if (ipField) ipField.focus();
       return;
     }
+    const dupIpOwner = this.fleet.find(r => (r.ip || '').trim() === ip);
+    if (dupIpOwner) {
+      if (typeof showToast === 'function') showToast(`IP ${ip} 已被机器人 [${dupIpOwner.id}] 占用，禁止重复录入`, 'error');
+      if (ipField) ipField.focus();
+      return;
+    }
 
     const isFirst = this.fleet.length === 0;
     this.fleet.push({ id: cleanId, ip, port });
@@ -518,7 +558,6 @@ const RobotControl = {
       this.selectedTargets = new Set(this.activeRobots.filter(r => r !== cleanId));
     }
     this.saveStoredFleet();
-    API.bindHttpRobot(cleanId, ip, port).catch(() => {});
 
     this.closeAddRobotModal();
     inputField.value = '';
@@ -543,11 +582,11 @@ const RobotControl = {
     this.fleet = this.fleet.filter(r => r.id !== robotId);
     delete this.healthMap[robotId];
     delete this._notifiedNavFail[robotId];
-    this.saveStoredFleet();
 
     this.selectedTargets.delete(robotId);
     if (this.fleet.length === 0) this.selectedTargets.clear();
     else if (this.selectedTargets.size === 0) this.selectedTargets = new Set([this.fleet[0].id]);
+    this.saveStoredFleet();
 
     this.renderTargetCards();
     this.updateNavbarHttpStatus();
@@ -571,6 +610,10 @@ const RobotControl = {
         this.selectedTargets.delete(robotId);
         if (this.selectedTargets.size === 0) this.selectedTargets = new Set([robotId]);
       } else if (this.selectedTargets.has(robotId)) {
+        if (this.selectedTargets.size <= 1) {
+          this.logTerminal('system', '[TARGET] 至少保留 1 台受控机器人');
+          return;
+        }
         this.selectedTargets.delete(robotId);
       } else {
         this.selectedTargets.add(robotId);
@@ -579,6 +622,7 @@ const RobotControl = {
     } else {
       this.selectedTargets = new Set([robotId]);
     }
+    this.saveStoredFleet();
     this.renderTargetCards();
     this.logSelectionChange();
   },
@@ -589,8 +633,14 @@ const RobotControl = {
       return;
     }
     const effective = this.getEffectiveSelectedRobots();
-    if (effective.length === this.fleet.length) this.selectedTargets.clear();
-    else this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+    if (effective.length === this.fleet.length) {
+      if (this.fleet.length <= 1) return;
+      this.selectedTargets = new Set([this.fleet[0].id]);
+      this.logTerminal('system', '[TARGET] 至少保留 1 台受控机器人，已切换为仅选首台');
+    } else {
+      this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+    }
+    this.saveStoredFleet();
     this.renderTargetCards();
     this.logSelectionChange();
   },
@@ -598,6 +648,7 @@ const RobotControl = {
   selectAll() {
     if (this.fleet.length === 0) return;
     this.selectedTargets = this.fleet.length === 1 ? new Set([this.fleet[0].id]) : new Set(['ALL']);
+    this.saveStoredFleet();
     this.renderTargetCards();
     this.logSelectionChange();
   },
@@ -715,6 +766,42 @@ const RobotControl = {
           stateRow.appendChild(p);
         }
         const hasBlockingFault = (h.active_faults || []).some(f => f && (f.level === 'ERROR' || f.level === 'FATAL'));
+        if (h.identity_conflict) {
+          const cf = document.createElement('span');
+          cf.className = 'fault-pill fatal';
+          cf.textContent = '身份冲突(IP漂移)';
+          stateRow.appendChild(cf);
+          const rbBtn = document.createElement('button');
+          rbBtn.type = 'button';
+          rbBtn.className = 'btn btn-secondary btn-sm';
+          rbBtn.style.cssText = 'padding:1px 6px;font-size:0.7rem;height:auto;';
+          rbBtn.textContent = '确认重绑';
+          rbBtn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const r = await API.confirmRobotIdentity(robotId);
+            if (typeof showToast === 'function') showToast(r?.msg || '身份已确认', r?.ok ? 'success' : 'error');
+            await this.refreshFleetHealth(true);
+          });
+          stateRow.appendChild(rbBtn);
+        }
+        if (h.estop_locked) {
+          const ep = document.createElement('span');
+          ep.className = 'fault-pill fatal';
+          ep.textContent = '急停锁定';
+          stateRow.appendChild(ep);
+          const clrBtn = document.createElement('button');
+          clrBtn.type = 'button';
+          clrBtn.className = 'btn btn-secondary btn-sm';
+          clrBtn.style.cssText = 'padding:1px 6px;font-size:0.7rem;height:auto;';
+          clrBtn.textContent = '复位';
+          clrBtn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const r = await API.clearHttpEstop(robotId, this.getTargetsMap());
+            if (typeof showToast === 'function') showToast(r?.msg || '已复位急停', r?.ok ? 'info' : 'error');
+            await this.refreshFleetHealth(true);
+          });
+          stateRow.appendChild(clrBtn);
+        }
         if (h.safety_locked || hasBlockingFault) {
           const fp = document.createElement('span');
           fp.className = 'fault-pill fatal';
@@ -738,7 +825,47 @@ const RobotControl = {
     if (summaryEl) summaryEl.textContent = `已选: ${this.getSelectionSummaryText()}`;
     const prefixEl = document.getElementById('ctrl-active-target-prefix');
     if (prefixEl) prefixEl.textContent = this.getCommandPrefixText();
+    this.updateGlobalTargetBanner();
     if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
+  },
+
+  updateGlobalTargetBanner() {
+    const pill = document.getElementById('nav-active-targets-pill');
+    const txt = document.getElementById('nav-active-targets-text');
+    if (!pill || !txt) return;
+    if (this.fleet.length === 0) {
+      pill.className = 'status-badge';
+      txt.textContent = '受控: 暂无机器';
+      return;
+    }
+    const eff = this.getEffectiveSelectedRobots();
+    const hasConflict = Object.values(this.healthMap || {}).some(h => h && h.identity_conflict);
+    const hasEstop = Object.values(this.healthMap || {}).some(h => h && h.estop_locked);
+    if (hasConflict || hasEstop) {
+      pill.className = 'status-badge disconnected';
+      txt.textContent = hasConflict ? '存在身份冲突(IP漂移)' : `急停锁定 · 受控 ${eff.join(',') || '无'}`;
+      return;
+    }
+    if (eff.length === 0) {
+      pill.className = 'status-badge warning';
+      txt.textContent = '受控: 未选中目标';
+      return;
+    }
+    pill.className = 'status-badge connected';
+    txt.textContent = `受控: ${eff.join(',')} (${eff.length}台)`;
+  },
+
+  async triggerGlobalEstop() {
+    this.clearAllMovement(false);
+    this.logTerminal('error', '[GLOBAL E-STOP] 无视勾选态，正在向全部在线机器人下发全局急停...');
+    try {
+      const res = await API.triggerGlobalEstop();
+      this.logTerminal(res?.ok ? 'tx' : 'error', `[GLOBAL E-STOP] ${res?.msg || '全局急停已触发'}`);
+      if (typeof showToast === 'function') showToast(res?.ok ? '全局急停已下发至全部机器人' : (res?.msg || '全局急停下发异常'), res?.ok ? 'warning' : 'error');
+      await this.refreshFleetHealth(true);
+    } catch (e) {
+      this.logTerminal('error', `[GLOBAL E-STOP] 异常: ${e.message || e}`);
+    }
   },
 
   async probeSelectedMotion() {
@@ -829,10 +956,16 @@ const RobotControl = {
       this.updateNavbarHttpStatus();
       return;
     }
+    const reqSeq = this._selectionEditSeq || 0;
     try {
       const res = await API.checkHttpHealth(this.fleet);
       if (res && res.robots) {
-        const reboundUpdated = this._applyBackendFleetSync(res.fleet, res.rebound);
+        const allowSelectedSync = !this._savingSelectionCount && reqSeq === (this._selectionEditSeq || 0);
+        const reboundUpdated = this._applyBackendFleetSync(
+          res.fleet,
+          res.rebound,
+          allowSelectedSync ? res.selected : null,
+        );
         const prevMap = this.healthMap || {};
         this.healthMap = res.robots;
         this._diffHealthChanges(prevMap, res.robots);
@@ -910,7 +1043,9 @@ const RobotControl = {
         const hasReserved = list.some(r => r?.data?.execution_mode === 'RESERVED_SLOT');
         const exitedNav = list.some(r => r?.data?.nav_exited);
         const tag = (hasReserved ? ' [RESERVED_SLOT·待DDS挂载]' : '') + (exitedNav ? ' [已退出导航进入遥控模式]' : '');
-        if (res.all_ok === false && list.length > 0) {
+        if (res.sync_mode === 'TWO_PHASE_EXEC_AT') {
+          this.logTerminal('rx', `[SYNC DANCE] ${target} 两阶段齐步调度 (${res.lead_time_ms || 400}ms 后同步起跳)`);
+        } else if (res.all_ok === false && list.length > 0) {
           list.filter(r => r.ok).forEach(r => this.logTerminal('tx', `[HTTP TX] ${r.target}|${command} -> ${r.msg}`));
           list.filter(r => !r.ok).forEach(r => this.logTerminal('error', `[HTTP REJECT] ${r.target}|${command} -> ${r.msg}`));
         } else {
@@ -1172,12 +1307,15 @@ const RobotControl = {
         this.currentDanceGroups = res.groups;
         const total = res.total_count || res.groups.reduce((acc, g) => acc + (g.items ? g.items.length : 0), 0);
         this.renderDanceGroups(res.groups, targetStr, total, res.per_robot_counts);
-        this.logTerminal('rx', `[HTTP DANCE] 成功通过 Wi-Fi HTTP 从 [${targetStr}] 同步 ${total} 项动作`);
+        const cachedNote = Array.isArray(res.offline_cached_robots) && res.offline_cached_robots.length ? ` [含离线缓存: ${res.offline_cached_robots.join(',')}]` : '';
+        const warnNote = res.compatibility_warnings_count ? ` [${res.compatibility_warnings_count}项版本/时长差异]` : '';
+        this.logTerminal('rx', `[HTTP DANCE] 成功从 [${targetStr}] 同步 ${total} 项${targetStr.includes(',') ? '公有' : ''}动作${cachedNote}${warnNote}`);
         return;
       }
-      if (res && res.success && targetStr.includes(',')) {
+      if (res && (res.success || (Array.isArray(res.offline_uncached_robots) && res.offline_uncached_robots.length > 0)) && targetStr.includes(',')) {
         this.currentDanceGroups = [];
         this.renderNoCommonDancesState(targetStr, res.per_robot_counts);
+        if (res.msg) this.logTerminal('error', `[动作库] ${res.msg}`);
         return;
       }
       this.logTerminal('error', `[动作同步] [${targetStr}] ${res?.msg || '网络连接失败'}`);
@@ -1264,10 +1402,10 @@ const RobotControl = {
         btn.className = 'btn-cmd btn-dance';
         btn.setAttribute('data-cmd', item.cmd || `DANCE,${item.alias}`);
         const label = this._formatDanceLabel(item);
-        btn.title = label;
+        btn.title = item.compatibility_warning ? `${label} (${item.compatibility_detail || '跨机版本差异'})` : label;
         const titleSpan = document.createElement('span');
         titleSpan.className = 'dance-title';
-        titleSpan.textContent = label;
+        titleSpan.textContent = item.compatibility_warning ? `${label} [差异]` : label;
         btn.appendChild(titleSpan);
         btn.addEventListener('click', () => {
           const cmd = btn.getAttribute('data-cmd');

@@ -517,6 +517,27 @@ const API = {
     });
   },
 
+  triggerGlobalEstop() {
+    return this.request('/api/http/global_estop', {
+      method: 'POST',
+      body: JSON.stringify({ frames: 3 })
+    });
+  },
+
+  clearHttpEstop(target = '', targetsMap = null) {
+    return this.request('/api/http/clear_estop', {
+      method: 'POST',
+      body: JSON.stringify({ target, targets_map: targetsMap })
+    });
+  },
+
+  confirmRobotIdentity(robotId) {
+    return this.request('/api/fleet/confirm_identity', {
+      method: 'POST',
+      body: JSON.stringify({ robot_id: robotId })
+    });
+  },
+
   getHttpDanceList(target = '', targetsMap = null) {
     return this.request('/api/http/dance_list', {
       method: 'POST',

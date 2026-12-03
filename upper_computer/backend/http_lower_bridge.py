@@ -11,6 +11,9 @@ from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
 
+from src.network.clock_sync_service import get_clock_sync_service
+from src.network.fleet_identity_guard import validate_unique_fleet_ips, verify_robot_identity
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.network.local_lan import detect_wifi_lan_prefixes
 from src.network.network_constants import is_usable_wifi_lan_ip, is_wired_mgmt_ip
 from src.network.robot_discovery import (
@@ -19,7 +22,10 @@ from src.network.robot_discovery import (
     scan_lan_http_robots as _shared_scan_lan,
 )
 from src.network.robot_fleet_registry import RobotFleetRegistry, get_fleet_registry
+from src.protocol.receipt_bus import get_receipt_bus
 from src.protocol.robot_http_client import RobotHttpClient
+from src.protocol.sync_action_scheduler import get_sync_action_scheduler
+from src.services.common_action_pool import get_common_action_pool
 
 logger = logging.getLogger("HttpLowerBridge")
 
@@ -89,6 +95,10 @@ class HttpLowerBridge:
         }
 
     def save_fleet(self, robots: List[Any], selected: Optional[List[str]] = None) -> Dict[str, Any]:
+        norm_check = [r for r in (robots or []) if isinstance(r, dict)]
+        ok_ip, err_ip = validate_unique_fleet_ips(norm_check)
+        if not ok_ip:
+            return {"success": False, "ok": False, "msg": err_ip}
         return self.registry.save_fleet(robots, selected, sync_studio_db=True)
 
     def set_robot_endpoint(self, target_id: str, robot_ip: str, port: Optional[int] = None) -> Dict[str, Any]:
@@ -136,6 +146,12 @@ class HttpLowerBridge:
         return {
             "ok": resp.ok, "online": resp.ok, "ip": ip, "port": use_port, "latency_ms": ms,
             "robot_id": str(resp.data.get("robot_id", "")),
+            "robot_uuid": str(resp.data.get("robot_uuid", "")),
+            "protocol_version": str(resp.data.get("protocol_version", "1.0")),
+            "operational_state": str(resp.data.get("operational_state", "")),
+            "mapping_active": bool(resp.data.get("mapping_active", False)),
+            "estop_locked": bool(resp.data.get("estop_locked", False)),
+            "watchdog_timeout_event": resp.data.get("watchdog_timeout_event"),
             "authority": str(resp.data.get("authority", "")),
             "motion_state": str(resp.data.get("motion_state", "")),
             "active_dance": str(resp.data.get("active_dance", "")),
@@ -211,7 +227,7 @@ class HttpLowerBridge:
     def check_fleet_health(self, robots: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         items = robots if robots is not None else self._fleet_robots
         if not items:
-            return {"success": True, "online_count": 0, "total_count": 0, "robots": {}, "fleet": list(self._fleet_robots), "rebound": {}}
+            return {"success": True, "online_count": 0, "total_count": 0, "robots": {}, "fleet": list(self._fleet_robots), "selected": list(self.registry.get_selected()), "rebound": {}}
         reg_map = self._reg_robots_map()
 
         def _pick_ip_port(item: Dict[str, Any]) -> tuple[str, str, int]:
@@ -242,10 +258,23 @@ class HttpLowerBridge:
                 for rid, meta in new_binds.items():
                     results[rid] = self.check_health(meta["ip"], meta.get("port"))
 
+        store = get_fleet_selection_store()
+        for rid, info in results.items():
+            if info.get("online"):
+                id_ok, id_msg = verify_robot_identity(store, rid, str(info.get("robot_uuid") or ""), str(info.get("ip") or ""))
+                info["identity_conflict"] = not id_ok
+                info["conflict_reason"] = id_msg
+                if not id_ok:
+                    info["msg"] = id_msg
+            else:
+                conflict = store.get_identity_conflict(rid)
+                info["identity_conflict"] = bool(conflict)
+                info["conflict_reason"] = str((conflict or {}).get("reason") or "")
+
         online = sum(1 for v in results.values() if v.get("online"))
         return {
             "success": True, "online_count": online, "total_count": len(items),
-            "robots": results, "fleet": list(self._fleet_robots), "rebound": rebound,
+            "robots": results, "fleet": list(self._fleet_robots), "selected": list(self.registry.get_selected()), "rebound": rebound,
         }
 
     def _seed_registry_from_targets_map(
@@ -270,16 +299,31 @@ class HttpLowerBridge:
         selected = [s for s in raw_sel if s in valid_ids] or [r["id"] for r in robots]
         self.registry.save_fleet(robots, selected, sync_studio_db=True)
 
+    @staticmethod
+    def _check_identity_conflict(target: str, cmd_head: str = "") -> Optional[Dict[str, Any]]:
+        if (cmd_head or "").strip().upper() in ("STOP", "EMERGENCY", "PASSIVE", "RELEASE", "CLEAR_ESTOP", "STATUS"):
+            return None
+        clean = str(target or "").strip().upper()
+        if not clean:
+            return None
+        msg = get_fleet_selection_store().is_identity_conflicted(clean)
+        if msg:
+            return {"ok": False, "success": False, "http_used": True, "code": "IDENTITY_CONFLICT", "msg": msg}
+        return None
+
     def send_command(
         self, target: str, raw_command: str, robot_ip: str = "", port: Optional[int] = None, exit_nav: bool = False,
         teleop_meta: Optional[Dict[str, Any]] = None, timeout_override: Optional[float] = None,
     ) -> Dict[str, Any]:
-        ip, use_port = self.resolve_endpoint(target, robot_ip, port)
-        if not ip:
-            return {"ok": False, "success": False, "http_used": True, "target": target, "msg": f"机器人 [{target}] 未配置设备地址"}
         parts = [p.strip() for p in (raw_command or "").split(",") if p.strip()]
         cmd = parts[0] if parts else raw_command
         params = parts[1:] if len(parts) > 1 else []
+        blocked = self._check_identity_conflict(target, cmd)
+        if blocked is not None:
+            return blocked
+        ip, use_port = self.resolve_endpoint(target, robot_ip, port)
+        if not ip:
+            return {"ok": False, "success": False, "http_used": True, "target": target, "msg": f"机器人 [{target}] 未配置设备地址"}
         resp = self.client.send_command(
             ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav),
             timeout_override=timeout_override, teleop_meta=teleop_meta,
@@ -309,6 +353,12 @@ class HttpLowerBridge:
         if not targets:
             return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何机器人"}
 
+        cmd_head = (raw_command or "").strip().upper().split(",", 1)[0]
+        if cmd_head not in ("STOP", "EMERGENCY", "PASSIVE", "RELEASE", "CLEAR_ESTOP", "STATUS"):
+            conflict_msg = get_fleet_selection_store().is_identity_conflicted(",".join(targets))
+            if conflict_msg:
+                return {"ok": False, "success": False, "http_used": True, "code": "IDENTITY_CONFLICT", "msg": conflict_msg}
+
         reg_map = self._reg_robots_map()
 
         def _send_one(tgt: str, use_backend_only: bool = False) -> Dict[str, Any]:
@@ -324,23 +374,41 @@ class HttpLowerBridge:
                 teleop_meta=teleop_meta, timeout_override=timeout_override,
             )
 
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
-            receipts = list(pool.map(lambda t: _send_one(t, False), targets))
-        failed = [
-            r["target"] for r in receipts
-            if not r.get("ok") and r.get("status_code", 0) == 0 and "timed out" not in str(r.get("msg", "")).lower()
-        ]
-        rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
-        if rebound:
-            receipts = [_send_one(r["target"], True) if r["target"] in rebound else r for r in receipts]
-        ok_cnt = sum(1 for r in receipts if r.get("ok"))
-        summary = "; ".join(f"{r['target']}@{r.get('robot_ip') or '?'}:{r['msg']}" for r in receipts)
-        return {
-            "ok": ok_cnt > 0, "success": ok_cnt > 0, "all_ok": ok_cnt == len(receipts),
-            "http_used": True, "target": ",".join(targets), "command": raw_command,
-            "ok_count": ok_cnt, "total_count": len(receipts), "results": receipts, "msg": summary,
-            "fleet": list(self._fleet_robots), "rebound": rebound,
-        }
+        def _direct_send() -> Dict[str, Any]:
+            with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
+                receipts = list(pool.map(lambda t: _send_one(t, False), targets))
+            failed = [
+                r["target"] for r in receipts
+                if not r.get("ok") and r.get("status_code", 0) == 0 and "timed out" not in str(r.get("msg", "")).lower()
+            ]
+            rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
+            if rebound:
+                receipts = [_send_one(r["target"], True) if r["target"] in rebound else r for r in receipts]
+            ok_cnt = sum(1 for r in receipts if r.get("ok"))
+            summary = "; ".join(f"{r['target']}@{r.get('robot_ip') or '?'}:{r['msg']}" for r in receipts)
+            return {
+                "ok": ok_cnt > 0, "success": ok_cnt > 0, "all_ok": ok_cnt == len(receipts),
+                "http_used": True, "target": ",".join(targets), "command": raw_command,
+                "ok_count": ok_cnt, "total_count": len(receipts), "results": receipts, "msg": summary,
+                "fleet": list(self._fleet_robots), "rebound": rebound,
+            }
+
+        cmd_parts = [p.strip() for p in (raw_command or "").split(",") if p.strip()]
+        if cmd_head == "DANCE" and len(targets) >= 2 and len(cmd_parts) >= 2:
+            ep_list: List[tuple[str, str, int]] = []
+            for tgt in targets:
+                ep_ip, ep_port = self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
+                if not ep_ip:
+                    return _direct_send()
+                ep_list.append((tgt, ep_ip, ep_port))
+            sync_res = get_sync_action_scheduler().dispatch_sync_dance(
+                ep_list, cmd_parts[1], client=self.client, fallback_fn=_direct_send,
+            )
+            sync_res.setdefault("fleet", list(self._fleet_robots))
+            sync_res.setdefault("rebound", {})
+            return sync_res
+
+        return _direct_send()
 
     def fetch_dance_list(self, robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint("", robot_ip, port)
@@ -401,36 +469,59 @@ class HttpLowerBridge:
                     if tgt in new_binds:
                         _try_target(tgt, True)
 
+        pool_engine = get_common_action_pool()
+        for tgt, gs in per_groups.items():
+            pool_engine.update_robot_actions(tgt, gs)
+
         if not per_groups:
+            pool_res = pool_engine.compute_common_pool(targets, online_ids=set())
+            if pool_res["groups"]:
+                return {
+                    "ok": True, "success": True, "http_used": True, "groups": pool_res["groups"],
+                    "total_count": pool_res["total_count"], "per_robot_counts": pool_res["per_robot_counts"],
+                    "offline_cached_robots": pool_res["offline_cached_robots"],
+                    "offline_uncached_robots": pool_res["offline_uncached_robots"],
+                    "compatibility_warnings_count": pool_res["compatibility_warnings_count"],
+                    "msg": f"使用离线缓存动作 ({pool_res['total_count']} 项)",
+                    "fleet": list(self._fleet_robots), "rebound": rebound,
+                }
             return {
                 "ok": False, "success": False, "http_used": True, "groups": [],
                 "total_count": 0, "per_robot_counts": per_counts,
+                "offline_cached_robots": [], "offline_uncached_robots": targets,
                 "msg": "; ".join(errors.values()) or "未获取到任何在线机器人动作列表",
                 "fleet": list(self._fleet_robots), "rebound": rebound,
             }
-        if len(per_groups) == 1:
-            only_groups = next(iter(per_groups.values()))
-            total = sum(len(g.get("items", [])) for g in only_groups)
-            return {
-                "ok": True, "success": True, "http_used": True, "groups": only_groups,
-                "total_count": total, "per_robot_counts": per_counts, "msg": "同步成功",
-                "fleet": list(self._fleet_robots), "rebound": rebound,
-            }
 
-        alias_sets = [{it["alias"] for g in gs for it in g.get("items", []) if it.get("alias")} for gs in per_groups.values()]
-        common_aliases = set.intersection(*alias_sets) if alias_sets else set()
-        base_groups = next(iter(per_groups.values()))
-        merged: List[Dict[str, Any]] = []
-        for g in base_groups:
-            items = [it for it in g.get("items", []) if it.get("alias") in common_aliases]
-            if items:
-                merged.append({**g, "items": items})
-        total = sum(len(g["items"]) for g in merged)
+        pool_res = pool_engine.compute_common_pool(targets, online_ids=set(per_groups.keys()), trigger_reason="http_dance_list")
         return {
-            "ok": True, "success": True, "http_used": True, "groups": merged, "total_count": total,
-            "per_robot_counts": per_counts, "msg": f"多机动作同步完成 ({total} 项)",
-            "fleet": list(self._fleet_robots), "rebound": rebound,
+            "ok": pool_res["total_count"] > 0 or not pool_res["offline_uncached_robots"],
+            "success": pool_res["total_count"] > 0 or not pool_res["offline_uncached_robots"],
+            "http_used": True,
+            "groups": pool_res["groups"],
+            "total_count": pool_res["total_count"],
+            "per_robot_counts": {**pool_res["per_robot_counts"], **per_counts},
+            "offline_cached_robots": pool_res["offline_cached_robots"],
+            "offline_uncached_robots": pool_res["offline_uncached_robots"],
+            "compatibility_warnings_count": pool_res["compatibility_warnings_count"],
+            "msg": pool_res["message"] if len(targets) > 1 else "同步成功",
+            "fleet": list(self._fleet_robots),
+            "rebound": rebound,
         }
+
+    def get_clock_sync_status(self, target_str: str = "", force: bool = False) -> Dict[str, Any]:
+        """Measure/return LAN application-layer clock offset and skew per selected/configured robot."""
+        targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip() and t.strip().upper() != "ALL"]
+        reg_map = self._reg_robots_map()
+        if not targets:
+            targets = [tid for tid, (ip, _) in reg_map.items() if ip]
+        ep_list: List[tuple[str, str, int]] = []
+        for tid in targets:
+            ip, port = self.resolve_endpoint(tid, allow_active_fallback=False)
+            if ip:
+                ep_list.append((tid, ip, port))
+        samples = get_clock_sync_service().ensure_synced_multi(ep_list, force=bool(force)) if ep_list else {}
+        return {"success": True, "ok": True, "robots": {k: v.to_dict() for k, v in samples.items()}}
 
     def sync_robot_wifi_ip(self, robot_id: str = "", wifi_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
         """将探测/配网得到的最新机载无线 IP 动态绑定至对应机器人并持久化。"""
@@ -546,6 +637,9 @@ class HttpLowerBridge:
     def send_posture(
         self, target: str, posture: str, robot_ip: str = "", port: Optional[int] = None, wait_ready: bool = False,
     ) -> Dict[str, Any]:
+        blocked = self._check_identity_conflict(target, posture)
+        if blocked is not None:
+            return blocked
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
             return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
@@ -553,6 +647,9 @@ class HttpLowerBridge:
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def send_velocity(self, target: str, payload: Dict[str, Any], robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
+        blocked = self._check_identity_conflict(target, "MOVE")
+        if blocked is not None:
+            return blocked
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
             return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
@@ -560,6 +657,9 @@ class HttpLowerBridge:
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "data": resp.data, "msg": resp.message}
 
     def send_dance(self, target: str, alias: str, robot_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
+        blocked = self._check_identity_conflict(target, "DANCE")
+        if blocked is not None:
+            return blocked
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
             return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址"}
@@ -611,6 +711,79 @@ class HttpLowerBridge:
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "data": resp.data, "msg": resp.message, "fleet": list(self._fleet_robots),
+        }
+
+    def send_global_estop_all(self, frames: int = 3, interval_s: float = 0.03) -> Dict[str, Any]:
+        """Unconditionally send multi-frame emergency stop to ALL configured robots regardless of selection."""
+        robots = [r for r in self.registry.get_robots() if str(r.get("ip") or "").strip()]
+        if not robots:
+            return {"ok": False, "success": False, "total_count": 0, "ok_count": 0, "results": [], "msg": "尚未配置任何机器人"}
+        bus = get_receipt_bus()
+
+        def _estop_one(item: Dict[str, Any]) -> Dict[str, Any]:
+            rid = str(item.get("id") or "A").strip().upper()
+            ip = str(item.get("ip") or "").strip()
+            port = int(item.get("port") or self.default_port)
+            last_resp = None
+            any_ok = False
+            for idx in range(max(1, int(frames))):
+                resp = self.client.send_stop(ip, emergency=True, port=port, timeout_override=1.8, latch_estop=True)
+                last_resp = resp
+                any_ok = any_ok or bool(resp.ok)
+                if idx + 1 < int(frames) and interval_s > 0:
+                    time.sleep(interval_s)
+            msg = str(last_resp.message if last_resp else "未发送")
+            bus.emit(
+                robot_id=rid, robot_ip=ip, category="SAFETY",
+                level="SUCCESS" if any_ok else "ERROR",
+                code="GLOBAL_ESTOP" if any_ok else "GLOBAL_ESTOP_FAIL",
+                message=f"全局急停已触达 ({msg})" if any_ok else f"全局急停失败 ({msg})",
+            )
+            return {
+                "target": rid, "robot_ip": ip, "port": port, "ok": any_ok,
+                "status_code": int(last_resp.status_code if last_resp else 0), "msg": msg,
+            }
+
+        with ThreadPoolExecutor(max_workers=min(12, len(robots))) as pool:
+            results = list(pool.map(_estop_one, robots))
+        ok_cnt = sum(1 for r in results if r.get("ok"))
+        summary = "; ".join(f"{r['target']}: {'已急停' if r.get('ok') else r.get('msg')}" for r in results)
+        return {
+            "ok": ok_cnt > 0, "success": ok_cnt > 0, "all_ok": ok_cnt == len(results),
+            "ok_count": ok_cnt, "total_count": len(results), "results": results, "msg": summary,
+        }
+
+    def clear_estop(self, target_str: str = "", targets_map: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Clear latched ESTOP_LOCKED across specified or all configured robots."""
+        tmap = targets_map or {}
+        reg_map = self._reg_robots_map()
+        targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip() and t.strip().upper() != "ALL"]
+        if not targets:
+            targets = list(reg_map.keys()) or list(tmap.keys())
+        if not targets:
+            return {"ok": False, "success": False, "msg": "尚未配置任何机器人"}
+        bus = get_receipt_bus()
+
+        def _clear_one(tgt: str) -> Dict[str, Any]:
+            ip, port = self._resolve_target_from_map(tgt, tmap, "", None, reg_map)
+            if not ip:
+                return {"target": tgt, "ok": False, "msg": f"机器人 [{tgt}] 未配置 IP"}
+            resp = self.client.clear_estop(ip, port=port)
+            bus.emit(
+                robot_id=tgt, robot_ip=ip, category="SAFETY",
+                level="INFO" if resp.ok else "WARN",
+                code="CLEAR_ESTOP" if resp.ok else "CLEAR_ESTOP_FAIL",
+                message=resp.message,
+            )
+            return {"target": tgt, "robot_ip": ip, "ok": resp.ok, "msg": resp.message}
+
+        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            results = list(pool.map(_clear_one, targets))
+        ok_cnt = sum(1 for r in results if r.get("ok"))
+        return {
+            "ok": ok_cnt > 0, "success": ok_cnt > 0, "ok_count": ok_cnt,
+            "total_count": len(results), "results": results,
+            "msg": "; ".join(f"{r['target']}: {r['msg']}" for r in results),
         }
 
     def get_processes(self, robot_ip: str = "") -> Dict[str, Any]:

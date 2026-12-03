@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QSplitter, QStackedWidget, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.services.studio_state_service import StudioStateService
@@ -13,11 +14,13 @@ from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.choreography.stage_canvas_2d import StageCanvas2D
 from src.ui.design_system.u_buttons import UIconButton, USegmented
 from src.ui.design_system.u_panels import UPanel
+from src.ui.mapping.map_fleet_ops_panel import MapFleetOpsPanel
 from src.ui.mapping.map_rotation_bar import MapRotationBar, MapRotationPreviewHelper
 from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
 from src.ui.mapping.nav_relocalize_helper import MappingCloudAccumulator
 from src.ui.mapping.pcd_map_library_dock import PcdMapLibraryDock
 from src.ui.mapping.pcd_remote_sync import save_map_rotation_calibration
+from src.ui.mapping.receipt_console_widget import ReceiptConsoleWidget
 from src.ui.mapping.teleop_dock_helper import AsyncCloudFrameBuilder, MappingKeyEventFilter
 from src.ui.mapping.teleop_mapping_dock import TeleopMappingDock
 from src.viewport3d.stage_viewport_3d import StageViewport3D
@@ -51,21 +54,22 @@ class NavigationMapPage(QWidget):
         self.center_panel.set_help_text("遥控建图与地图管理；在 2D 地图按住 Alt+左键绕视口中心旋转，Ctrl+左键平移校准。", title="遥控建图")
 
         bw = self.center_panel.body_widget
-        self.rotation_bar = MapRotationBar(bw)
-        self.btn_toggle_map = self.rotation_bar.btn_toggle_map
+        self.rotation_bar = MapRotationBar(bw); self.btn_toggle_map = self.rotation_bar.btn_toggle_map
         self.center_panel.body_layout.addWidget(self.rotation_bar)
+        self.map_fleet_ops = MapFleetOpsPanel(state, self.lib_dock, bw); self.center_panel.body_layout.addWidget(self.map_fleet_ops)
 
         self.stack = QStackedWidget(bw)
-        self.vp3d = StageViewport3D(state, self.stack)
-        self.vp3d.live_only_mode, self.vp3d.show_trajectories = True, False
-        self.map2d = StageCanvas2D(state, self.stack)
-        self.map2d.live_only_mode, self.map2d.show_trajectories, self.map2d.map_calib_interactive = True, False, True
+        self.vp3d = StageViewport3D(state, self.stack); self.vp3d.live_only_mode, self.vp3d.show_trajectories = True, False
+        self.map2d = StageCanvas2D(state, self.stack); self.map2d.live_only_mode, self.map2d.show_trajectories, self.map2d.map_calib_interactive = True, False, True
         self.stack.addWidget(self.vp3d); self.stack.addWidget(self.map2d); self.stack.setCurrentIndex(1)
         self.center_panel.body_layout.addWidget(self.stack, 1)
 
-        self.teleop_dock = TeleopMappingDock(state, self)
-        self.teleop_dock.set_raw_cloud_provider(self._mapping_cloud_acc.get_raw_points)
-        lay.addWidget(self.lib_dock); lay.addWidget(self.center_panel, 1); lay.addWidget(self.teleop_dock)
+        right_split = QSplitter(Qt.Orientation.Vertical, self)
+        right_split.setFixedWidth(296); right_split.setChildrenCollapsible(False)
+        self.teleop_dock = TeleopMappingDock(state, right_split); self.teleop_dock.set_raw_cloud_provider(self._mapping_cloud_acc.get_raw_points)
+        self.receipt_console = ReceiptConsoleWidget(right_split)
+        right_split.addWidget(self.teleop_dock); right_split.addWidget(self.receipt_console); right_split.setSizes([460, 220])
+        lay.addWidget(self.lib_dock); lay.addWidget(self.center_panel, 1); lay.addWidget(right_split)
 
         self.mode_switch.currentChanged.connect(self._on_view_mode_changed)
         self.reset_b.clicked.connect(lambda: self.vp3d.reset_view("iso") if self.stack.currentIndex() == 0 else self.map2d.reset_view())
@@ -169,21 +173,17 @@ class NavigationMapPage(QWidget):
 
     def _on_calib_rotate_delta(self, delta_deg: float, pivot_xy: Tuple[float, float]) -> None:
         if self._ensure_calib_ready(): self._rot_helper.apply_rotate_delta(delta_deg, pivot_xy); self._render_calib_preview(fast=True)
-
     def _on_calib_set_angle(self, target_deg: float) -> None:
         if self._ensure_calib_ready(): self._rot_helper.apply_set_angle(target_deg, self._pivot_for_control()); self._render_calib_preview(fast=False)
-
     def _on_calib_translate_delta(self, dx: float, dy: float) -> None:
         if self._ensure_calib_ready(): self._rot_helper.apply_translate_delta(dx, dy); self._render_calib_preview(fast=True, translate_delta=(dx, dy))
-
     def _on_calib_reset(self) -> None:
         if self._ensure_calib_ready(): self._rot_helper.reset_calib(); self._render_calib_preview(fast=False)
 
     def _on_calib_save(self) -> Optional[TaskHandle]:
         am = self.state.active_map
         if self.teleop_dock.is_mapping_active() or am is None or am.id is None:
-            if am is None:
-                self.state.notify("请先加载场地地图", "warn")
+            if am is None: self.state.notify("请先加载场地地图", "warn")
             return None
         calib, angle, map_id, piv = dict(self._rot_helper.current_calib or {}), self._rot_helper.current_angle(), int(am.id), self._rot_helper.pivot
         return run_in_background(
@@ -207,18 +207,20 @@ class NavigationMapPage(QWidget):
 
     def _apply_existing_map_visibility(self) -> None:
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
-        if self._show_existing_map:
+        if not self._show_existing_map:
+            self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
+        elif self._rot_helper.has_unsaved_changes:
+            self._render_calib_preview(fast=False)
+        else:
             self.map2d._synced_map_key = None; self.map2d._sync_active_map(); self.map2d.repaint()
             self.vp3d._synced_map_key = None; self.vp3d.sync_active_map_cloud(); self.vp3d.update()
-        else:
-            self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
 
     def _on_mapping_active_changed(self, active: bool) -> None:
         self._mapping_raw_pose = None; self._last_mapping_cloud_seq = 0
         self._cloud_builder.reset(); self._mapping_cloud_acc.clear(); self._rot_helper.clear_preview()
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
         self.rotation_bar.set_controls_enabled((not active) and self.state.active_map is not None)
-        self.btn_toggle_map.setEnabled(not active)
+        self.map_fleet_ops.set_mapping_active(bool(active)); self.btn_toggle_map.setEnabled(not active)
         self.map2d.suppress_active_map_sync = bool(active); self.vp3d.suppress_active_map_sync = bool(active)
         if active:
             self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
@@ -235,15 +237,12 @@ class NavigationMapPage(QWidget):
             self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": bool(ok), "has_pose": has_pose, "locating": bool(ok and not has_pose)})
 
     def _sync_live_pose_views(self) -> None:
-        if self.teleop_dock.is_mapping_active():
-            return
+        if self.teleop_dock.is_mapping_active(): return
         poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf)
         tid, _ = self._active_target_and_ip()
-        rec = self.state.live_poses.get_record(tid)
-        if tid in poses:
-            self.state.slam_client.state.pose = poses[tid]
-        if rec is not None:
-            self.teleop_dock.update_live_telemetry({"pose": rec.raw_pose, "robot_state": rec.robot_state} if tid not in poses else {"robot_state": rec.robot_state})
+        rec, stage_p = self.state.live_poses.get_record(tid), poses.get(tid) or self.state.live_poses.get_stage_pose(tid, tf=self._rot_helper.preview_tf)
+        if stage_p is not None: self.state.slam_client.state.pose = stage_p
+        if rec is not None: self.teleop_dock.update_live_telemetry({"robot_state": rec.robot_state})
 
     def _apply_mapping_pose(self, raw_pose: Optional[Dict[str, Any]], rs: Optional[Dict[str, Any]] = None) -> Optional[Tuple[float, float, float]]:
         if not isinstance(raw_pose, dict) or "x" not in raw_pose or "y" not in raw_pose:

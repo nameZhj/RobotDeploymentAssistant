@@ -143,11 +143,14 @@ def _handle_pcd_upload(
         tmp_path.write_bytes(bytes(raw_bytes))
         tmp_path.replace(target_path)
 
+    ctx.cas_maps.invalidate_map(Path(safe_name).stem)
     navctl_res = None
     restarted = False
     active_meta = None
     if activate_flag or restart_flag:
-        _code, act_res = activate_onboard_map(ctx, remote_path=str(target_path), restart_localization=restart_flag)
+        act_code, act_res = activate_onboard_map(ctx, remote_path=str(target_path), restart_localization=restart_flag)
+        if act_code >= 400 or not act_res.get("ok"):
+            return act_code, {**act_res, "saved_path": str(target_path), "filename": safe_name}, "application/json"
         navctl_res = act_res.get("navctl_result")
         restarted = bool(act_res.get("restarted"))
         active_meta = act_res.get("active_map")
@@ -162,6 +165,10 @@ def _handle_pcd_upload(
 
 
 def _handle_relocalize(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int, Dict[str, Any], str]:
+    if ctx.arbiter.is_estop_locked:
+        return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止重定位"}, "application/json"
+    if ctx.navctl.active_mode == "mapping":
+        return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "建图进行中，禁止执行重定位"}, "application/json"
     mode = str(data.get("mode", "auto") or "auto").strip().lower()
     pose: Optional[Tuple[float, float, float]] = None
     if "x" in data and "y" in data and data["x"] is not None and data["y"] is not None:
@@ -188,6 +195,21 @@ def _handle_relocalize(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple
         mode=mode, pose=pose, fallback_pose=fb_pose, min_confidence=min_conf,
         timeout_s=timeout_s, allow_restart=allow_restart, emit_webhook=True,
     )
+    if isinstance(res, dict) and res.get("ok"):
+        ctx.needs_relocalization = False
+        if pose is not None:
+            ctx.mapping_mgr._last_ros_pose = pose
+        ctx.slam_tap.set_needs_relocalization(False)
+        ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+        if pose is not None and not isinstance(ctx.slam_tap.get_live_state().get("pose"), dict):
+            ctx.slam_tap.push_external_frame(
+                pose={"x": pose[0], "y": pose[1], "yaw": pose[2]},
+                confidence=res.get("confidence"),
+                ros_available=ctx.ros_bridge.is_ros_master_reachable(),
+                tap_mode="relocalized",
+                reason="RELOCALIZATION_CONVERGED",
+            )
+        res["needs_relocalization"] = False
     return int(res.get("status_code", 200)), res, "application/json"
 
 

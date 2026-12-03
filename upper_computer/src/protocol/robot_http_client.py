@@ -185,9 +185,9 @@ class RobotHttpClient(RobotHttpSystemMixin):
 
     def send_stop(
         self, robot_ip: str, emergency: bool = False, port: Optional[int] = None, timeout_override: Optional[float] = None,
-        teleop_meta: Optional[Dict[str, Any]] = None,
+        teleop_meta: Optional[Dict[str, Any]] = None, latch_estop: bool = False,
     ) -> RobotHttpResponse:
-        body: Dict[str, Any] = {"emergency": emergency, **(teleop_meta or {})}
+        body: Dict[str, Any] = {"emergency": emergency, **({"latch_estop": True} if latch_estop else {}), **(teleop_meta or {})}
         return self._request_json("POST", robot_ip, "/api/v1/control/stop", payload=body, port=port, timeout_override=timeout_override)
 
     def navctl(

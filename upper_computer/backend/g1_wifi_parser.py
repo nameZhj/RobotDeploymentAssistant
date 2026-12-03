@@ -4,6 +4,7 @@
 @exports: IPv4Config, WifiRecord, PROBE_SCRIPT, parse_static_ipv4, split_nmcli_terse, parse_wifi_record, wifi_network_rows, parse_scan_output, parse_device_state, build_scan_cmd, build_connect_cmd, build_ipv4_cmd
 """
 import ipaddress
+import re
 import shlex
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -154,16 +155,33 @@ def parse_wifi_record(line: str, ifname: Optional[str] = DEFAULT_WIFI_IFNAME) ->
     )
 
 
+_MIN_5GHZ_HEALTHY_SIGNAL = 35
+
+
+def _classify_band(freq_str: str, chan_str: str = "") -> Tuple[str, int]:
+    m = re.search(r"(\d+)", str(freq_str or ""))
+    mhz = int(m.group(1)) if m else 0
+    mc = re.search(r"(\d+)", str(chan_str or ""))
+    chan = int(mc.group(1)) if mc else 0
+    if mhz >= 4900 or chan >= 36:
+        return "5GHz", mhz
+    if mhz >= 2400 or (1 <= chan <= 14):
+        return "2.4GHz", mhz
+    return "", mhz
+
+
 def _sort_key(r: WifiRecord) -> tuple:
     try:
         sig = int(r.signal)
     except ValueError:
         sig = -1
-    return (-sig, r.ssid.casefold(), r.ifname, r.bssid)
+    band, _ = _classify_band(r.frequency, r.channel)
+    boost = 15 if (band == "5GHz" and sig >= _MIN_5GHZ_HEALTHY_SIGNAL) else 0
+    return (-(sig + boost), r.ssid.casefold(), r.ifname, r.bssid)
 
 
-def wifi_network_rows(records: Iterable[WifiRecord], grouped: bool = True) -> Tuple[List[Tuple[WifiRecord, int]], int]:
-    """按 (ifname, ssid, security) 聚合多 AP 热点，保留信号最强/已连接代表项"""
+def wifi_network_rows(records: Iterable[WifiRecord], grouped: bool = True) -> Tuple[List[Tuple[WifiRecord, int, bool, str]], int]:
+    """按 (ifname, ssid, security) 聚合双频 AP 热点，信号可用时优先 5 GHz 代表项"""
     unique = {r.key: r for r in records}
     groups: Dict[tuple, List[WifiRecord]] = {}
     for rec in unique.values():
@@ -171,7 +189,23 @@ def wifi_network_rows(records: Iterable[WifiRecord], grouped: bool = True) -> Tu
         anon = not rec.ssid or "\ufffd" in rec.ssid or set(rec.ssid) == {"?"}
         key = (rec.ifname, rec.ssid, sec) if (grouped and not anon) else (rec.ifname, rec.bssid)
         groups.setdefault(key, []).append(rec)
-    rows = [(min(cands, key=lambda r: (not r.in_use, _sort_key(r))), len(cands)) for cands in groups.values()]
+
+    def _pick_key(r: WifiRecord) -> tuple:
+        try:
+            sig = int(r.signal)
+        except ValueError:
+            sig = -1
+        band, _ = _classify_band(r.frequency, r.channel)
+        healthy_5g = band == "5GHz" and sig >= _MIN_5GHZ_HEALTHY_SIGNAL
+        return (not r.in_use, not healthy_5g, -sig, r.ssid.casefold())
+
+    rows: List[Tuple[WifiRecord, int, bool, str]] = []
+    for cands in groups.values():
+        bands_seen = {_classify_band(r.frequency, r.channel)[0] for r in cands} - {""}
+        dual_band = "5GHz" in bands_seen and "2.4GHz" in bands_seen
+        rep = min(cands, key=_pick_key)
+        rep_band, _ = _classify_band(rep.frequency, rep.channel)
+        rows.append((rep, len(cands), dual_band, rep_band))
     return sorted(rows, key=lambda row: _sort_key(row[0])), len(unique)
 
 
@@ -194,15 +228,21 @@ def parse_scan_output(stdout: str, ifname: str = DEFAULT_WIFI_IFNAME) -> Dict[st
         "bssid": rec.bssid,
         "channel": rec.channel,
         "frequency": rec.frequency,
+        "band": band,
+        "is_5ghz": band == "5GHz",
+        "dual_band": dual_band,
         "signal": rec.signal,
         "security": rec.security or "OPEN",
         "ap_count": count,
-    } for rec, count in rows if rec.ssid and "\ufffd" not in rec.ssid]
+    } for rec, count, dual_band, band in rows if rec.ssid and "\ufffd" not in rec.ssid]
     return {"networks": networks, "ap_count": ap_count, "malformed": malformed}
 
 
 def parse_device_state(stdout: str) -> Dict[str, Any]:
-    info: Dict[str, Any] = {"connection": "", "state": "", "ip_cidr": "", "ip_address": "", "gateway": "", "dns": ""}
+    info: Dict[str, Any] = {
+        "connection": "", "state": "", "ip_cidr": "", "ip_address": "", "gateway": "", "dns": "",
+        "frequency": "", "band": "", "is_5ghz": False, "band_strategy": "",
+    }
     for raw in (stdout or "").splitlines():
         line = raw.strip()
         if ":" not in line:
@@ -221,6 +261,13 @@ def parse_device_state(stdout: str) -> Dict[str, Any]:
             info["gateway"] = val
         elif key.startswith("IP4.DNS"):
             info["dns"] = f"{info['dns']},{val}".strip(",")
+        elif key == "WIFI.ACTIVE_FREQ":
+            info["frequency"] = val
+            band, _ = _classify_band(val)
+            info["band"] = band
+            info["is_5ghz"] = band == "5GHz"
+            if band:
+                info["band_strategy"] = "PRIMARY_5GHZ" if band == "5GHz" else "FALLBACK_24GHZ"
     return info
 
 
@@ -240,14 +287,70 @@ def build_connect_cmd(ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_
     q_if = shlex.quote(ifname or DEFAULT_WIFI_IFNAME)
     q_ssid = shlex.quote(ssid)
     pwd_part = f" password {shlex.quote(password)}" if password else ""
+    saved_lookup = (
+        'SAVED_UUID=""\n'
+        'for u in $(nmcli -t -f UUID,TYPE connection show 2>/dev/null | awk -F: \'$2 ~ /wireless|wifi/{print $1}\'); do\n'
+        '  cur_s=$(nmcli -g 802-11-wireless.ssid connection show uuid "$u" 2>/dev/null || true)\n'
+        '  if [ "$cur_s" = "$TARGET_SSID" ]; then SAVED_UUID="$u"; break; fi\n'
+        'done\n'
+    )
+    if password:
+        connect_body = (
+            'nmcli_rc=1\n'
+            'if [ -n "$BEST_5G_BSSID" ]; then\n'
+            f'  nmcli --colors no --wait 35 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID"{pwd_part} ifname {q_if}\n'
+            '  nmcli_rc=$?\n'
+            '  if [ "$nmcli_rc" -eq 0 ]; then\n'
+            f'    act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
+            '    [ -n "$act_uuid" ] && nmcli connection modify uuid "$act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
+            '  fi\n'
+            'fi\n'
+            'if [ "$nmcli_rc" -ne 0 ]; then\n'
+            f'  nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_part} ifname {q_if}\n'
+            '  nmcli_rc=$?\n'
+            'fi\n'
+        )
+    else:
+        connect_body = (
+            saved_lookup
+            + 'nmcli_rc=1\n'
+            + 'if [ -n "$BEST_5G_BSSID" ]; then\n'
+            + '  if [ -n "$SAVED_UUID" ]; then\n'
+            + '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "$BEST_5G_BSSID" >/dev/null 2>&1 || true\n'
+            + f'    nmcli --colors no --wait 35 connection up uuid "$SAVED_UUID" ifname {q_if}\n'
+            + '    nmcli_rc=$?\n'
+            + '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
+            + '  else\n'
+            + f'    nmcli --colors no --wait 35 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID" ifname {q_if}\n'
+            + '    nmcli_rc=$?\n'
+            + '    if [ "$nmcli_rc" -eq 0 ]; then\n'
+            + f'      act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
+            + '      [ -n "$act_uuid" ] && nmcli connection modify uuid "$act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
+            + '    fi\n'
+            + '  fi\n'
+            + 'fi\n'
+            + 'if [ "$nmcli_rc" -ne 0 ]; then\n'
+            + '  if [ -n "$SAVED_UUID" ]; then\n'
+            + f'    nmcli --colors no --wait 45 connection up uuid "$SAVED_UUID" ifname {q_if} || nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if}\n'
+            + '  else\n'
+            + f'    nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if}\n'
+            + '  fi\n'
+            + '  nmcli_rc=$?\n'
+            + 'fi\n'
+        )
     return (
         "export LC_ALL=C TERM=dumb PAGER=\n"
         f"ifname={q_if}\n"
+        f"TARGET_SSID={q_ssid}\n"
         "nmcli radio wifi on >/dev/null 2>&1 || true\n"
         f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true\n"
-        f"nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_part} ifname {q_if}\n"
-        "nmcli_rc=$?\n"
+        f'BEST_5G_BSSID=$(nmcli --mode tabular --colors no -t --escape yes -f FREQ,SIGNAL,BSSID,SSID device wifi list ifname {q_if} --rescan no 2>/dev/null | '
+        'awk -v target="$TARGET_SSID" -v min_sig=35 \'{ gsub(/\\\\:/, "\\037"); n=split($0,a,":"); if(n>=4){ fq=a[1]+0; sg=a[2]+0; b=a[3]; s=a[4]; '
+        'for(k=5;k<=n;k++) s=s ":" a[k]; gsub(/\\037/, ":", b); gsub(/\\037/, ":", s); '
+        'if(s==target && fq>=4900 && sg>=min_sig && sg>best_sig){ best_sig=sg; best=b; } } } END{ print best }\' || true)\n'
+        + connect_body
         + _STATE_SNIPPET
+        + f'nmcli --mode tabular --colors no -t --escape yes -f IN-USE,FREQ,SIGNAL device wifi list ifname {q_if} --rescan no 2>/dev/null | awk -F: \'$1=="*"{{print "WIFI.ACTIVE_FREQ:" $2; print "WIFI.ACTIVE_SIGNAL:" $3; exit}}\' || true\n'
         + 'printf "\\nWi-Fi connection command status: %s\\n" "$nmcli_rc"\n'
         + 'exit "$nmcli_rc"\n'
     )

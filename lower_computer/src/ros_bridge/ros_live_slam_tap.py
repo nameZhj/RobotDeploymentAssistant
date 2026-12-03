@@ -32,11 +32,12 @@ class RosLiveSlamTap:
         self._cloud_seq: int = 0
         self._point_count: int = 0
         self._cloud_bytes: bytes = b""
+        self._needs_relocalization: bool = False
         self._latest_state: Dict[str, Any] = {
             "ros_available": False, "state_seq": 0, "cloud_seq": 0, "point_count": 0,
             "pose": None, "localization_confidence": None, "localization_delay_ms": None,
             "local_nav_status": None, "global_path": [], "scan_xy": [], "tap_mode": "idle",
-            "topics": {}, "robot_state": {}, "reason": "尚未启动实时 ROS 监听",
+            "needs_relocalization": False, "topics": {}, "robot_state": {}, "reason": "尚未启动实时 ROS 监听",
         }
         self._last_good_pose: Optional[Dict[str, float]] = None
         self._confidence_seen: bool = False
@@ -82,7 +83,8 @@ class RosLiveSlamTap:
                     self._latest_state["topics"] = ep.to_dict()
                 return False
             try:
-                self._stop_req.clear()
+                stop_ev = threading.Event()
+                self._stop_req = stop_ev
                 self._mapping_mode = bool(mapping_mode)
                 self._started_mono = time.monotonic()
                 self._last_rx_mono = 0.0
@@ -90,7 +92,8 @@ class RosLiveSlamTap:
                 popen_kw: Dict[str, Any] = {"shell": True, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, "text": True, "bufsize": 1}
                 if os.name == "posix":
                     popen_kw["start_new_session"] = True
-                self._proc = subprocess.Popen(cmd, **popen_kw)
+                proc = subprocess.Popen(cmd, **popen_kw)
+                self._proc = proc
                 with self._cond:
                     self._cloud_seq = 0
                     self._point_count = 0
@@ -102,7 +105,7 @@ class RosLiveSlamTap:
                         "mapping_mode": bool(mapping_mode),
                     })
                     self._cond.notify_all()
-                self._reader_thread = threading.Thread(target=self._read_loop, daemon=True, name="RosSlamTapReader")
+                self._reader_thread = threading.Thread(target=self._read_loop, args=(proc, stop_ev), daemon=True, name="RosSlamTapReader")
                 self._reader_thread.start()
                 with self._cond:
                     self._latest_state.update({"tap_mode": "rospy_stream", "topics": ep.to_dict(), "reason": ""})
@@ -156,12 +159,14 @@ class RosLiveSlamTap:
             self._cond.notify_all()
 
     def is_streaming(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
-    def _read_loop(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
-        for line in self._proc.stdout:
-            if self._stop_req.is_set():
+    def _read_loop(self, proc: Optional[subprocess.Popen[str]], stop_ev: threading.Event) -> None:
+        if proc is None or proc.stdout is None:
+            return
+        for line in proc.stdout:
+            if stop_ev.is_set():
                 break
             s = line.strip()
             if s.startswith("S:"):
@@ -190,7 +195,7 @@ class RosLiveSlamTap:
     ) -> int:
         with self._cond:
             self._state_seq += 1
-            if confidence is not None:
+            if confidence is not None and tap_mode in ("rospy_stream", "cli_sync"):
                 self._confidence_seen = True
             if isinstance(pose, dict) and "x" in pose and "y" in pose:
                 if (confidence is not None and float(confidence) >= 0.65) or (not self._confidence_seen and confidence is None):
@@ -199,6 +204,7 @@ class RosLiveSlamTap:
                 "ros_available": ros_available, "state_seq": self._state_seq, "cloud_seq": self._cloud_seq,
                 "point_count": self._point_count, "pose": pose, "localization_confidence": confidence,
                 "localization_delay_ms": delay_ms, "local_nav_status": nav_status,
+                "needs_relocalization": self._needs_relocalization,
                 "global_path": global_path if global_path is not None else self._latest_state.get("global_path", []),
                 "scan_xy": scan_xy if scan_xy is not None else self._latest_state.get("scan_xy", []),
                 "tap_mode": tap_mode, "topics": self.discovery.current.to_dict(), "reason": reason,
@@ -206,10 +212,23 @@ class RosLiveSlamTap:
             self._cond.notify_all()
             return self._state_seq
 
+    def set_needs_relocalization(self, flag: bool, clear_pose: bool = False) -> int:
+        with self._cond:
+            self._needs_relocalization = bool(flag)
+            self._state_seq += 1
+            self._latest_state["state_seq"] = self._state_seq
+            self._latest_state["needs_relocalization"] = self._needs_relocalization
+            if clear_pose:
+                self._last_good_pose = None
+                self._latest_state["pose"] = None
+            self._cond.notify_all()
+            return self._state_seq
+
     def set_robot_state(self, robot_state: Dict[str, Any]) -> int:
         with self._cond:
             self._state_seq += 1
             self._latest_state["state_seq"] = self._state_seq
+            self._latest_state["needs_relocalization"] = self._needs_relocalization
             self._latest_state["robot_state"] = dict(robot_state)
             self._cond.notify_all()
             return self._state_seq

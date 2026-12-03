@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from src.algorithms.timeline_collision_worker import CollisionInterval, detect_timeline_collisions
@@ -83,6 +83,7 @@ class StudioStateService:
         self._map_tf_cache: Dict[str, Any] = {}
         self.live_poses = LiveRobotPoseStore(self)
         self.global_teleop: Optional[Any] = None
+        self.is_show_running: bool = False
         self.playhead_s: float = 0.0
         self.reload_all()
 
@@ -190,6 +191,9 @@ class StudioStateService:
         return upsert_track_validated_op(self, track)
 
     def delete_track_with_undo(self, track_id: int) -> Optional[str]:
+        if self.is_show_running:
+            self.notify("演出进行中，请先停止演出后再删除机器人轨道", "warn")
+            return None
         return delete_track_with_undo_op(self, track_id)
 
     def commit_block_change(self, before: Optional[TimelineBlockEntity], after: Optional[TimelineBlockEntity], description: str) -> Optional[TimelineBlockEntity]:
@@ -223,7 +227,7 @@ class StudioStateService:
     def barrier_task_chains_http(self, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]: return barrier_task_chains_http_op(self, run_id, barrier_id)
     def dispatch_targets_http(self, commands: List[Tuple[str, str, List[str]]]) -> List[Dict[str, Any]]: return dispatch_targets_http_op(self, commands)
     def fleet_health(self, timeout_s: float = 1.2) -> Dict[str, RobotHttpResponse]: return fleet_health_op(self, timeout_s=timeout_s)
-    def stop_all_robots_and_return_origin_http(self, return_to_origin: bool = False) -> List[Dict[str, Any]]: return stop_all_robots_to_origin_http_op(self, return_to_origin=return_to_origin)
+    def stop_all_robots_and_return_origin_http(self, return_to_origin: bool = False, target_ids: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]: return stop_all_robots_to_origin_http_op(self, return_to_origin=return_to_origin, target_ids=target_ids)
 
     def set_trajectory_visibility(self, traj_id: int, visible: bool) -> None:
         traj = self.trajectories.get(traj_id) or self.traj_repo.get_trajectory(traj_id)

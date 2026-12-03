@@ -1,11 +1,12 @@
 # @file: src/protocol/teleop_bridge.py
 # @brief: Shared Homepage-baseline teleop target resolver and HTTP dispatcher bridging Qt Studio to http_lower_bridge.
-# @exports: get_shared_http_bridge, resolve_teleop_targets, dispatch_teleop_command, dispatch_teleop_stop
+# @exports: get_shared_http_bridge, resolve_teleop_targets, dispatch_teleop_command, dispatch_teleop_stop, dispatch_global_estop_all, dispatch_clear_estop_all
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.teleop_control import parse_teleop_command
 
@@ -33,6 +34,7 @@ def resolve_teleop_targets(
     mapping_tid: str = "",
     mapping_ip: str = "",
     tracks: Any = None,
+    mapping_exclusive: bool = False,
 ) -> Tuple[str, str, Dict[str, Dict[str, Any]]]:
     """Resolve effective teleop targets and targets_map using Homepage's RobotFleetRegistry as source of truth."""
     reg = get_fleet_registry()
@@ -42,12 +44,28 @@ def resolve_teleop_targets(
     reg_by_id: Dict[str, Dict[str, Any]] = {str(r["id"]).strip().upper(): r for r in robots}
     def_port = reg.default_port
 
-    if mapping_active:
-        mtid = (mapping_tid or "A").strip().upper()
+    if mapping_active or mapping_exclusive:
+        mtid = (
+            (mapping_tid if mapping_active else "")
+            or preferred_tid
+            or get_fleet_selection_store().get_mapping_robot_id()
+            or next(iter(reg_by_id.keys()), "A")
+        ).strip().upper()
         reg_entry = reg_by_id.get(mtid)
-        ip = str((reg_entry or {}).get("ip") or mapping_ip or "").strip()
+        tr_ep = _track_entry_for(mtid, tracks, def_port)
+        ip = str((reg_entry or {}).get("ip") or (tr_ep[0] if tr_ep else "") or (mapping_ip if mapping_active else "") or preferred_ip or "").strip()
         if ip:
-            return mtid, ip, {mtid: {"ip": ip, "port": int((reg_entry or {}).get("port") or def_port)}}
+            port = int((reg_entry or {}).get("port") or (tr_ep[1] if tr_ep else def_port))
+            return mtid, ip, {mtid: {"ip": ip, "port": port}}
+        for r in robots:
+            rid, rip = str(r["id"]).strip().upper(), str(r["ip"]).strip()
+            return rid, rip, {rid: {"ip": rip, "port": int(r.get("port") or def_port)}}
+        for tr in tracks or ():
+            rip = str(getattr(tr, "robot_ip", "") or "").strip()
+            if rip:
+                rid = str(getattr(tr, "target_id", "A") or "A").strip().upper()
+                return rid, rip, {rid: {"ip": rip, "port": def_port}}
+        return "", "", {}
 
     if preferred_tid:
         ptid = preferred_tid.strip().upper()
@@ -172,3 +190,13 @@ def dispatch_teleop_stop(
         "stop_result": stop_res,
         "msg": stand_res.get("msg") or stop_res.get("msg") or ("急停 STOP->STAND 已下发" if ok else "急停失败"),
     }
+
+
+def dispatch_global_estop_all() -> Dict[str, Any]:
+    """Unconditionally dispatch emergency stop to ALL configured robots regardless of selection."""
+    return get_shared_http_bridge().send_global_estop_all()
+
+
+def dispatch_clear_estop_all() -> Dict[str, Any]:
+    """Clear latched ESTOP_LOCKED across all configured robots."""
+    return get_shared_http_bridge().clear_estop("")

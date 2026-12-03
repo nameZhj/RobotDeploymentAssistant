@@ -22,6 +22,8 @@ def _handle_navctl(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int
     prepare_posture = bool(data.get("prepare_posture", True))
     is_start_op = low in _NAVCTL_START_ACTIONS
     trace: Optional[Dict[str, Any]] = None
+    if is_start_op and ctx.arbiter.is_estop_locked:
+        return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止启动导航或建图"}, "application/json"
 
     if is_start_op and prepare_posture:
         err_resp, trace = ctx.mapping_mgr.prepare_posture_for_nav(low)
@@ -87,6 +89,8 @@ def dispatch_nav_route(
         return _handle_navctl(ctx, data)
 
     if m == "POST" and path == "/api/v1/navigation/ensure_localization":
+        if ctx.arbiter.is_estop_locked:
+            return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止启动定位"}, "application/json"
         prepare_posture = bool(data.get("prepare_posture", False))
         allow_interrupt_mapping = bool(data.get("allow_interrupt_mapping", False))
         try:
@@ -113,6 +117,10 @@ def dispatch_nav_route(
         }, "application/json"
 
     if m == "POST" and path == "/api/v1/navigation/goal":
+        if ctx.arbiter.is_estop_locked:
+            return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止下发导航目标"}, "application/json"
+        if getattr(ctx, "needs_relocalization", False):
+            return 409, {"ok": False, "code": "NEEDS_RELOCALIZATION", "message": "地图已切换，请先完成重定位后再下发导航目标"}, "application/json"
         if "x" not in data or "y" not in data:
             return 400, {"ok": False, "message": "缺少目标点坐标 x, y"}, "application/json"
         try:
@@ -135,6 +143,7 @@ def dispatch_nav_route(
             if not ok_g:
                 code = 503 if ("超时" in err_g or "未回复" in err_g or "socket" in err_g.lower()) else 409
                 return code, {"ok": False, "ros_available": True, "reason": err_g, "message": err_g, "posture_trace": trace}, "application/json"
+        ctx.watchdog.disarm()
         res = ctx.ros_bridge.publish_nav_goal(gx, gy, gyaw)
         if trace is not None:
             res["posture_trace"] = trace
@@ -142,6 +151,10 @@ def dispatch_nav_route(
         return (202 if res["ok"] else 503), res, "application/json"
 
     if m == "POST" and path == "/api/v1/navigation/initialpose":
+        if ctx.arbiter.is_estop_locked:
+            return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止设置初始位姿"}, "application/json"
+        if ctx.navctl.active_mode == "mapping":
+            return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "建图进行中，禁止设置初始位姿"}, "application/json"
         if "x" not in data or "y" not in data:
             return 400, {"ok": False, "message": "缺少初始定位坐标 x, y"}, "application/json"
         try:
@@ -149,6 +162,19 @@ def dispatch_nav_route(
         except (ValueError, TypeError):
             return 400, {"ok": False, "message": "初始定位坐标 x/y/yaw 必须为数值"}, "application/json"
         res = ctx.ros_bridge.publish_initial_pose(ix, iy, iyaw)
+        if res.get("ok"):
+            ctx.needs_relocalization = False
+            ctx.mapping_mgr._last_ros_pose = (ix, iy, iyaw)
+            ctx.slam_tap.set_needs_relocalization(False)
+            ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+            ctx.slam_tap.push_external_frame(
+                pose={"x": ix, "y": iy, "yaw": iyaw},
+                confidence=None,
+                ros_available=ctx.ros_bridge.is_ros_master_reachable(),
+                tap_mode="initialpose_converged",
+                reason="RELOCALIZATION_CONVERGED",
+            )
+            res["needs_relocalization"] = False
         return (200 if res["ok"] else 503), res, "application/json"
 
     if m == "POST" and path == "/api/v1/navigation/cancel":

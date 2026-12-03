@@ -8,16 +8,12 @@ import logging
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (
-    QLabel,
-    QMainWindow,
-    QStackedWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent, Subscription
 from src.core.settings import get_settings
+from src.network.fleet_selection_store import get_fleet_selection_store
+from src.protocol.teleop_bridge import dispatch_clear_estop_all, dispatch_global_estop_all
 from src.services import PlaybackCoordinator, StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.design_system.tokens import C_TEXT_2
@@ -78,6 +74,7 @@ class StudioAppShell(QMainWindow):
         self._modal_hooks: Dict[str, Callable[[], None]] = {}
         self._bus_callback_pairs: Tuple[Tuple[StudioEvent, Callable[[Any], None]], ...] = ()
         self._bus_subscriptions: List[Subscription] = []
+        self._store_cb: Optional[Callable[[Dict[str, Any]], None]] = None
 
         # Worker threads (HTTP callbacks, background tasks) publish through this bridge so that
         # every Qt widget is only ever touched from the GUI thread that owns it.
@@ -144,13 +141,19 @@ class StudioAppShell(QMainWindow):
         if widget is not None:
             self.stack.setCurrentWidget(widget)
             self.titlebar.set_active_page(page_key)
+        self.global_teleop.set_mapping_exclusive(page_key == "mapping")
+        self.global_teleop.set_solo_scope_active(page_key == "choreography")
+        self._refresh_target_banner()
 
     def _wire_signals(self) -> None:
         self.titlebar.pageSelected.connect(self.switch_page)
         self.titlebar.deviceOverviewClicked.connect(lambda: self._invoke_hook("device_overview"))
         self.titlebar.sceneMenuClicked.connect(lambda: self._invoke_hook("stage_size"))
         self.titlebar.teleopToggleRequested.connect(self.global_teleop.set_active)
+        self.titlebar.globalEstopClicked.connect(self._trigger_global_estop)
+        self.titlebar.clearEstopClicked.connect(self._clear_global_estop)
         self.global_teleop.activeChanged.connect(self.titlebar.set_teleop_active)
+        self.global_teleop.targetChanged.connect(self._refresh_target_banner)
         self.global_teleop.activeChanged.connect(
             lambda on: self._space_shortcut.setEnabled(not on) if getattr(self, "_space_shortcut", None) is not None else None
         )
@@ -182,24 +185,37 @@ class StudioAppShell(QMainWindow):
         self._bus_subscriptions = [
             self.state.bus.subscribe(topic, cb) for topic, cb in self._bus_callback_pairs
         ]
+        if self._store_cb is None:
+            self._store_cb = lambda _s: self._bus_bridge.submit(self._refresh_target_banner)
+        get_fleet_selection_store().subscribe(self._store_cb)
+
+    def _refresh_target_banner(self) -> None:
+        txt, tone = self.global_teleop.active_target_summary()
+        self.titlebar.set_target_banner(txt, tone)
+
+    def _dispatch_estop_op(self, fn: Callable[[], Dict[str, Any]], label: str, ok_tone: str, busy_text: str) -> None:
+        run_in_background(
+            fn,
+            on_done=lambda res: self.state.notify(f"{label}：{res.get('ok_count', 0)}/{res.get('total_count', 0)} 台确认", ok_tone if res.get("ok") else "danger"),
+            on_error=lambda err: self.state.notify(f"{label}异常: {err.splitlines()[0]}", "danger"),
+            busy_text=busy_text, notifier=self.state.notify,
+        )
+
+    def _trigger_global_estop(self) -> None:
+        self.global_teleop.release_all(send_stop=False); self.playback.pause()
+        self._dispatch_estop_op(dispatch_global_estop_all, "全局急停已下发", "warn", "正在向全部在线机器人下发全局急停...")
+
+    def _clear_global_estop(self) -> None:
+        self._dispatch_estop_op(dispatch_clear_estop_all, "急停复位完成", "ok", "正在解除全部在线机器人急停锁定...")
 
     def rearm_event_flow(self) -> None:
-        """Re-arm the GUI-thread dispatcher, shell subscriptions and telemetry listener for window reuse (R-1).
-
-        Must be invoked on the GUI thread (set_dispatcher captures the owning thread id); main.py's
-        reuse path calls it from the Qt-queued _handle_show, which satisfies that constraint.
-        """
-        self._subscribe_bus_events()
-        self.state.bus.set_dispatcher(self._bus_bridge.submit)
-        self.global_teleop.rearm()
-        self.state.reload_all()
-        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
-        self.live_pose_coordinator.start()
+        """Re-arm the GUI-thread dispatcher, shell subscriptions and telemetry listener for window reuse (R-1)."""
+        self._subscribe_bus_events(); self.state.bus.set_dispatcher(self._bus_bridge.submit)
+        self.global_teleop.rearm(); self._refresh_target_banner(); self.state.reload_all()
+        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None); self.live_pose_coordinator.start()
         if not self.state.callback_listener.is_running:
-            try:
-                self.state.callback_listener.start()
-            except Exception as ex:
-                logger.error(f"遥测回调监听器重启失败: {ex}", exc_info=True)
+            try: self.state.callback_listener.start()
+            except Exception as ex: logger.error(f"遥测回调监听器重启失败: {ex}", exc_info=True)
 
     def _bind_shortcuts(self) -> None:
         sm = ShortcutManager(self)
@@ -276,6 +292,8 @@ class StudioAppShell(QMainWindow):
         for sub in self._bus_subscriptions:
             self.state.bus.unsubscribe(sub.topic, sub.callback)
         self._bus_subscriptions = []
+        if self._store_cb is not None:
+            get_fleet_selection_store().unsubscribe(self._store_cb)
         self.state.bus.clear_dispatcher()
         self.state.callback_listener.stop()
         super().closeEvent(event)

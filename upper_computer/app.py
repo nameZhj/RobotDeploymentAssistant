@@ -1213,9 +1213,39 @@ def connect_serial():
 @app.route("/api/fleet", methods=["GET", "POST"])
 def manage_http_fleet():
     if request.method == "GET":
-        return jsonify(http_lower_bridge.get_fleet())
+        from src.network.fleet_selection_store import get_fleet_selection_store
+        store = get_fleet_selection_store()
+        return jsonify({
+            **http_lower_bridge.get_fleet(),
+            "identity_conflicts": store.get_all_identity_conflicts(),
+            "mapping_robot_id": store.get_mapping_robot_id(),
+        })
     data = request.json or {}
-    return jsonify(http_lower_bridge.save_fleet(data.get("robots", []), data.get("selected", [])))
+    res = http_lower_bridge.save_fleet(data.get("robots", []), data.get("selected", []))
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/fleet/confirm_identity", methods=["POST"])
+def confirm_fleet_identity():
+    from src.network.fleet_selection_store import get_fleet_selection_store
+    data = request.json or {}
+    rid = str(data.get("robot_id") or data.get("target") or "").strip().upper()
+    if not rid:
+        return jsonify({"ok": False, "success": False, "msg": "缺少 robot_id"}), 400
+    res = get_fleet_selection_store().confirm_rebind_identity(rid)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.route("/api/receipts", methods=["GET"])
+def get_command_receipts():
+    from src.protocol.receipt_bus import get_receipt_bus
+    try:
+        limit = max(1, min(2000, int(request.args.get("limit", 200))))
+    except (ValueError, TypeError):
+        limit = 200
+    rid = str(request.args.get("robot_id", "")).strip().upper()
+    lvl = str(request.args.get("level", "")).strip().upper()
+    return jsonify({"success": True, "receipts": get_receipt_bus().recent(limit=limit, robot_id=rid, level=lvl)})
 
 
 @app.route("/api/http/health", methods=["GET", "POST"])
@@ -1323,6 +1353,29 @@ def send_http_dance():
     ))
 
 
+@app.route("/api/http/sync_action", methods=["POST"])
+def send_http_sync_action():
+    data = request.get_json(silent=True) or {}
+    alias = str(data.get("alias") or data.get("action_id") or data.get("dance") or "").strip()
+    if not alias:
+        return jsonify({"ok": False, "success": False, "msg": "动作标识 alias 不能为空"}), 400
+    tmap = data.get("targets_map") if isinstance(data.get("targets_map"), dict) else None
+    return jsonify(http_lower_bridge.send_command_multi(
+        target_str=str(data.get("target", "")),
+        raw_command=f"DANCE,{alias}",
+        robot_ip=str(data.get("robot_ip", "")),
+        port=data.get("port"),
+        targets_map=tmap,
+    ))
+
+
+@app.route("/api/http/clock_sync", methods=["GET"])
+def get_http_clock_sync():
+    force = request.args.get("force", "").lower() in ("1", "true", "yes")
+    target = str(request.args.get("target", ""))
+    return jsonify(http_lower_bridge.get_clock_sync_status(target_str=target, force=force))
+
+
 @app.route("/api/http/stop", methods=["POST"])
 def send_http_stop():
     data = request.json or {}
@@ -1335,6 +1388,23 @@ def send_http_stop():
         targets_map=tmap,
         teleop_meta=_extract_teleop_meta(data),
     ))
+
+
+@app.route("/api/http/global_estop", methods=["POST"])
+def send_http_global_estop():
+    data = request.get_json(silent=True) or {}
+    try:
+        frames = max(1, min(10, int(data.get("frames", 3) or 3)))
+    except (ValueError, TypeError):
+        frames = 3
+    return jsonify(http_lower_bridge.send_global_estop_all(frames=frames))
+
+
+@app.route("/api/http/clear_estop", methods=["POST"])
+def clear_http_estop():
+    data = request.get_json(silent=True) or {}
+    tmap = data.get("targets_map") if isinstance(data.get("targets_map"), dict) else None
+    return jsonify(http_lower_bridge.clear_estop(target_str=str(data.get("target", "")), targets_map=tmap))
 
 
 @app.route("/api/serial/send", methods=["POST"])

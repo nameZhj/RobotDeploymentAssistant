@@ -32,18 +32,28 @@ def _prefix_to_netmask(prefix_len: str) -> str:
         return ""
 
 
+_MIN_5GHZ_HEALTHY_SIGNAL = 35
+
+
+def _classify_band(freq_str: str, chan_str: str = "") -> Tuple[str, int]:
+    """Classify AP frequency/channel into ('5GHz'|'2.4GHz'|'', mhz_int)."""
+    m = re.search(r"(\d+)", str(freq_str or ""))
+    mhz = int(m.group(1)) if m else 0
+    mc = re.search(r"(\d+)", str(chan_str or ""))
+    chan = int(mc.group(1)) if mc else 0
+    if mhz >= 4900 or chan >= 36:
+        return "5GHz", mhz
+    if mhz >= 2400 or (1 <= chan <= 14):
+        return "2.4GHz", mhz
+    return "", mhz
+
+
 def parse_device_state(stdout: str) -> Dict[str, Any]:
-    """Parse `nmcli device show <wlan_ifname>` into UI-friendly status metadata."""
+    """Parse `nmcli device show <wlan_ifname>` + active band lines into UI-friendly status metadata."""
     info: Dict[str, Any] = {
-        "connected": False,
-        "state": "",
-        "connection": "",
-        "ssid": "",
-        "ip_cidr": "",
-        "ip_address": "",
-        "netmask": "",
-        "gateway": "",
-        "dns": "",
+        "connected": False, "state": "", "connection": "", "ssid": "",
+        "ip_cidr": "", "ip_address": "", "netmask": "", "gateway": "", "dns": "",
+        "frequency": "", "band": "", "is_5ghz": False, "band_strategy": "",
     }
     for raw in (stdout or "").splitlines():
         line = raw.strip()
@@ -53,23 +63,33 @@ def parse_device_state(stdout: str) -> Dict[str, Any]:
         if val in ("--", ""):
             continue
         if key == "GENERAL.CONNECTION":
-            info["connection"] = val
-            info["ssid"] = val
+            info["connection"], info["ssid"] = val, val
         elif key == "GENERAL.STATE":
             info["state"] = val
-            info["connected"] = val.startswith("100") or "connected" in val.lower() and "disconnected" not in val.lower()
+            info["connected"] = val.startswith("100") or ("connected" in val.lower() and "disconnected" not in val.lower())
         elif key.startswith("IP4.ADDRESS") and not info["ip_cidr"]:
             info["ip_cidr"] = val
             if "/" in val:
                 ip_part, pref = val.split("/", 1)
-                info["ip_address"] = ip_part
-                info["netmask"] = _prefix_to_netmask(pref)
+                info["ip_address"], info["netmask"] = ip_part, _prefix_to_netmask(pref)
             else:
                 info["ip_address"] = val
         elif key.startswith("IP4.GATEWAY") and not info["gateway"]:
             info["gateway"] = val
         elif key.startswith("IP4.DNS"):
             info["dns"] = f"{info['dns']},{val}".strip(",")
+        elif key == "WIFI.ACTIVE_FREQ":
+            info["frequency"] = val
+            band, _ = _classify_band(val)
+            info["band"] = band
+            info["is_5ghz"] = band == "5GHz"
+            if band:
+                info["band_strategy"] = "PRIMARY_5GHZ" if band == "5GHz" else "FALLBACK_24GHZ"
+        elif key == "WIFI.ACTIVE_SIGNAL":
+            try:
+                info["signal"] = int(val)
+            except ValueError:
+                pass
     if info["ip_address"] and not info["state"]:
         info["connected"] = True
     return info
@@ -91,14 +111,7 @@ def parse_wired_interfaces(ip_addr_out: str) -> Tuple[List[Dict[str, Any]], List
         except ValueError:
             continue
         if dev.startswith(("eth", "en")):
-            items.append({
-                "device": dev,
-                "ip": str(iface.ip),
-                "ip_cidr": str(iface),
-                "netmask": str(iface.netmask),
-                "subnet": str(iface.network),
-                "readonly": True,
-            })
+            items.append({"device": dev, "ip": str(iface.ip), "ip_cidr": str(iface), "netmask": str(iface.netmask), "subnet": str(iface.network), "readonly": True})
             if iface.network not in subnets:
                 subnets.append(iface.network)
     return items, subnets
@@ -123,39 +136,22 @@ def parse_saved_wifi_profiles(raw_text: str) -> Dict[str, Dict[str, Any]]:
             elif addr_raw:
                 ip_only = addr_raw
             profiles[key] = {
-                "name": cur.get("name", key),
-                "ssid": key,
-                "method": cur.get("method") or "auto",
-                "ip_address": ip_only,
-                "netmask": mask,
-                "gateway": cur.get("gateway") or "",
-                "dns": cur.get("dns") or "",
+                "name": cur.get("name", key), "ssid": key, "method": cur.get("method") or "auto",
+                "ip_address": ip_only, "netmask": mask, "gateway": cur.get("gateway") or "", "dns": cur.get("dns") or "",
             }
 
+    key_map = {
+        "connection.id": "name", "connection.type": "type", "802-11-wireless.ssid": "ssid",
+        "ipv4.method": "method", "ipv4.addresses": "addresses", "ipv4.gateway": "gateway", "ipv4.dns": "dns",
+    }
     for raw in (raw_text or "").splitlines():
         line = raw.strip()
         if line == "---":
-            _flush()
-            cur = {}
-            continue
-        if ":" not in line:
-            continue
+            _flush(); cur = {}; continue
+        if ":" not in line: continue
         k, v = [p.strip() for p in line.split(":", 1)]
-        val = "" if v in ("--", "") else v
-        if k == "connection.id":
-            cur["name"] = val
-        elif k == "connection.type":
-            cur["type"] = val
-        elif k == "802-11-wireless.ssid":
-            cur["ssid"] = val
-        elif k == "ipv4.method":
-            cur["method"] = val
-        elif k == "ipv4.addresses":
-            cur["addresses"] = val
-        elif k == "ipv4.gateway":
-            cur["gateway"] = val
-        elif k == "ipv4.dns":
-            cur["dns"] = val
+        if k in key_map:
+            cur[key_map[k]] = "" if v in ("--", "") else v
     _flush()
     return profiles
 
@@ -181,13 +177,16 @@ def _split_nmcli_terse(line: str) -> List[str]:
     return fields
 
 
+def _rep_score(cand: Dict[str, Any]) -> Tuple[int, int, int]:
+    sig = int(cand.get("signal", 0))
+    healthy_5g = 1 if (cand.get("is_5ghz") and sig >= _MIN_5GHZ_HEALTHY_SIGNAL) else 0
+    return (1 if cand.get("in_use") else 0, healthy_5g, sig)
+
+
 def parse_scan_networks(
-    stdout: str,
-    ifname: str = "wlan0",
-    saved_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
-    max_items: int = 30,
+    stdout: str, ifname: str = "wlan0", saved_profiles: Optional[Dict[str, Dict[str, Any]]] = None, max_items: int = 30,
 ) -> Dict[str, Any]:
-    """Deduplicate, aggregate multi-AP BSSIDs, sort (in_use first, signal desc), and attach saved IPv4 info."""
+    """Deduplicate, merge dual-band APs (5 GHz primary when healthy), and attach saved IPv4 info."""
     grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
     ap_count = 0
     for raw in (stdout or "").splitlines():
@@ -207,16 +206,13 @@ def parse_scan_networks(
         except ValueError:
             signal = 0
         sec_clean = " ".join((sec or "").split()) or "OPEN"
+        band, freq_mhz = _classify_band(freq, chan)
+        is_5g = band == "5GHz"
         cand = {
-            "ifname": ifname,
-            "in_use": in_use,
-            "ssid": ssid,
-            "bssid": bssid,
-            "channel": chan,
-            "frequency": freq,
-            "signal": signal,
-            "security": sec_clean,
-            "ap_count": 1,
+            "ifname": ifname, "in_use": in_use, "ssid": ssid, "bssid": bssid,
+            "channel": chan, "frequency": freq, "freq_mhz": freq_mhz, "band": band, "is_5ghz": is_5g,
+            "signal": signal, "security": sec_clean, "ap_count": 1,
+            "_has_5g": is_5g, "_has_24g": band == "2.4GHz",
         }
         key = (ssid, sec_clean)
         prev = grouped.get(key)
@@ -224,18 +220,27 @@ def parse_scan_networks(
             grouped[key] = cand
         else:
             prev["ap_count"] += 1
-            if (in_use and not prev["in_use"]) or (in_use == prev["in_use"] and signal > prev["signal"]):
+            prev["_has_5g"] = prev["_has_5g"] or is_5g
+            prev["_has_24g"] = prev["_has_24g"] or (band == "2.4GHz")
+            if _rep_score(cand) > _rep_score(prev):
                 cand["ap_count"] = prev["ap_count"]
+                cand["_has_5g"], cand["_has_24g"] = prev["_has_5g"], prev["_has_24g"]
                 grouped[key] = cand
 
     prof_map = saved_profiles or {}
     networks: List[Dict[str, Any]] = []
     for item in grouped.values():
+        h5, h24 = bool(item.pop("_has_5g", False)), bool(item.pop("_has_24g", False))
+        item["dual_band"] = h5 and h24
+        item["bands"] = [b for b, ok in (("5GHz", h5), ("2.4GHz", h24)) if ok]
         prof = prof_map.get(item["ssid"])
-        item["saved"] = prof is not None
-        item["saved_ipv4"] = prof
+        item["saved"], item["saved_ipv4"] = prof is not None, prof
         networks.append(item)
-    networks.sort(key=lambda r: (not r["in_use"], -int(r["signal"]), r["ssid"].casefold()))
+    networks.sort(key=lambda r: (
+        not r["in_use"],
+        -(int(r["signal"]) + (15 if (r["is_5ghz"] and int(r["signal"]) >= _MIN_5GHZ_HEALTHY_SIGNAL) else 0)),
+        r["ssid"].casefold(),
+    ))
     return {"networks": networks[: max(1, max_items)], "ap_count": ap_count, "total_unique": len(networks)}
 
 

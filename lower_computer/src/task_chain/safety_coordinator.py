@@ -101,6 +101,7 @@ class SafetyCoordinator:
             "nav_reason": motion.get("nav_reason", ""),
             "active_faults": motion.get("active_faults", []),
             "safety_locked": bool(motion.get("safety_locked", False)),
+            "estop_locked": bool(self.arbiter.is_estop_locked),
             "lock_reason": motion.get("lock_reason", ""),
             "nav_mode": self.get_nav_mode(),
             "relocalize_status": self.get_relocalize_status(),
@@ -162,7 +163,7 @@ class SafetyCoordinator:
             if self._reloc_running or (now - self._last_auto_reloc_ts) < 15.0:
                 return
             self._last_auto_reloc_ts = now
-        if self.arbiter.is_safety_locked or not self.ros_bridge.is_ros_master_reachable():
+        if self.arbiter.is_safety_locked or self.arbiter.is_estop_locked or not self.ros_bridge.is_ros_master_reachable():
             return
         threading.Thread(
             target=self.trigger_relocalize,
@@ -193,7 +194,7 @@ class SafetyCoordinator:
                 self.slam_tap.start(mapping_mode=False)
             if settle_delay_s > 0.0:
                 self._stop_bg.wait(timeout=float(settle_delay_s))
-            if self._stop_bg.is_set() or self.get_nav_mode() == "mapping" or self.arbiter.is_safety_locked:
+            if self._stop_bg.is_set() or self.get_nav_mode() == "mapping" or self.arbiter.is_safety_locked or self.arbiter.is_estop_locked:
                 return
             res = self.trigger_relocalize(mode="auto", allow_restart=False, emit_webhook=True)
             with self._lock:

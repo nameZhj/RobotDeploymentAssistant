@@ -8,10 +8,11 @@ import copy
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from src.core.event_bus import StudioEvent
 from src.math.map_stage_transform import MapStageTransform
+from src.network.fleet_selection_store import get_fleet_selection_store
 
 _TERMINAL_DANCE_EVENTS = ("DANCE_DONE", "DANCE_COMPLETED", "DANCE_ABORTED", "CHAIN_COMPLETED", "CHAIN_ABORTED", "TASK_ERROR")
 
@@ -36,6 +37,8 @@ class LiveRobotRecord:
     global_path: List[Tuple[float, float]] = field(default_factory=list)
     scan_xy: List[Tuple[float, float]] = field(default_factory=list)
     raw_sse_state: Dict[str, Any] = field(default_factory=dict)
+    online: bool = True
+    needs_relocalization: bool = False
     _cb_dance_active: bool = False
 
 
@@ -89,12 +92,21 @@ class LiveRobotPoseStore:
             rec = self._records.setdefault(tid, LiveRobotRecord(target_id=tid))
             if ip:
                 rec.robot_ip = ip
+            rec.online = True
             rec.ros_available = ros_ok
             rec.robot_state = dict(rs)
+            needs_reloc = bool(
+                isinstance(sse_state, dict) and (
+                    sse_state.get("needs_relocalization")
+                    or rs.get("needs_relocalization")
+                    or str(rs.get("operational_state") or "").upper() == "NEEDS_RELOCALIZATION"
+                )
+            )
+            rec.needs_relocalization = needs_reloc
             if rs:
                 ms = str(rs.get("motion_state") or rec.motion_state or "").upper()
                 rec.motion_state = ms
-                rec.fault = bool(rs.get("safety_locked")) or ms in ("ESTOP", "FAULT")
+                rec.fault = bool(rs.get("safety_locked")) or bool(rs.get("estop_locked")) or ms in ("ESTOP", "FAULT")
                 sse_dance = str(rs.get("active_dance") or "").strip()
                 if ms in ("PASSIVE", "ESTOP", "FAULT"):
                     rec._cb_dance_active = False
@@ -104,7 +116,10 @@ class LiveRobotPoseStore:
                         rec.active_dance, rec.dance_start_s = sse_dance, now
                 elif not rec._cb_dance_active:
                     rec.active_dance, rec.dance_start_s = "", 0.0
-            if has_pose:
+            if needs_reloc:
+                rec.raw_pose = None
+                has_pose = False
+            elif has_pose:
                 rec.raw_pose = _clean_raw_pose(p, prev_pose=rec.raw_pose)
                 rec.pose_source = "sse"
                 rec.pose_mono_s = now
@@ -167,7 +182,7 @@ class LiveRobotPoseStore:
                     rec.active_dance, rec.dance_start_s = cb_dance, now
 
             cb_pose = rec_cb.get("pose") if isinstance(rec_cb.get("pose"), dict) else (p.get("pose") if isinstance(p.get("pose"), dict) else None)
-            if isinstance(cb_pose, dict) and "x" in cb_pose and "y" in cb_pose:
+            if isinstance(cb_pose, dict) and "x" in cb_pose and "y" in cb_pose and not rec.needs_relocalization:
                 # Fresh SSE poses include Z + full quaternion; never let stale/2D callbacks overwrite them.
                 if rec.raw_pose is None or rec.pose_source != "sse" or (now - rec.pose_mono_s) > 3.0:
                     rec.raw_pose = _clean_raw_pose(cb_pose, prev_pose=rec.raw_pose)
@@ -175,6 +190,31 @@ class LiveRobotPoseStore:
                     rec.pose_mono_s = now
 
         self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, tid)
+
+    def mark_offline(self, target_id: str) -> None:
+        tid = str(target_id or "A").upper()
+        with self._lock:
+            rec = self._records.get(tid)
+            if rec is None or not rec.online: return
+            rec.online = False
+        self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, tid)
+
+    def prune_missing_targets(self, valid_target_ids: Set[str]) -> None:
+        keep = {str(t).strip().upper() for t in valid_target_ids if str(t).strip()}
+        with self._lock:
+            dead = [k for k in self._records if k not in keep]
+            for k in dead: self._records.pop(k, None)
+        if dead: self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, None)
+
+    def clear_poses_for_targets(self, target_ids: Optional[Iterable[str]] = None, *, mark_needs_reloc: bool = True) -> None:
+        want = {str(t).strip().upper() for t in target_ids if str(t).strip()} if target_ids is not None else None
+        changed = False
+        with self._lock:
+            for tid, rec in self._records.items():
+                if want is not None and tid not in want: continue
+                if rec.raw_pose is not None or rec.needs_relocalization != bool(mark_needs_reloc):
+                    rec.raw_pose = None; rec.needs_relocalization = bool(mark_needs_reloc); changed = True
+        if changed: self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, None)
 
     def get_record(self, target_id: str) -> Optional[LiveRobotRecord]:
         with self._lock:
@@ -204,30 +244,29 @@ class LiveRobotPoseStore:
     def get_stage_pose(self, target_id: str, tf: Optional[MapStageTransform] = None) -> Optional[Tuple[float, float, float]]:
         with self._lock:
             rec = self._records.get(str(target_id or "A").upper())
-            rp = dict(rec.raw_pose) if rec and rec.raw_pose else None
+            rp = dict(rec.raw_pose) if (rec and rec.online and not rec.needs_relocalization and rec.raw_pose) else None
         if rp is None:
             return None
         use_tf = tf or self._state.get_map_stage_transform()
         return use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q"))
 
-    def get_all_stage_poses(self, tf: Optional[MapStageTransform] = None) -> Dict[str, Tuple[float, float, float]]:
-        use_tf = tf or self._state.get_map_stage_transform()
-        with self._lock:
-            items = [(tid, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.raw_pose is not None]
-        return {
-            tid: use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q"))
-            for tid, rp in items
-        }
+    @staticmethod
+    def _selected_set(selected_only: bool) -> Optional[Set[str]]:
+        if not selected_only: return None
+        store = get_fleet_selection_store()
+        return set(store.get_selected_ids()) if store.get_robots() else None
 
-    def get_all_viewport_states(self, tf: Optional[MapStageTransform] = None) -> Dict[str, Dict[str, object]]:
-        use_tf = tf or self._state.get_map_stage_transform()
+    def get_all_stage_poses(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Tuple[float, float, float]]:
+        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only)
         with self._lock:
-            snap = [(tid, rec.motion_state, rec.active_dance, rec.dance_start_s, rec.fault, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.raw_pose is not None]
-        out: Dict[str, Dict[str, object]] = {}
-        for tid, ms, dance, t0, fault, rp in snap:
-            pose_t = use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q"))
-            out[tid] = {"pose": pose_t, "motion_state": ms, "active_dance": dance, "dance_start_s": t0, "fault": fault}
-        return out
+            items = [(tid, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.online and not rec.needs_relocalization and rec.raw_pose is not None and (sel is None or tid in sel)]
+        return {tid: use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q")) for tid, rp in items}
+
+    def get_all_viewport_states(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Dict[str, object]]:
+        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only)
+        with self._lock:
+            snap = [(tid, rec.motion_state, rec.active_dance, rec.dance_start_s, rec.fault, rec.needs_relocalization, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.online and not rec.needs_relocalization and rec.raw_pose is not None and (sel is None or tid in sel)]
+        return {tid: {"pose": use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q")), "motion_state": ms, "active_dance": dance, "dance_start_s": t0, "fault": fault, "needs_relocalization": nrel} for tid, ms, dance, t0, fault, nrel, rp in snap}
 
     def get_stage_nav_overlay(self, target_id: str, tf: Optional[MapStageTransform] = None) -> Dict[str, Any]:
         """Return calibrated 2D/3D nav overlay (global_path, scan_xy, robot_state, conf, nav_status) for target_id."""
@@ -235,30 +274,21 @@ class LiveRobotPoseStore:
             rec = self._records.get(str(target_id or "A").upper())
             if rec is None:
                 return {"global_path": [], "scan_xy": [], "robot_state": {}, "localization_confidence": None, "local_nav_status": "", "ros_available": False}
-            gpath_raw = list(rec.global_path)
-            scan_raw = list(rec.scan_xy)
-            rs = dict(rec.robot_state)
-            conf = rec.localization_confidence
-            nav_st = rec.local_nav_status
-            ros_ok = rec.ros_available
+            gpath_raw, scan_raw, rs = list(rec.global_path), list(rec.scan_xy), dict(rec.robot_state)
+            conf, nav_st, ros_ok = rec.localization_confidence, rec.local_nav_status, rec.ros_available
         use_tf = tf or self._state.get_map_stage_transform()
         return {
             "global_path": [use_tf.ros_xy_to_stage(x, y) for x, y in gpath_raw],
             "scan_xy": [use_tf.ros_xy_to_stage(x, y) for x, y in scan_raw],
-            "robot_state": rs,
-            "localization_confidence": conf,
-            "local_nav_status": nav_st,
-            "ros_available": ros_ok,
+            "robot_state": rs, "localization_confidence": conf, "local_nav_status": nav_st, "ros_available": ros_ok,
         }
 
-    def sync_stage_views(self, canvas_2d=None, viewport_3d=None, tf: Optional[MapStageTransform] = None) -> Dict[str, Tuple[float, float, float]]:
+    def sync_stage_views(self, canvas_2d=None, viewport_3d=None, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Tuple[float, float, float]]:
         use_tf = tf or self._state.get_map_stage_transform()
-        poses = self.get_all_stage_poses(tf=use_tf)
-        states = self.get_all_viewport_states(tf=use_tf)
+        poses = self.get_all_stage_poses(tf=use_tf, selected_only=selected_only)
+        states = self.get_all_viewport_states(tf=use_tf, selected_only=selected_only)
         if canvas_2d is not None:
-            canvas_2d._live_nav.pose = None
-            canvas_2d.set_live_robot_poses(poses)
+            canvas_2d._live_nav.pose = None; canvas_2d.set_live_robot_poses(poses)
         if viewport_3d is not None:
-            viewport_3d._live_pose = None
-            viewport_3d.set_live_robot_states(states)
+            viewport_3d._live_pose = None; viewport_3d.set_live_robot_states(states)
         return poses

@@ -7,8 +7,12 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.event_bus import StudioEvent
+from src.network.fleet_selection_store import get_fleet_selection_store
+from src.protocol.receipt_bus import get_receipt_bus
 from src.protocol.robot_http_client import RobotHttpResponse
+from src.protocol.teleop_bridge import dispatch_global_estop_all
 from src.protocol.timeline_lrmp_compiler import TimelineLrmpCompiler
+from src.services.show_readiness_gate import evaluate_show_readiness
 from src.ui.common.async_task import TaskHandle, run_in_background
 
 
@@ -17,6 +21,11 @@ class ShowControlMixin:
 
     def _sync_show_buttons(self, state: str) -> None:
         self._show_state = state
+        is_running = state in ("running", "paused")
+        self.state.is_show_running = is_running
+        fleet_bar = getattr(self, "fleet_bar", None)
+        if fleet_bar is not None:
+            fleet_bar.set_locked(is_running, "演出进行中，已锁定机群选择")
         if state == "running":
             self.play_stop_b.setText("停止演出")
             self.play_stop_b.set_variant("default")
@@ -33,6 +42,7 @@ class ShowControlMixin:
             self.pause_resume_b.setEnabled(True)
         else:
             self._show_state = "idle"
+            self._active_show_tids = set()
             self.play_stop_b.setText("开始演出")
             self.play_stop_b.set_variant("primary")
             self.play_stop_b.setEnabled(True)
@@ -57,6 +67,8 @@ class ShowControlMixin:
 
     def _on_fleet_health(self, results: Dict[str, RobotHttpResponse]) -> None:
         ok_cnt = 0
+        latest: Dict[str, Any] = {}
+        online_ids: set[str] = set()
         for tr in self.state.tracks:
             tid = tr.target_id.upper()
             resp = results.get(tid)
@@ -64,9 +76,11 @@ class ShowControlMixin:
                 self._health_cache[tid] = "未配置"
             elif resp.ok:
                 ok_cnt += 1
+                online_ids.add(tid)
+                latest[tid] = resp.data if isinstance(resp.data, dict) else {}
                 ros_tag = "已定位" if resp.data.get("ros_master_reachable") else "待定位"
                 faults = [f for f in (resp.data.get("active_faults") or []) if isinstance(f, dict)]
-                if resp.data.get("safety_locked"):
+                if resp.data.get("safety_locked") or resp.data.get("estop_locked"):
                     self._health_cache[tid] = "安全锁定"
                 elif faults:
                     self._health_cache[tid] = "设备告警"
@@ -81,6 +95,10 @@ class ShowControlMixin:
                     "ros_available": bool(resp is not None and resp.ok and resp.data.get("ros_master_reachable")),
                     "robot_state": (resp.data if resp is not None and resp.ok and isinstance(resp.data, dict) else {}),
                 })
+        self._latest_health = latest
+        fleet_bar = getattr(self, "fleet_bar", None)
+        if fleet_bar is not None:
+            fleet_bar.set_online_ids(online_ids)
         self.log_box.appendPlainText(f"[状态] 机群检测完成: {ok_cnt}/{len(self.state.tracks)} 台在线")
         self._refresh_table()
 
@@ -99,34 +117,65 @@ class ShowControlMixin:
         if not self.state.tracks:
             self.state.notify("暂无真实机器人轨道，请先添加机器人", "warn")
             return None
-        plan = TimelineLrmpCompiler.compile_plan(self.state.tracks, self.state.blocks)
+        sel_ids = get_fleet_selection_store().get_selected_ids()
+        gate = evaluate_show_readiness(self.state, selected_ids=sel_ids, health_map=getattr(self, "_latest_health", None))
+        for w in gate["warnings"]:
+            self.log_box.appendPlainText(f"[PRECHECK WARN] {w}")
+        if not gate["ok"]:
+            for b in gate["blockers"]:
+                self.log_box.appendPlainText(f"[PRECHECK BLOCK] {b}")
+            first_blocker = gate["blockers"][0]
+            self.state.notify(first_blocker, "danger")
+            get_receipt_bus().emit(
+                robot_id="FLEET", category="SAFETY", level="WARN", code="SHOW_PRECHECK_BLOCKED", message=first_blocker,
+            )
+            return None
+        target_set = set(gate["target_ids"])
+        self._active_show_tids = set(target_set)
+        target_tracks = [tr for tr in self.state.tracks if tr.target_id.strip().upper() in target_set]
+        plan = TimelineLrmpCompiler.compile_plan(target_tracks, self.state.blocks)
         self._active_run_id = plan.run_id
-        for tr in self.state.tracks:
+        acquired: List[str] = []
+        for tr in target_tracks:
             res = self.state.arbiter.apply_command(tr.target_id, "PREP")
             if not res.allowed:
+                for prev_tid in acquired:
+                    self.state.arbiter.apply_command(prev_tid, "STOP")
+                self._active_show_tids = set()
                 self.state.notify(res.reason, "warn")
                 self.log_box.appendPlainText(f"[DENY] {res.reason}")
                 return None
+            acquired.append(tr.target_id)
         self._has_action_nodes = any(b.block_type == "action" and not b.is_ignored for b in self.state.blocks)
         self.phase_badge.setText("启动中...")
         self.phase_badge.set_tone("accent")
         return run_in_background(
             lambda: self.state.launch_show_chains_http(plan_id=plan.plan_id, run_id=plan.run_id),
             on_done=self._on_launch_done,
-            on_error=lambda err: (self._sync_show_buttons("idle"), self.phase_badge.setText("启动失败"), self.state.notify("启动演出失败，请检查机器人连接", "warn")),
+            on_error=lambda _err, acq=list(acquired): self._on_launch_error(acq),
             busy_widgets=[self.play_stop_b, self.pause_resume_b],
             busy_text="正在准备并启动演出...",
             notifier=self.state.notify,
             button_labels={self.play_stop_b: "启动中..."},
         )
 
+    def _on_launch_error(self, acquired: List[str]) -> None:
+        for tid in acquired:
+            self.state.arbiter.apply_command(tid, "STOP")
+        self._active_show_tids = set()
+        self._sync_show_buttons("idle")
+        self.phase_badge.setText("启动失败")
+        self.state.notify("启动演出失败，请检查机器人连接", "warn")
+        self._refresh_table()
+
     def _on_launch_done(self, res_list: List[Dict[str, Any]]) -> None:
         for r in res_list:
             self.log_box.appendPlainText(f"[HTTP-LAUNCH {r['target_id']}@{r['robot_ip']}] {r['message']}")
             if not r.get("ok"):
-                tid = str(r.get("target_id", ""))
+                tid = str(r.get("target_id", "")).strip().upper()
                 if tid:
                     self.state.arbiter.apply_command(tid, "STOP")
+                    getattr(self, "_active_show_tids", set()).discard(tid)
         ok_cnt = sum(1 for r in res_list if r.get("ok"))
         self.playback.pause()
         self._sync_live_3d_poses()
@@ -194,12 +243,15 @@ class ShowControlMixin:
 
     def _cmd_stop_show(self) -> Optional[TaskHandle]:
         self.playback.pause()
+        stop_tids = set(getattr(self, "_active_show_tids", None) or ()) or set(get_fleet_selection_store().get_selected_ids())
         for tr in self.state.tracks:
-            self.state.arbiter.apply_command(tr.target_id, "STOP")
+            if not stop_tids or tr.target_id.strip().upper() in stop_tids:
+                self.state.arbiter.apply_command(tr.target_id, "STOP")
+        self._active_show_tids = set()
         self.phase_badge.setText("正在停止...")
         self.phase_badge.set_tone("neutral")
         return run_in_background(
-            lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False),
+            lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False, target_ids=(stop_tids or None)),
             on_done=self._on_stop_done,
             on_error=lambda _err: self._on_stop_done([]),
             busy_widgets=[self.play_stop_b, self.pause_resume_b],
@@ -221,21 +273,24 @@ class ShowControlMixin:
         self._sync_show_buttons("idle")
         self.phase_badge.setText("已急停")
         self.phase_badge.set_tone("danger")
-        if not self.state.tracks:
-            return None
-        pending: List[Tuple[str, str, List[str]]] = [(tr.target_id, "EMERGENCY", []) for tr in self.state.tracks]
+        for tr in self.state.tracks:
+            self.state.arbiter.apply_command(tr.target_id, "EMERGENCY")
         return run_in_background(
-            lambda: self.state.dispatch_targets_http(pending),
+            dispatch_global_estop_all,
             on_done=self._on_emergency_done,
             busy_widgets=[self.emg_b],
-            busy_text=f"正在向 {len(pending)} 台机器人发送急停...",
+            busy_text="正在向全部在线机器人下发全局急停...",
             notifier=self.state.notify,
             button_labels={self.emg_b: "急停中..."},
         )
 
-    def _on_emergency_done(self, results: List[Dict[str, Any]]) -> None:
-        for r in results:
-            tid = str(r.get("target_id", ""))
-            self.state.arbiter.apply_command(tid, "EMERGENCY")
-            self.log_box.appendPlainText(f"[急停 {tid}@{r.get('robot_ip')}] -> {r.get('message', '')}")
+    def _on_emergency_done(self, payload: Any) -> None:
+        rows = payload.get("results", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+        for r in rows:
+            tid = str(r.get("target") or r.get("target_id") or "")
+            if tid:
+                self.state.arbiter.apply_command(tid, "EMERGENCY")
+            self.log_box.appendPlainText(f"[急停 {tid}@{r.get('robot_ip')}] -> {r.get('msg') or r.get('message', '')}")
+        if isinstance(payload, dict) and payload.get("msg"):
+            self.state.notify(f"全局急停：{payload['msg']}", "warn" if payload.get("ok") else "danger")
         self._refresh_table()

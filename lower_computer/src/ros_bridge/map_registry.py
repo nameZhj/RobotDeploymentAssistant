@@ -1,16 +1,19 @@
 # @file: src/ros_bridge/map_registry.py
 # @brief: Onboard multi-map active-map metadata, map.pcd self-healing, activation/switching, and physical deletion.
-# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable, get_active_map_meta, record_active_map_meta, ensure_loc_map_present, activate_onboard_map, delete_onboard_map, enrich_maps_payload
+# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable, get_active_map_meta, record_active_map_meta, ensure_loc_map_present, activate_onboard_map, delete_onboard_map, enrich_maps_payload, hydrate_active_map_ctx
 
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import shutil
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from src.config.agent_logger import log_agent_event
+from src.ros_bridge.cas_bundle_codec import sanitize_map_id
+from src.ros_bridge.ros_inproc_helper import reset_inproc_publishers
 from src.ros_bridge.pcd_file_ops import (
     ensure_unique_map_stem,
     file_sha256,
@@ -184,52 +187,55 @@ def activate_onboard_map(
     """Switch active navigation .pcd (data/map.pcd + scans.pcd) to an onboard map and restart localization when needed."""
     if ctx.navctl.active_mode == "mapping":
         return 409, {"ok": False, "code": "MAPPING_ACTIVE", "message": "遥控建图进行中，请先保存或取消建图后再切换地图"}
+    if ctx.arbiter.is_estop_locked: return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止切换地图"}
+    if ctx.arbiter.is_safety_locked: return 409, {"ok": False, "code": "SAFETY_LOCKED", "message": f"安全联锁生效: {ctx.arbiter.safety_lock_reason}"}
+    if ctx.task_chain.state.status in ("PREPARING", "READY", "RUNNING", "PAUSED", "WAITING_BARRIER"): return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "任务链执行中，禁止切换地图"}
+    if bool((ctx.motion_exec.get_state().get("motion") or {}).get("active_dance")): return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "舞蹈动作执行中，禁止切换地图"}
     discovered = ctx.discovery.discover_pcd_maps()
     src = _locate_requested_map(ctx, discovered, map_name, remote_path)
     if src is None:
-        label = map_name or remote_path or "未指定"
-        return 404, {"ok": False, "code": "MAP_NOT_FOUND", "message": f"机载未找到地图 {label}"}
-
-    digest = file_sha256(src)
-    search_dirs = [Path(d) for d in (discovered.get("search_dirs") or [])]
-    loc_data_dir = resolve_loc_data_dir(search_dirs, ctx.cfg.maps_dir)
-    loc_data_dir.mkdir(parents=True, exist_ok=True)
-    map_path = loc_data_dir / "map.pcd"
-    scans_path = loc_data_dir / "scans.pcd"
-    ros_up = ctx.ros_bridge.is_ros_master_reachable()
+        return 404, {"ok": False, "code": "MAP_NOT_FOUND", "message": f"机载未找到地图 {map_name or remote_path or '未指定'}"}
+    digest, search_dirs = file_sha256(src), [Path(d) for d in (discovered.get("search_dirs") or [])]
+    loc_data_dir = resolve_loc_data_dir(search_dirs, ctx.cfg.maps_dir); loc_data_dir.mkdir(parents=True, exist_ok=True)
+    map_path, scans_path, ros_up = loc_data_dir / "map.pcd", loc_data_dir / "scans.pcd", ctx.ros_bridge.is_ros_master_reachable()
     should_restart = bool(restart_localization) if restart_localization is not None else (ctx.navctl.active_mode == "localization" or ros_up)
-
     cur = get_active_map_meta(ctx, discovered=discovered)
-    same_map = (
-        cur and str(cur.get("name") or "").lower() == src.stem.lower()
-        and str(cur.get("sha256") or "") == digest and map_path.is_file() and file_sha256(map_path) == digest
-    )
+    same_map = cur and str(cur.get("name") or "").lower() == src.stem.lower() and str(cur.get("sha256") or "") == digest and map_path.is_file() and file_sha256(map_path) == digest
     if same_map and (not should_restart or (ros_up and ctx.navctl.active_mode == "localization")):
-        return 200, {
-            "ok": True, "switched": False, "already_active": True,
-            "active_map": cur, "restarted": False, "message": f"导航已在使用地图 {src.stem}",
-        }
-
+        return 200, {"ok": True, "switched": False, "already_active": True, "active_map": cur, "restarted": False, "message": f"导航已在使用地图 {src.stem}"}
     src_resolved = src.resolve()
-    if src_resolved != map_path.resolve():
-        link_or_copy_pcd(src, map_path)
-    if scans_path.is_file() and src_resolved != scans_path.resolve():
-        link_or_copy_pcd(src, scans_path)
+    if src_resolved != map_path.resolve(): link_or_copy_pcd(src, map_path)
+    if scans_path.is_file() and src_resolved != scans_path.resolve(): link_or_copy_pcd(src, scans_path)
     meta = record_active_map_meta(ctx, src.stem, src, active_target=map_path, sha256=digest)
+    _sync_ctx_map_hashes(ctx, src.stem, digest)
+    ctx.needs_relocalization, ctx.mapping_mgr._last_ros_pose = True, None
+    ctx.slam_tap.set_needs_relocalization(True, clear_pose=True)
     navctl_res, restarted = None, False
     if should_restart:
-        ctx.slam_tap.stop(clear_pose=True)
-        res = ctx.navctl.execute("restart localization")
+        ctx.slam_tap.stop(clear_pose=True); res = ctx.navctl.execute("restart localization"); reset_inproc_publishers()
         navctl_res, restarted = res.to_dict(), bool(res.ok)
-        if res.ok:
-            ctx.safety.set_nav_mode("localization")
-            ctx.discovery.discover_topics(force=True)
-            ctx.slam_tap.start(mapping_mode=False)
-    return 200, {
-        "ok": True, "switched": True, "already_active": bool(same_map), "active_map": meta,
-        "restarted": restarted, "navctl_result": navctl_res,
-        "message": f"已切换导航地图为 {src.stem}" + ("（已重启定位）" if restarted else ""),
-    }
+        if not res.ok:
+            ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+            return (503 if not res.available else 400), {"ok": False, "code": "RESTART_LOCALIZATION_FAILED", "switched": True, "active_map": meta, "restarted": False, "navctl_result": navctl_res, "message": res.reason or "切换地图后重启定位失败"}
+        ctx.safety.set_nav_mode("localization"); ctx.discovery.discover_topics(force=True); ctx.slam_tap.start(mapping_mode=False)
+    ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
+    return 200, {"ok": True, "switched": True, "already_active": bool(same_map), "active_map": meta, "restarted": restarted, "navctl_result": navctl_res, "message": f"已切换导航地图为 {src.stem}" + ("（已重启定位）" if restarted else "")}
+
+
+def _sync_ctx_map_hashes(ctx: LowerComputerContext, name: str, raw_sha: str) -> None:
+    ctx.active_map_id = name
+    mf = ctx.cas_maps._read_manifest(sanitize_map_id(name)) if (name and getattr(ctx, "cas_maps", None)) else None
+    ctx.active_map_hash = str((mf or {}).get("content_hash") or raw_sha)
+    ctx.active_map_logical_hash = str((mf or {}).get("logical_hash") or raw_sha)
+
+
+def hydrate_active_map_ctx(ctx: LowerComputerContext) -> None:
+    try:
+        meta = get_active_map_meta(ctx) or {}
+        if meta.get("name") or meta.get("sha256"):
+            _sync_ctx_map_hashes(ctx, str(meta.get("name") or ""), str(meta.get("sha256") or ""))
+    except Exception:
+        pass
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -276,5 +282,6 @@ def delete_onboard_map(
         src.unlink()
     except OSError as ex:
         return 500, {"ok": False, "code": "DELETE_FAILED", "message": f"删除机载地图失败: {ex}"}
+    shutil.rmtree(ctx.cfg.maps_dir / ".cas" / sanitize_map_id(src.stem), ignore_errors=True)
     log_agent_event("MAP_DELETED", f"physically deleted onboard map {src}", ok=True, path=str(src))
     return 200, {"ok": True, "deleted": True, "deleted_path": str(src), "map_name": src.stem, "message": f"已永久删除机载地图 {src.stem}"}

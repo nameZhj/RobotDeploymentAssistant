@@ -9,6 +9,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from src.core.diag_logger import log_diag_event
 from src.core.event_bus import StudioEvent
+from src.network.fleet_selection_store import get_fleet_selection_store
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.persistence.pcd_grid_generator import is_world_point_blocked
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.u_dialog import show_alert_dialog, show_confirm_dialog
@@ -20,6 +22,7 @@ class LiveNavOpsMixin:
 
     def _init_live_nav_ops(self) -> None:
         self._last_nav_alert_key: str = ""
+        self._last_nav_tid: str = ""
         self.refresh_nav_targets()
         self._refresh_map_level_tf()
         self._sync_live_nav_overlay_from_store()
@@ -30,11 +33,30 @@ class LiveNavOpsMixin:
     def refresh_nav_targets(self) -> None:
         if not hasattr(self, "nav_target_sel"):
             return
-        cur_ip = self._active_nav_target_ip()
+        prev_pair = self._active_nav_target_and_ip()
+        cur_ip = prev_pair[1]
+        reg = get_fleet_registry()
+        robots = reg.get_robots()
+        sel_ids = set(get_fleet_selection_store().get_selected_ids()) if robots else None
+        reg_ips = reg.get_ip_map()
+        candidates: list[Tuple[str, str, str]] = []
+        seen: set[str] = set()
+        for tr in self.state.tracks:
+            tid = str(tr.target_id or "").strip().upper()
+            ip = reg_ips.get(tid) or str(tr.robot_ip or "").strip()
+            if tid:
+                seen.add(tid)
+                candidates.append((f"{tr.name} [{tid}]", tid, ip))
+        for r in robots:
+            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+            if tid and ip and tid not in seen:
+                seen.add(tid)
+                candidates.append((f"G1-{tid} [{tid}]", tid, ip))
+        filtered = [c for c in candidates if sel_ids is None or c[1] in sel_ids] or candidates
         self.nav_target_sel.blockSignals(True)
         self.nav_target_sel.clear()
-        for tr in self.state.tracks:
-            self.nav_target_sel.addItem(f"{tr.name} [{tr.target_id}]", (tr.target_id, tr.robot_ip))
+        for label, tid, ip in filtered:
+            self.nav_target_sel.addItem(label, (tid, ip))
         if cur_ip:
             for idx in range(self.nav_target_sel.count()):
                 d = self.nav_target_sel.itemData(idx)
@@ -42,26 +64,46 @@ class LiveNavOpsMixin:
                     self.nav_target_sel.setCurrentIndex(idx)
                     break
         self.nav_target_sel.blockSignals(False)
+        if self._active_nav_target_and_ip() != prev_pair:
+            self.sync_live_nav_stream()
 
     def _active_nav_target_and_ip(self) -> Tuple[str, str]:
         if hasattr(self, "nav_target_sel"):
             d = self.nav_target_sel.current_data()
             if isinstance(d, tuple) and len(d) >= 2 and d[1]:
                 return str(d[0] or "A").upper(), str(d[1]).strip()
-        tr = next((t for t in self.state.tracks if t.robot_ip), None)
+        store = get_fleet_selection_store()
+        sel = set(store.get_selected_ids()) if store.get_robots() else None
+        tr = next((t for t in self.state.tracks if t.robot_ip and (sel is None or t.target_id.strip().upper() in sel)), None) or next((t for t in self.state.tracks if t.robot_ip), None)
         return (tr.target_id.upper(), tr.robot_ip.strip()) if tr else ("A", "")
 
     def _active_nav_target_ip(self) -> str:
         return self._active_nav_target_and_ip()[1]
 
     def sync_live_nav_stream(self) -> None:
+        tid, _ = self._active_nav_target_and_ip()
+        if getattr(self, "_last_nav_tid", "") and tid != self._last_nav_tid:
+            self.map2d._live_nav.active_goal = None
+        self._last_nav_tid = tid
         self._sync_live_nav_overlay_from_store()
 
     def _ensure_live_localization_bg(self) -> None:
         if not self.isVisible():
             return
-        if (ip := self._active_nav_target_ip()):
-            run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
+        live = self.state.live_poses.get_all_stage_poses(selected_only=False)
+        robots = get_fleet_registry().get_robots()
+        sel_ids = set(get_fleet_selection_store().get_selected_ids()) if robots else None
+        cands: Dict[str, str] = {}
+        for r in robots:
+            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+            if tid and ip and (sel_ids is None or tid in sel_ids):
+                cands[tid] = ip
+        for tr in self.state.tracks:
+            tid, ip = str(getattr(tr, "target_id", "") or "").strip().upper(), str(getattr(tr, "robot_ip", "") or "").strip()
+            if tid and ip and tid not in cands and (sel_ids is None or tid in sel_ids):
+                cands[tid] = ip
+        for ip in sorted({ip for tid, ip in cands.items() if tid not in live}):
+            run_in_background(lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False))
 
     def _require_nav_ip(self, msg: str = "请先添加并选择机器人") -> str:
         ip = self._active_nav_target_ip()
@@ -92,12 +134,13 @@ class LiveNavOpsMixin:
         self._set_map_tool("view" if self.map2d.draw_mode == "set_initialpose" else "set_initialpose")
 
     def _run_auto_relocalize(self) -> Optional[TaskHandle]:
-        ip = self._require_nav_ip()
+        tid, ip = self._active_nav_target_and_ip()
         if not ip:
+            self.state.notify("请先添加并选择机器人", "warn")
             return None
         fb = extract_track_fallback_pose(self.state.tracks, ip)
         if fb is not None:
-            rx, ry, ryaw = self.state.stage_pose_to_ros(fb["x"], fb["y"], fb["yaw"])
+            rx, ry, ryaw = self.state.stage_pose_to_ros(fb["x"], fb["y"], fb["yaw"], target_id=tid)
             fb = {"x": rx, "y": ry, "yaw": ryaw}
         return run_in_background(
             lambda: self.state.http_rpc.relocalize(ip, mode="auto", fallback_pose=fb, allow_restart=True),
@@ -120,11 +163,12 @@ class LiveNavOpsMixin:
         self.state.notify("重定位失败，请检查机器人连接", "warn")
 
     def _send_initialpose(self, x: float, y: float, yaw: float) -> Optional[TaskHandle]:
-        ip = self._require_nav_ip("请先添加并选择机器人")
+        tid, ip = self._active_nav_target_and_ip()
         if not ip:
+            self.state.notify("请先添加并选择机器人", "warn")
             return None
         self._set_map_tool("view")
-        rx, ry, ryaw = self.state.stage_pose_to_ros(x, y, yaw)
+        rx, ry, ryaw = self.state.stage_pose_to_ros(x, y, yaw, target_id=tid)
         self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": True, "has_pose": False, "locating": True})
 
         def _bg():
@@ -157,8 +201,9 @@ class LiveNavOpsMixin:
             self.state.notify("绘制点不合法：目标点位于障碍物或距离障碍物不足 0.1 米", "warn")
             return None
 
-        ip = self._require_nav_ip("请先添加并选择机器人")
+        tid, ip = self._active_nav_target_and_ip()
         if not ip:
+            self.state.notify("请先添加并选择机器人", "warn")
             self._set_map_tool("view")
             return None
 
@@ -177,7 +222,7 @@ class LiveNavOpsMixin:
             self.map2d.update()
             return None
 
-        rx, ry, ryaw = self.state.stage_pose_to_ros(x, y, yaw)
+        rx, ry, ryaw = self.state.stage_pose_to_ros(x, y, yaw, target_id=tid)
         self._set_map_tool("view")
         return run_in_background(
             lambda: self.state.http_rpc.send_nav_goal(ip, rx, ry, ryaw),

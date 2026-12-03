@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import os
 import shlex
+import signal
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -24,10 +26,22 @@ ShellFn = Callable[[str, float], Tuple[int, str, str]]
 
 
 def _default_shell(cmd: str, timeout_s: float) -> Tuple[int, str, str]:
+    kwargs: Dict[str, Any] = {"shell": True, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
     try:
-        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout_s, check=False)
-        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+        out, err = proc.communicate(timeout=timeout_s)
+        return int(proc.returncode or 0), (out or "").strip(), (err or "").strip()
     except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+        else:
+            proc.kill()
+        proc.communicate()
         return 124, "", f"nmcli 命令超时 ({timeout_s:.1f}s)"
     except OSError as ex:
         return 127, "", f"nmcli 调用失败: {ex}"
@@ -133,9 +147,12 @@ class LoraWifiAgent:
         if self._bridge is not None:
             return self._bridge.wifi_status(ifname=ifname)
         q_if = shlex.quote(ifname)
-        rc, out, err_s = self._shell(
-            f"nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}", 10.0,
+        cmd = (
+            f"nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if} && "
+            f'(nmcli --mode tabular --colors no -t --escape yes -f IN-USE,FREQ,SIGNAL device wifi list ifname {q_if} --rescan no 2>/dev/null | '
+            f'awk -F: \'$1=="*"{{print "WIFI.ACTIVE_FREQ:" $2; print "WIFI.ACTIVE_SIGNAL:" $3; exit}}\' || true)'
         )
+        rc, out, err_s = self._shell(cmd, 10.0)
         state = parse_device_state(out)
         wired_items, _ = self._read_wired_context()
         profiles = self._read_saved_profiles()
