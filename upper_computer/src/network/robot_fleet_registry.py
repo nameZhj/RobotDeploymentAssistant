@@ -116,6 +116,14 @@ class RobotFleetRegistry:
         with self._lock:
             return [dict(r) for r in self._robots]
 
+    def list_robots(self, selected_only: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            if not selected_only or not self._selected or "ALL" in self._selected:
+                return [dict(r) for r in self._robots]
+            sel = set(self._selected)
+            chosen = [dict(r) for r in self._robots if r.get("id") in sel]
+            return chosen or [dict(r) for r in self._robots]
+
     def get_selected(self) -> List[str]:
         with self._lock:
             return list(self._selected)
@@ -272,7 +280,7 @@ class RobotFleetRegistry:
         if not full_ip_map:
             return 0
         with db.session() as conn:
-            return _apply_ip_map_to_conn(conn, full_ip_map)
+            return _apply_ip_map_to_conn(conn, full_ip_map, insert_when_nonempty=True)
 
 
 _REGISTRY_LOCK = threading.Lock()

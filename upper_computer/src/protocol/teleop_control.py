@@ -65,8 +65,16 @@ def parse_teleop_command(command_str: str) -> Tuple[str, List[str]]:
     return parts[0], parts[1:]
 
 
-def normalize_qt_key(key_code: int, text: str = "") -> str:
-    """Convert Qt key code/text into canonical key token matching Web Console homepage bindings."""
+_VK_TO_TOKEN: Dict[int, str] = {
+    0x20: "Space", 0x31: "1", 0x32: "2", 0x41: "a", 0x44: "d", 0x45: "e", 0x51: "q", 0x53: "s", 0x57: "w",
+}
+_SCANCODE_TO_TOKEN: Dict[int, str] = {
+    0x39: "Space", 0x02: "1", 0x03: "2", 0x10: "q", 0x11: "w", 0x12: "e", 0x1E: "a", 0x1F: "s", 0x20: "d",
+}
+
+
+def normalize_qt_key(key_code: int, text: str = "", native_vk: int = 0, native_scan_code: int = 0) -> str:
+    """Convert Qt key code/text/native physical codes into canonical key token matching Web Console homepage bindings."""
     if key_code == 0x20 or text == " ":
         return "Space"
     if 65 <= key_code <= 90:
@@ -76,6 +84,10 @@ def normalize_qt_key(key_code: int, text: str = "") -> str:
     t = (text or "").strip()
     if t in TELEOP_ONE_SHOT_KEYS or t in TELEOP_TRANSLATION_KEYS or t in TELEOP_ROTATION_KEYS:
         return t.lower() if len(t) == 1 and t.isalpha() else t
+    if native_vk in _VK_TO_TOKEN:
+        return _VK_TO_TOKEN[native_vk]
+    if native_scan_code in _SCANCODE_TO_TOKEN:
+        return _SCANCODE_TO_TOKEN[native_scan_code]
     return ""
 
 

@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent, Subscription
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.common.unified_teleop_controller import (
@@ -59,6 +60,8 @@ class TeleopWaypointPanel(QWidget):
         self.hide()
 
     def _cleanup_panel(self, _=None) -> None:
+        if (gt := getattr(self.state, "global_teleop", None)) is not None:
+            gt.unregister_pad_buttons(self._pad_buttons)
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)
         if self._pose_sub is not None:
@@ -124,7 +127,20 @@ class TeleopWaypointPanel(QWidget):
 
     def reload_targets(self) -> None:
         cur = self.target_sel.current_data()
-        items = [(f"机器人 {t.target_id}", (str(t.target_id or "A").upper(), t.robot_ip.strip())) for t in self.state.tracks if getattr(t, "robot_ip", "").strip()]
+        reg = get_fleet_registry()
+        reg_ips = reg.get_ip_map()
+        seen, items = set(), []
+        for t in self.state.tracks:
+            tid = str(getattr(t, "target_id", "") or "").strip().upper()
+            ip = reg_ips.get(tid) or str(getattr(t, "robot_ip", "") or "").strip()
+            if tid and ip and tid not in seen:
+                seen.add(tid)
+                items.append((f"机器人 {tid}", (tid, ip)))
+        for r in reg.get_robots():
+            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+            if tid and ip and tid not in seen:
+                seen.add(tid)
+                items.append((f"机器人 {tid}", (tid, ip)))
         self.target_sel.blockSignals(True); self.target_sel.clear()
         for label, data in (items or [("未配置机器人", ("A", ""))]):
             self.target_sel.addItem(label, data)
@@ -157,6 +173,7 @@ class TeleopWaypointPanel(QWidget):
         gt = getattr(self.state, "global_teleop", None)
         if gt is not None:
             self._started_global_teleop = not gt.is_active()
+            gt.register_pad_buttons(self._pad_buttons, "accent")
             gt.set_preferred_target(tid, ip)
             gt.set_active(True, silent=True)
         elif (app := QApplication.instance()) is not None:
@@ -188,8 +205,11 @@ class TeleopWaypointPanel(QWidget):
         was_active = self._active or self.isVisible()
         self._active = False; self.teleop.release_all(send_stop=True)
         gt = getattr(self.state, "global_teleop", None)
-        if gt is not None and self._started_global_teleop:
-            gt.set_active(False, silent=True)
+        if gt is not None:
+            gt.unregister_pad_buttons(self._pad_buttons)
+            gt.clear_preferred_target()
+            if self._started_global_teleop:
+                gt.set_active(False, silent=True)
         self._started_global_teleop = False
         if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter)

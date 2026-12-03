@@ -151,6 +151,9 @@ class StudioAppShell(QMainWindow):
         self.titlebar.sceneMenuClicked.connect(lambda: self._invoke_hook("stage_size"))
         self.titlebar.teleopToggleRequested.connect(self.global_teleop.set_active)
         self.global_teleop.activeChanged.connect(self.titlebar.set_teleop_active)
+        self.global_teleop.activeChanged.connect(
+            lambda on: self._space_shortcut.setEnabled(not on) if getattr(self, "_space_shortcut", None) is not None else None
+        )
         self.titlebar.helpMenuClicked.connect(self._show_help_dialog)
         self.statusbar.initPointsClicked.connect(lambda: self._invoke_hook("init_points"))
 
@@ -188,6 +191,7 @@ class StudioAppShell(QMainWindow):
         """
         self._subscribe_bus_events()
         self.state.bus.set_dispatcher(self._bus_bridge.submit)
+        self.global_teleop.rearm()
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
         self.live_pose_coordinator.start()
@@ -199,7 +203,7 @@ class StudioAppShell(QMainWindow):
 
     def _bind_shortcuts(self) -> None:
         sm = ShortcutManager(self)
-        sm.register("Space", self.playback.toggle_play)
+        self._space_shortcut = sm.register("Space", self.playback.toggle_play)
         sm.register("Ctrl+Z", lambda: self._run_undo(redo=False))
         sm.register("Ctrl+Y", lambda: self._run_undo(redo=True))
         sm.register("Ctrl+S", lambda: self._invoke_hook("save_all"))
@@ -264,7 +268,7 @@ class StudioAppShell(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
-        self.global_teleop.shutdown()
+        self.global_teleop.suspend_for_hide()
         self.status_monitor.stop()
         self.live_pose_coordinator.stop()
         self.playback.pause()
