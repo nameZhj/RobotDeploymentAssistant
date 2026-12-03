@@ -53,6 +53,8 @@ class TeleopQtBridge(UnifiedQtTeleopController):
             pad_buttons=pad_buttons,
             active_variant="primary",
             exit_nav_on_posture=False,
+            is_mapping_active=is_mapping_active,
+            use_shared_bridge=True,
             on_frame_sent=_on_sent,
             parent=parent,
         )

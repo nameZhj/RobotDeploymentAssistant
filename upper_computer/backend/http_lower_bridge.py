@@ -248,9 +248,31 @@ class HttpLowerBridge:
             "robots": results, "fleet": list(self._fleet_robots), "rebound": rebound,
         }
 
+    def _seed_registry_from_targets_map(
+        self, targets_map: Optional[Dict[str, Any]], target_str: str = "",
+    ) -> None:
+        if not targets_map or self.registry.get_robots():
+            return
+        robots: List[Dict[str, Any]] = []
+        for raw_id, meta in targets_map.items():
+            rid = str(raw_id or "").strip().upper()
+            if not rid or rid == "ALL" or not isinstance(meta, dict):
+                continue
+            ip = str(meta.get("ip", "") or "").strip()
+            if not ip:
+                continue
+            port = int(meta.get("port") or self.default_port)
+            robots.append({"id": rid, "ip": ip, "port": port})
+        if not robots:
+            return
+        raw_sel = [t.strip().upper() for t in (target_str or "").split(",") if t.strip() and t.strip().upper() != "ALL"]
+        valid_ids = {r["id"] for r in robots}
+        selected = [s for s in raw_sel if s in valid_ids] or [r["id"] for r in robots]
+        self.registry.save_fleet(robots, selected, sync_studio_db=True)
+
     def send_command(
         self, target: str, raw_command: str, robot_ip: str = "", port: Optional[int] = None, exit_nav: bool = False,
-        teleop_meta: Optional[Dict[str, Any]] = None,
+        teleop_meta: Optional[Dict[str, Any]] = None, timeout_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         ip, use_port = self.resolve_endpoint(target, robot_ip, port)
         if not ip:
@@ -258,7 +280,10 @@ class HttpLowerBridge:
         parts = [p.strip() for p in (raw_command or "").split(",") if p.strip()]
         cmd = parts[0] if parts else raw_command
         params = parts[1:] if len(parts) > 1 else []
-        resp = self.client.send_command(ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav), teleop_meta=teleop_meta)
+        resp = self.client.send_command(
+            ip, target, cmd, params, port=use_port, exit_nav=bool(exit_nav),
+            timeout_override=timeout_override, teleop_meta=teleop_meta,
+        )
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "endpoint": resp.endpoint, "target": target, "robot_ip": ip, "port": use_port,
@@ -274,14 +299,16 @@ class HttpLowerBridge:
         targets_map: Optional[Dict[str, Any]] = None,
         exit_nav: bool = False,
         teleop_meta: Optional[Dict[str, Any]] = None,
+        timeout_override: Optional[float] = None,
     ) -> Dict[str, Any]:
+        tmap = targets_map or {}
+        self._seed_registry_from_targets_map(tmap, target_str)
         targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip()]
         if not targets or targets == ["ALL"]:
             targets = [r["id"] for r in self._fleet_robots] or (["A"] if robot_ip or self.active_robot_ip else [])
         if not targets:
             return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何机器人"}
 
-        tmap = targets_map or {}
         reg_map = self._reg_robots_map()
 
         def _send_one(tgt: str, use_backend_only: bool = False) -> Dict[str, Any]:
@@ -292,7 +319,10 @@ class HttpLowerBridge:
             )
             if not ip:
                 return {"ok": False, "success": False, "http_used": True, "target": tgt, "robot_ip": "", "port": p, "msg": f"机器人 [{tgt}] 未配置设备地址"}
-            return self.send_command(tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav), teleop_meta=teleop_meta)
+            return self.send_command(
+                tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav),
+                teleop_meta=teleop_meta, timeout_override=timeout_override,
+            )
 
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
             receipts = list(pool.map(lambda t: _send_one(t, False), targets))
@@ -539,8 +569,10 @@ class HttpLowerBridge:
     def send_stop(
         self, target: str = "", emergency: bool = False, robot_ip: str = "", port: Optional[int] = None,
         targets_map: Optional[Dict[str, Any]] = None, teleop_meta: Optional[Dict[str, Any]] = None,
+        timeout_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         tmap = targets_map or {}
+        self._seed_registry_from_targets_map(tmap, target)
         raw_tgt = (target or "").strip().upper()
         reg_map = self._reg_robots_map()
         if ("," in raw_tgt) or raw_tgt == "ALL" or len(tmap) > 1:
@@ -554,7 +586,10 @@ class HttpLowerBridge:
                 ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
                 if not ip:
                     return {"target": tgt, "ok": False, "success": False, "http_used": True, "msg": f"机器人 [{tgt}] 未配置设备地址"}
-                res = self.send_stop(tgt, emergency=emergency, robot_ip=ip, port=use_port, teleop_meta=teleop_meta)
+                res = self.send_stop(
+                    tgt, emergency=emergency, robot_ip=ip, port=use_port,
+                    teleop_meta=teleop_meta, timeout_override=timeout_override,
+                )
                 return {"target": tgt, **res}
 
             with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
@@ -570,7 +605,9 @@ class HttpLowerBridge:
         ip, use_port = self._resolve_target_from_map(raw_tgt, tmap, robot_ip, port, reg_map)
         if not ip:
             return {"ok": False, "success": False, "http_used": True, "msg": f"机器人 [{target or '?'}] 未配置设备地址", "fleet": list(self._fleet_robots)}
-        resp = self.client.send_stop(ip, emergency=emergency, port=use_port, teleop_meta=teleop_meta)
+        resp = self.client.send_stop(
+            ip, emergency=emergency, port=use_port, timeout_override=timeout_override, teleop_meta=teleop_meta,
+        )
         return {
             "ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code,
             "data": resp.data, "msg": resp.message, "fleet": list(self._fleet_robots),

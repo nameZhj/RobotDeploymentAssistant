@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.core.event_bus import StudioEvent
-from src.network.robot_fleet_registry import get_fleet_registry
+from src.protocol.teleop_bridge import resolve_teleop_targets
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.unified_teleop_controller import (
     UnifiedQtTeleopController,
@@ -34,8 +34,11 @@ class GlobalTeleopManager(QObject):
         self.controller = UnifiedQtTeleopController(
             http_client=state.http_rpc,
             target_resolver=self._resolve_target,
+            target_bundle_resolver=self._resolve_bundle,
             is_active=self.is_active,
-            exit_nav_on_posture=False,
+            is_mapping_active=lambda: bool(self.state.slam_client.state.active),
+            exit_nav_on_posture=True,
+            use_shared_bridge=True,
             on_frame_sent=self._on_frame_sent,
             parent=self,
         )
@@ -52,42 +55,61 @@ class GlobalTeleopManager(QObject):
     def _on_frame_sent(self, frame: str) -> None:
         self.state.slam_client.state.last_frame_sent = frame
 
-    def _resolve_target(self) -> Tuple[str, str]:
+    def _resolve_bundle(self) -> Tuple[str, str, Dict[str, Any]]:
         sc = self.state.slam_client.state
-        if getattr(sc, "active", False) and str(getattr(sc, "robot_ip", "") or "").strip():
-            return str(sc.target_id or "A").upper(), str(sc.robot_ip).strip()
-        if self._preferred_ip:
-            return (self._preferred_tid or "A").upper(), self._preferred_ip
-        for tr in self.state.tracks:
-            ip = str(getattr(tr, "robot_ip", "") or "").strip()
-            if ip:
-                return str(getattr(tr, "target_id", "A") or "A").upper(), ip
-        try:
-            for item in get_fleet_registry().list_robots(selected_only=True):
-                ip = str(item.get("ip") or "").strip()
-                if ip:
-                    return str(item.get("id") or "A").upper(), ip
-        except Exception:
-            pass
-        return "A", ""
+        return resolve_teleop_targets(
+            preferred_tid=self._preferred_tid,
+            preferred_ip=self._preferred_ip,
+            mapping_active=bool(getattr(sc, "active", False)),
+            mapping_tid=str(getattr(sc, "target_id", "") or ""),
+            mapping_ip=str(getattr(sc, "robot_ip", "") or ""),
+            tracks=self.state.tracks,
+        )
+
+    def _resolve_target(self) -> Tuple[str, str]:
+        tstr, ip, _ = self._resolve_bundle()
+        return (tstr or "A"), ip
 
     def is_active(self) -> bool:
         return bool(self._active)
 
-    def set_preferred_target(self, target_id: str, robot_ip: str) -> None:
+    def set_preferred_target(self, target_id: str, robot_ip: str = "") -> None:
         self._preferred_tid = str(target_id or "A").strip().upper()
         self._preferred_ip = str(robot_ip or "").strip()
+
+    def clear_preferred_target(self) -> None:
+        self._preferred_tid = ""
+        self._preferred_ip = ""
+
+    def register_pad_buttons(self, buttons: Dict[str, Any], variant: str = "primary") -> None:
+        self.controller.attach_pad_buttons(buttons, variant=variant)
+
+    def unregister_pad_buttons(self, buttons: Dict[str, Any]) -> None:
+        self.controller.detach_pad_buttons(buttons)
+
+    def rearm(self) -> None:
+        """Re-arm controller pool and clear stale target overrides when reusing a closed Studio window."""
+        self.controller.rearm()
+        self.clear_preferred_target()
+        self._active = False
+        self.activeChanged.emit(False)
+        self.state.bus.publish(StudioEvent.GLOBAL_TELEOP_CHANGED, False)
+
+    def suspend_for_hide(self) -> None:
+        """Deactivate global teleop on window hide without permanently terminating its thread pool."""
+        self.set_active(False, silent=True)
 
     def set_active(self, active: bool, silent: bool = False) -> bool:
         want = bool(active)
         app = QApplication.instance()
         if want:
-            tid, ip = self._resolve_target()
-            if not ip:
+            self.controller.rearm()
+            tstr, ip, tmap = self._resolve_bundle()
+            if not ip and not tmap:
                 self._active = False
                 self.activeChanged.emit(False)
                 self.state.bus.publish(StudioEvent.GLOBAL_TELEOP_CHANGED, False)
-                self.state.notify("请先添加并配置机器人设备地址后再启动遥控", "warn")
+                self.state.notify("请先在主页或设备总览添加并配置机器人 IP 后再启动遥控", "warn")
                 return False
             already = self._active
             self._active = True
@@ -99,8 +121,9 @@ class GlobalTeleopManager(QObject):
                 self.activeChanged.emit(True)
                 self.state.bus.publish(StudioEvent.GLOBAL_TELEOP_CHANGED, True)
             if not silent and not already:
+                target_desc = tstr if "," in tstr else f"{tstr} @ {ip}"
                 self.state.notify(
-                    f"全局遥控已启动（目标: {tid}），当前可在任意界面使用 W/A/S/D/Q/E/空格/1/2 遥控",
+                    f"全局遥控已启动（目标: {target_desc}），可使用 W/A/S/D/Q/E/空格/1/2 遥控",
                     "ok",
                 )
             return True
@@ -120,9 +143,10 @@ class GlobalTeleopManager(QObject):
     def toggle(self) -> bool:
         return self.set_active(not self._active)
 
-    def handle_pad_press(self, tok: str) -> bool:
+    def handle_pad_press(self, tok: str, auto_activate: bool = False) -> bool:
         if not self._active:
-            return False
+            if not auto_activate or not self.set_active(True, silent=False):
+                return False
         clear_stray_input_focus()
         if tok == "Space":
             return self.controller.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)

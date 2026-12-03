@@ -1050,6 +1050,16 @@ const RobotControl = {
     });
   },
 
+  _resolveKeyToken(e) {
+    if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') return 'Space';
+    const raw = e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (raw && (this.TRANSLATION_KEYS[raw] || this.ROTATION_KEYS[raw] || this.ONE_SHOT_KEYS[raw])) return raw;
+    const codeMap = {
+      KeyW: 'w', KeyS: 's', KeyA: 'a', KeyD: 'd', KeyQ: 'q', KeyE: 'e', Digit1: '1', Digit2: '2'
+    };
+    return codeMap[e.code] || raw || '';
+  },
+
   bindKeyboardListeners() {
     document.addEventListener('keydown', (e) => {
       if (App.activeTab !== 'tab-robot-control') return;
@@ -1070,8 +1080,7 @@ const RobotControl = {
         }
       }
       if (e.ctrlKey || e.altKey || e.metaKey) return;
-      const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar';
-      const k = isSpace ? 'Space' : (e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key);
+      const k = this._resolveKeyToken(e);
       if (this.TRANSLATION_KEYS[k]) { e.preventDefault(); if (e.repeat) return; this.activeTranslationKeys.add(k); this.highlightBtn(k); this.startMovementTimerIfNeeded(); return; }
       if (this.ROTATION_KEYS[k]) { e.preventDefault(); if (e.repeat) return; this.activeRotationKeys.add(k); this.highlightBtn(k); this.startMovementTimerIfNeeded(); return; }
       if (this.ONE_SHOT_KEYS[k]) {
@@ -1091,8 +1100,7 @@ const RobotControl = {
       if (App.activeTab !== 'tab-robot-control') return;
       const activeEl = document.activeElement;
       if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
-      const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar';
-      const k = isSpace ? 'Space' : (e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key);
+      const k = this._resolveKeyToken(e);
       if (this.TRANSLATION_KEYS[k] || this.ROTATION_KEYS[k]) {
         e.preventDefault();
         this.activeTranslationKeys.delete(k);

@@ -129,9 +129,12 @@ class NavigationMapPage(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
-        if getattr(self.state, "global_teleop", None) is None:
+        gt = getattr(self.state, "global_teleop", None)
+        if gt is None:
             self.teleop_dock.release_all_teleop_keys(send_stop=True)
             if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
+        elif not self.teleop_dock.is_mapping_active():
+            gt.clear_preferred_target()
         if not self.teleop_dock.is_mapping_active(): self.live_worker.stop_stream()
 
     def _cleanup_page(self, _=None) -> None:

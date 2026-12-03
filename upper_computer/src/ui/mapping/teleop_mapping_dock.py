@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QWidg
 
 from src.core.event_bus import StudioEvent
 from src.domain.map_entities import PcdMapEntity
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_TEXT_2, FONT_MONO
@@ -53,13 +54,10 @@ class TeleopMappingDock(UPanel):
         row2 = QHBoxLayout()
         self.start_b = UButton("启动建图", variant="primary", size="sm", icon_name="play", parent=self.body_widget)
         self.cancel_b = UButton("取消建图", variant="danger", size="sm", parent=self.body_widget)
-        self.start_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.cancel_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.start_b.clicked.connect(self._on_start)
-        self.cancel_b.clicked.connect(self._on_cancel)
+        self.start_b.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.cancel_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.start_b.clicked.connect(self._on_start); self.cancel_b.clicked.connect(self._on_cancel)
         self.stop_b = self.cancel_b
-        row2.addWidget(self.start_b)
-        row2.addWidget(self.cancel_b)
+        row2.addWidget(self.start_b); row2.addWidget(self.cancel_b)
         self.body_layout.addLayout(row2)
 
         hint = QLabel("键盘遥控: W/S 前后 · A/D 左右 · Q/E 转向 · 空格急停 · 1站 2步", self.body_widget)
@@ -103,6 +101,8 @@ class TeleopMappingDock(UPanel):
         self.key_bridge = TeleopQtBridge(
             state, self.is_mapping_active, self.map_name_edit.hasFocus, self._pad_buttons, self,
         )
+        if (gt := getattr(state, "global_teleop", None)) is not None:
+            gt.register_pad_buttons(self._pad_buttons, "primary")
         self._sync_mapping_buttons(False)
 
     def _sync_mapping_buttons(self, active: bool) -> None:
@@ -123,12 +123,22 @@ class TeleopMappingDock(UPanel):
             self.targetChanged.emit(str(data[0]), str(data[1]))
 
     def refresh_targets(self) -> None:
-        self.target_sel.clear()
-        if not self.state.tracks:
-            self.target_sel.addItem("请先添加机器人轨道", None)
-            return
+        cur, reg = self.target_sel.current_data(), get_fleet_registry()
+        reg_ips, seen, entries = reg.get_ip_map(), set(), []
         for t in self.state.tracks:
-            self.target_sel.addItem(f"{t.name} [{t.target_id}]", (t.target_id, t.robot_ip))
+            tid = str(t.target_id or "").strip().upper()
+            if tid and tid not in seen:
+                seen.add(tid); entries.append((f"{t.name} [{tid}]", (tid, reg_ips.get(tid) or str(t.robot_ip or "").strip())))
+        for r in reg.get_robots():
+            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+            if tid and ip and tid not in seen:
+                seen.add(tid); entries.append((f"G1-{tid} [{tid}]", (tid, ip)))
+        self.target_sel.blockSignals(True); self.target_sel.clear()
+        for label, data in (entries or [("请先添加机器人轨道", None)]):
+            self.target_sel.addItem(label, data)
+        if cur:
+            self.target_sel.set_current_data(cur)
+        self.target_sel.blockSignals(False)
 
     def _clear_input_focus(self) -> None:
         self.map_name_edit.clearFocus(); self.target_sel.clearFocus()
@@ -170,21 +180,23 @@ class TeleopMappingDock(UPanel):
                 self.slamCloudUpdated.emit(pts, None)
         self.state.notify("已开启遥控建图" if ok else f"启动建图失败: {msg}", "ok" if ok else "warn")
 
-    def _on_estop_click(self) -> None:
+    def _trigger_pad_press(self, tok: str) -> None:
         self._clear_input_focus()
-        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
-            gt.handle_pad_press("Space"); return
+        if (gt := getattr(self.state, "global_teleop", None)) is not None:
+            data = self.target_sel.current_data()
+            if isinstance(data, tuple) and data[1] and not self.is_mapping_active():
+                gt.set_preferred_target(str(data[0]), str(data[1]))
+            gt.handle_pad_press(tok, auto_activate=True); return
         if not self.is_mapping_active():
             return self.state.notify("请先点击右上角「启动遥控」或「启动建图」", "warn")
-        self.key_bridge.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)
+        kc, ch = (0x20, " ") if tok == "Space" else (0, tok)
+        self.key_bridge.handle_key_press(kc, ch, is_repeat=False, bypass_focus_check=True)
+
+    def _on_estop_click(self) -> None:
+        self._trigger_pad_press("Space")
 
     def _on_pad_press(self, tok: str) -> None:
-        self._clear_input_focus()
-        if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
-            gt.handle_pad_press(tok); return
-        if not self.is_mapping_active():
-            return self.state.notify("请先点击右上角「启动遥控」或「启动建图」", "warn")
-        self.key_bridge.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
+        self._trigger_pad_press(tok)
 
     def _on_pad_release(self, tok: str) -> None:
         if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
@@ -223,14 +235,11 @@ class TeleopMappingDock(UPanel):
         rs = live.get("robot_state") if isinstance(live.get("robot_state"), dict) else {}
         faults = [f for f in (rs.get("active_faults") or []) if isinstance(f, dict)]
         if rs.get("safety_locked"):
-            self.status_badge.setText("安全锁定")
-            self.status_badge.set_tone("danger")
+            self.status_badge.setText("安全锁定"); self.status_badge.set_tone("danger")
         elif self.is_mapping_active():
-            self.status_badge.setText("建图中 (告警)" if faults else "建图中")
-            self.status_badge.set_tone("warn" if faults else "ok")
+            self.status_badge.setText("建图中 (告警)" if faults else "建图中"); self.status_badge.set_tone("warn" if faults else "ok")
         else:
-            self.status_badge.setText("未建图")
-            self.status_badge.set_tone("neutral")
+            self.status_badge.setText("未建图"); self.status_badge.set_tone("neutral")
         warn_s = " | 设备告警" if faults else ""
         self.pose_lbl.setText(f"当前位置: ({pose[0]:.2f}m, {pose[1]:.2f}m){warn_s}")
 
@@ -241,29 +250,21 @@ class TeleopMappingDock(UPanel):
             self.state.slam_client.state.target_id = str(data[0]).upper()
 
     def _on_cancel(self) -> Optional[TaskHandle]:
-        self._clear_input_focus()
-        self.release_all_teleop_keys(send_stop=False)
-        self._sync_target_if_missing()
+        self._clear_input_focus(); self.release_all_teleop_keys(send_stop=False); self._sync_target_if_missing()
         return run_in_background(
-            self.state.slam_client.cancel_mapping,
-            on_done=self._on_cancel_done,
+            self.state.slam_client.cancel_mapping, on_done=self._on_cancel_done,
             on_error=lambda err: (self._sync_mapping_buttons(self.is_mapping_active()), self.state.notify(f"取消建图失败: {err.splitlines()[0]}", "warn")),
-            busy_widgets=[self.cancel_b, self.start_b, self.save_b],
-            busy_text="正在取消建图并退出导航模式...",
-            notifier=self.state.notify,
-            button_labels={self.cancel_b: "取消中..."},
+            busy_widgets=[self.cancel_b, self.start_b, self.save_b], busy_text="正在取消建图并退出导航模式...",
+            notifier=self.state.notify, button_labels={self.cancel_b: "取消中..."},
         )
 
     def _on_stop(self) -> Optional[TaskHandle]:
         return self._on_cancel()
 
     def _on_cancel_done(self, payload: Tuple[bool, str]) -> None:
-        ok, msg = payload
-        self._clear_input_focus()
-        self.status_badge.setText("已取消·导航退出" if ok else "退出异常")
-        self.status_badge.set_tone("neutral" if ok else "warn")
-        self._sync_mapping_buttons(self.is_mapping_active())
-        self.mappingActiveChanged.emit(False)
+        ok, msg = payload; self._clear_input_focus()
+        self.status_badge.setText("已取消·导航退出" if ok else "退出异常"); self.status_badge.set_tone("neutral" if ok else "warn")
+        self._sync_mapping_buttons(self.is_mapping_active()); self.mappingActiveChanged.emit(False)
         self.state.notify(msg, "info" if ok else "warn")
 
     def save_and_register_map(self) -> Optional[TaskHandle]:

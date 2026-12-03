@@ -118,6 +118,8 @@ class StudioWindowManager:
                     self._window.switch_page(initial_page)
                 self._last_synced_ports = get_fleet_registry().get_port_map()
                 if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                    if self._window.isMinimized():
+                        self._window.showNormal()
                     self._window.show()
                     self._window.raise_()
                     self._window.activateWindow()
