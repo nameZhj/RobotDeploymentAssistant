@@ -35,6 +35,7 @@ def resolve_teleop_targets(
     mapping_ip: str = "",
     tracks: Any = None,
     mapping_exclusive: bool = False,
+    single_exclusive: bool = False,
 ) -> Tuple[str, str, Dict[str, Dict[str, Any]]]:
     """Resolve effective teleop targets and targets_map using Homepage's RobotFleetRegistry as source of truth."""
     reg = get_fleet_registry()
@@ -67,16 +68,21 @@ def resolve_teleop_targets(
                 return rid, rip, {rid: {"ip": rip, "port": def_port}}
         return "", "", {}
 
-    if preferred_tid:
-        ptid = preferred_tid.strip().upper()
-        reg_entry = reg_by_id.get(ptid)
-        if reg_entry is not None:
-            ip = str(reg_entry.get("ip") or "").strip()
-            return ptid, ip, {ptid: {"ip": ip, "port": int(reg_entry.get("port") or def_port)}}
-        tr_ep = _track_entry_for(ptid, tracks, def_port)
-        ip = tr_ep[0] if tr_ep else (preferred_ip or "").strip()
-        if ip:
-            return ptid, ip, {ptid: {"ip": ip, "port": tr_ep[1] if tr_ep else def_port}}
+    if preferred_tid or single_exclusive:
+        raw_ptid = str(preferred_tid or "").strip().upper()
+        ptid = raw_ptid.split(",", 1)[0].strip() if "," in raw_ptid else raw_ptid
+        if ptid and ptid != "ALL":
+            reg_entry = reg_by_id.get(ptid)
+            if reg_entry is not None:
+                ip = str(reg_entry.get("ip") or "").strip()
+                if ip:
+                    return ptid, ip, {ptid: {"ip": ip, "port": int(reg_entry.get("port") or def_port)}}
+            tr_ep = _track_entry_for(ptid, tracks, def_port)
+            ip = tr_ep[0] if tr_ep else (preferred_ip or "").strip()
+            if ip:
+                return ptid, ip, {ptid: {"ip": ip, "port": tr_ep[1] if tr_ep else def_port}}
+        if single_exclusive:
+            return "", "", {}
 
     selected = reg.get_selected()
     if not selected or "ALL" in selected:

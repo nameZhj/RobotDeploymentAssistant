@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.network.fleet_selection_store import get_fleet_selection_store
@@ -16,7 +16,6 @@ from src.services.host_cas_map_store import sanitize_map_id
 from src.services.multi_robot_map_switch import build_formation_preset_poses, get_map_switch_coordinator
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
-from src.ui.common.fleet_checkbox_bar import FleetSelectionCheckboxBar
 from src.ui.design_system.tokens import C_CARD, H_BTN_XS, LINE
 from src.ui.design_system.u_buttons import UButton
 from src.ui.design_system.u_dialog import show_confirm_dialog
@@ -32,14 +31,8 @@ class MapFleetOpsPanel(QFrame):
         self._last_switch_info: Optional[Dict[str, Any]] = None
         self.setStyleSheet(f"MapFleetOpsPanel {{ background: {C_CARD}; border-bottom: 1px solid {LINE}; }}")
 
-        vl = QVBoxLayout(self)
-        vl.setContentsMargins(8, 4, 8, 4)
-        vl.setSpacing(4)
-
-        self.fleet_bar = FleetSelectionCheckboxBar(self)
-        vl.addWidget(self.fleet_bar)
-
-        row = QHBoxLayout()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
         row.setSpacing(6)
         self.btn_distribute = UButton("下发地图", variant="default", size="xs", icon_name="upload", parent=self)
         self.btn_switch = UButton("多机切换地图", variant="primary", size="xs", icon_name="map", parent=self)
@@ -49,7 +42,6 @@ class MapFleetOpsPanel(QFrame):
             btn.setFixedHeight(H_BTN_XS)
             row.addWidget(btn)
         row.addStretch(1)
-        vl.addLayout(row)
 
         self.btn_distribute.clicked.connect(self._on_distribute)
         self.btn_switch.clicked.connect(self._on_preflight_switch)
@@ -57,7 +49,6 @@ class MapFleetOpsPanel(QFrame):
 
     def set_mapping_active(self, active: bool) -> None:
         enabled = not bool(active)
-        self.fleet_bar.set_locked(bool(active), "建图中已锁定")
         for btn in (self.btn_distribute, self.btn_switch, self.btn_reloc):
             btn.setEnabled(enabled)
 

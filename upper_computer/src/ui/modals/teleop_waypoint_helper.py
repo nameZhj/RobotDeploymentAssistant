@@ -6,19 +6,17 @@ from __future__ import annotations
 
 import math
 from typing import Any, Dict, Optional, Tuple
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent, Subscription
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
-from src.ui.common.unified_teleop_controller import (
-    UnifiedQtTeleopController,
-    UnifiedTeleopKeyFilter,
-    clear_stray_input_focus,
-)
-from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
+from src.ui.common.teleop_key_filter import _BLOCK_MODS, _is_text_input_widget
+from src.ui.common.unified_teleop_controller import UnifiedQtTeleopController, UnifiedTeleopKeyFilter, clear_stray_input_focus
+from src.ui.design_system.tokens import C_ACCENT, C_ACCENT_BRIGHT, C_CARD, C_ON_ACCENT, C_TEXT_2, FONT_MONO, LINE
 from src.ui.design_system.u_buttons import UButton
 from src.ui.design_system.u_inputs import USelect
 
@@ -29,6 +27,8 @@ class TeleopWaypointPanel(QWidget):
     livePoseChanged = Signal(object, str)
     markPointRequested = Signal(float, float, float)
     activeChanged = Signal(bool)
+    targetLocked = Signal(str)
+    _fleetChangedSignal = Signal()
 
     def __init__(self, state: StudioStateService, owner: QDialog, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -45,6 +45,7 @@ class TeleopWaypointPanel(QWidget):
         self.teleop = UnifiedQtTeleopController(
             http_client=state.http_rpc,
             target_resolver=lambda: (self._active_tid, self._active_ip),
+            target_bundle_resolver=lambda: (self._active_tid, self._active_ip, {self._active_tid: {"ip": self._active_ip}} if self._active_ip else {}),
             is_active=self.is_active,
             pad_buttons=self._pad_buttons,
             active_variant="accent",
@@ -56,17 +57,24 @@ class TeleopWaypointPanel(QWidget):
         self._key_filter = UnifiedTeleopKeyFilter(
             host_widget=self, teleop=self.teleop, is_teleop_active=self.is_active, modal_owner=owner, parent=owner,
         )
+        self._fleetChangedSignal.connect(self._on_fleet_changed, Qt.ConnectionType.QueuedConnection)
+        self._fleet_cb = lambda _s: self._emit_fleet_changed()
+        get_fleet_selection_store().subscribe(self._fleet_cb)
         self.destroyed.connect(self._cleanup_panel)
         self.hide()
 
+    def _emit_fleet_changed(self) -> None:
+        try: self._fleetChangedSignal.emit()
+        except RuntimeError: pass
+
     def _cleanup_panel(self, _=None) -> None:
+        get_fleet_selection_store().unsubscribe(self._fleet_cb)
         if (gt := getattr(self.state, "global_teleop", None)) is not None:
             gt.unregister_pad_buttons(self._pad_buttons)
         if (app := QApplication.instance()) is not None:
-            app.removeEventFilter(self._key_filter)
+            app.removeEventFilter(self); app.removeEventFilter(self._key_filter)
         if self._pose_sub is not None:
-            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback)
-            self._pose_sub = None
+            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback); self._pose_sub = None
         self.teleop.shutdown()
 
     @property
@@ -100,22 +108,24 @@ class TeleopWaypointPanel(QWidget):
         lay.addLayout(pad)
 
         act = QHBoxLayout(); act.setSpacing(6)
-        self.mark_btn = UButton("打点", variant="primary", size="sm", parent=self)
+        self.mark_btn = UButton("打点 (回车)", variant="primary", size="sm", tooltip="记录当前机器人位置为航点（快捷键：回车 Enter；需先获取定位）", parent=self)
         self.mark_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.mark_btn.setEnabled(False)
-        self.mark_btn.setToolTip("等待获取到当前机器人定位后即可打点"); self.mark_btn.clicked.connect(self._on_mark_clicked)
+        self.mark_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {C_ACCENT}; color: {C_ON_ACCENT}; border: 1px solid {C_ACCENT}; border-radius: 4px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: #3d87ff; border-color: {C_ACCENT_BRIGHT}; }} QPushButton:pressed {{ background-color: #1d64d8; }}"
+            "QPushButton:disabled { background-color: rgba(46, 123, 247, 0.35); color: rgba(255, 255, 255, 0.65); border: 1px solid rgba(46, 123, 247, 0.45); }"
+        )
+        self.mark_btn.clicked.connect(self._on_mark_clicked)
         self.exit_btn = UButton("退出遥控", variant="default", size="sm", parent=self)
         self.exit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.exit_btn.clicked.connect(self.stop_teleop)
-        act.addWidget(self.mark_btn, 2); act.addWidget(self.exit_btn, 1); lay.addLayout(act)
-        self.reload_targets()
+        act.addWidget(self.mark_btn, 2); act.addWidget(self.exit_btn, 1); lay.addLayout(act); self.reload_targets()
 
     def _on_pad_press(self, tok: str) -> None:
         clear_stray_input_focus()
         if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
             gt.handle_pad_press(tok); return
-        if tok == "Space":
-            self.teleop.handle_key_press(0x20, " ", is_repeat=False, bypass_focus_check=True)
-        else:
-            self.teleop.handle_key_press(0, tok, is_repeat=False, bypass_focus_check=True)
+        kc, ch = (0x20, " ") if tok == "Space" else (0, tok)
+        self.teleop.handle_key_press(kc, ch, is_repeat=False, bypass_focus_check=True)
 
     def _on_pad_release(self, tok: str) -> None:
         if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
@@ -127,30 +137,44 @@ class TeleopWaypointPanel(QWidget):
 
     def reload_targets(self) -> None:
         cur = self.target_sel.current_data()
-        reg = get_fleet_registry()
-        reg_ips = reg.get_ip_map()
+        prev_tid = str(cur[0] or "").strip().upper() if isinstance(cur, tuple) and len(cur) == 2 else ""
+        reg = get_fleet_registry(); reg.reload(); reg_ips = reg.get_ip_map()
         seen, items = set(), []
         for t in self.state.tracks:
             tid = str(getattr(t, "target_id", "") or "").strip().upper()
             ip = reg_ips.get(tid) or str(getattr(t, "robot_ip", "") or "").strip()
-            if tid and ip and tid not in seen:
-                seen.add(tid)
-                items.append((f"机器人 {tid}", (tid, ip)))
+            if tid and tid != "ALL" and "," not in tid and ip and tid not in seen:
+                seen.add(tid); items.append((f"单机: {tid}", (tid, ip)))
         for r in reg.get_robots():
             tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
-            if tid and ip and tid not in seen:
-                seen.add(tid)
-                items.append((f"机器人 {tid}", (tid, ip)))
+            if tid and tid != "ALL" and "," not in tid and ip and tid not in seen:
+                seen.add(tid); items.append((f"单机: {tid}", (tid, ip)))
         self.target_sel.blockSignals(True); self.target_sel.clear()
         for label, data in (items or [("未配置机器人", ("A", ""))]):
             self.target_sel.addItem(label, data)
-        if cur:
-            self.target_sel.set_current_data(cur)
+        if items:
+            sel_ids = get_fleet_selection_store().get_selected_ids()
+            idx = next((i for i, (_, (t, _)) in enumerate(items) if t == prev_tid), -1)
+            if idx < 0:
+                idx = next((i for i, (_, (t, _)) in enumerate(items) if t in sel_ids), 0)
+            self.target_sel.setCurrentIndex(idx)
         self.target_sel.blockSignals(False)
+
+    def _on_fleet_changed(self) -> None:
+        self.reload_targets()
+        if not self._active:
+            return
+        avail = {d[0]: d[1] for i in range(self.target_sel.count()) if isinstance(d := self.target_sel.itemData(i), tuple) and len(d) == 2 and d[1]}
+        if self._active_tid not in avail:
+            self.stop_teleop()
+            self.state.notify("当前遥控打点目标已从机群移除，已自动退出遥控打点", "warn")
 
     def _selected_target(self) -> Tuple[str, str]:
         d = self.target_sel.current_data()
         return (str(d[0] or "A").upper(), str(d[1] or "").strip()) if isinstance(d, tuple) and len(d) == 2 else ("A", "")
+
+    def selected_target(self) -> Tuple[str, str]:
+        return self._selected_target()
 
     def set_active(self, active: bool) -> bool:
         if active:
@@ -161,27 +185,44 @@ class TeleopWaypointPanel(QWidget):
     def start_teleop(self) -> bool:
         self.reload_targets()
         tid, ip = self._selected_target()
-        if not ip:
-            self.state.notify("请先添加并配置机器人连接", "warn"); self._active = False; self.activeChanged.emit(False); return False
+        if not tid or tid == "ALL" or "," in tid or not ip:
+            self.state.notify("请先添加并配置单台机器人连接", "warn"); self._active = False; self.activeChanged.emit(False); return False
         for fw in (self._owner.focusWidget(), QApplication.focusWidget()):
             if fw is not None:
                 fw.clearFocus()
         self.teleop.release_all(send_stop=False)
         self._active, self._active_tid, self._active_ip = True, tid, ip
         self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
-        self.show()
+        self.show(); self.targetLocked.emit(tid)
+        if (app := QApplication.instance()) is not None:
+            app.removeEventFilter(self); app.installEventFilter(self)
         gt = getattr(self.state, "global_teleop", None)
         if gt is not None:
             self._started_global_teleop = not gt.is_active()
             gt.register_pad_buttons(self._pad_buttons, "accent")
-            gt.set_preferred_target(tid, ip)
-            gt.set_active(True, silent=True)
+            gt.set_single_robot_lock(True, tid, ip); gt.set_active(True, silent=True)
         elif (app := QApplication.instance()) is not None:
             app.removeEventFilter(self._key_filter); app.installEventFilter(self._key_filter)
         if self._pose_sub is None:
             self._pose_sub = self.state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, self._on_bus_pose_updated)
         run_in_background(lambda: self._prepare_teleop_and_loc(ip), on_done=self._on_gait_ready)
+        self.state.notify(f"遥控打点已锁定单机 [{tid}]（严格单机控制，不影响首页勾选）", "info")
         self.activeChanged.emit(True)
+        return True
+
+    def eventFilter(self, _obj: Any, event: Any) -> bool:
+        if not self._active or not self._owner.isVisible():
+            return False
+        et = event.type()
+        if et not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) or event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or (event.modifiers() & _BLOCK_MODS):
+            return False
+        if not self._owner.isActiveWindow() or QApplication.activeModalWidget() not in (None, self._owner) or _is_text_input_widget(QApplication.focusWidget()):
+            return False
+        if et == QEvent.Type.ShortcutOverride:
+            event.accept(); return True
+        if not event.isAutoRepeat():
+            if self._latest_pose is not None: self._on_mark_clicked()
+            else: self.state.notify("正在获取机器人定位，暂不可打点", "warn")
         return True
 
     def _apply_stage_pose(self, pose_t: Optional[Tuple[float, float, float]]) -> None:
@@ -206,34 +247,31 @@ class TeleopWaypointPanel(QWidget):
         self._active = False; self.teleop.release_all(send_stop=True)
         gt = getattr(self.state, "global_teleop", None)
         if gt is not None:
-            gt.unregister_pad_buttons(self._pad_buttons)
-            gt.clear_preferred_target()
-            if self._started_global_teleop:
-                gt.set_active(False, silent=True)
+            if gt.is_active(): gt.release_all(send_stop=True)
+            gt.unregister_pad_buttons(self._pad_buttons); gt.set_single_robot_lock(False)
+            if self._started_global_teleop: gt.set_active(False, silent=True)
         self._started_global_teleop = False
         if (app := QApplication.instance()) is not None:
-            app.removeEventFilter(self._key_filter)
+            app.removeEventFilter(self); app.removeEventFilter(self._key_filter)
         if self._pose_sub is not None:
-            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback)
-            self._pose_sub = None
+            self.state.bus.unsubscribe(self._pose_sub.topic, self._pose_sub.callback); self._pose_sub = None
         self._latest_pose = self._latest_leveled_z = None
         self.mark_btn.setEnabled(False); self.pose_lbl.setText("位置获取中..."); self.hide()
-        self.livePoseChanged.emit(None, "")
-        if was_active:
-            self.activeChanged.emit(False)
+        self.targetLocked.emit(""); self.livePoseChanged.emit(None, "")
+        if was_active: self.activeChanged.emit(False)
 
     def _on_target_changed(self, _idx: int) -> None:
         if not self._active:
             return
+        gt = getattr(self.state, "global_teleop", None)
+        if gt is not None and gt.is_active(): gt.release_all(send_stop=True)
         self.teleop.release_all(send_stop=True)
         tid, ip = self._selected_target()
-        if not ip:
-            self.stop_teleop()
-            return
+        if not tid or tid == "ALL" or "," in tid or not ip:
+            self.stop_teleop(); return
         self._active_tid, self._active_ip = tid, ip
-        if (gt := getattr(self.state, "global_teleop", None)) is not None:
-            gt.set_preferred_target(tid, ip)
-        self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
+        if gt is not None: gt.set_single_robot_lock(True, tid, ip)
+        self.targetLocked.emit(tid); self._apply_stage_pose(self.state.live_poses.get_stage_pose(tid))
         run_in_background(lambda: self._prepare_teleop_and_loc(ip), on_done=self._on_gait_ready)
 
     def _on_gait_ready(self, res: Any) -> None:
@@ -241,17 +279,13 @@ class TeleopWaypointPanel(QWidget):
             self.state.notify("定位或步态未就绪，请检查机器人状态", "warn")
 
     def _on_bus_pose_updated(self, payload: Any) -> None:
-        if not self._active:
+        if not self._active or (payload and str(payload).upper() != self._active_tid):
             return
-        if payload and str(payload).upper() != self._active_tid:
-            return
-        pose_t = self.state.live_poses.get_stage_pose(self._active_tid)
-        if pose_t is not None:
+        if (pose_t := self.state.live_poses.get_stage_pose(self._active_tid)) is not None:
             self._apply_stage_pose(pose_t)
 
     def _on_mark_clicked(self) -> None:
-        if self._latest_pose is not None:
-            self.markPointRequested.emit(*self._latest_pose)
+        if self._latest_pose is not None: self.markPointRequested.emit(*self._latest_pose)
 
     def handle_key_press(self, key_token: str, is_repeat: bool = False) -> bool:
         kc = 0x20 if key_token == "Space" else 0
@@ -261,5 +295,4 @@ class TeleopWaypointPanel(QWidget):
         kc = 0x20 if key_token == "Space" else 0
         return self.teleop.handle_key_release(kc, " " if kc else key_token, is_repeat=is_repeat, bypass_focus_check=True)
 
-    def release_all_keys(self) -> None:
-        self.teleop.release_all(send_stop=True)
+    def release_all_keys(self) -> None: self.teleop.release_all(send_stop=True)

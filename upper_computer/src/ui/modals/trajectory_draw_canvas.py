@@ -59,7 +59,7 @@ class TrajectoryDrawCanvas(QWidget):
         self._stroke_pts: List[Tuple[float, float]] = []
         self._preview_pts = []
         self.live_robot_pose: Optional[Tuple[float, float, float]] = None
-        self.live_robot_label: str = ""
+        self.live_robot_label: str = ""; self._only_target_id: Optional[str] = None
         self._live_robot_poses: Dict[str, Tuple[float, float, float]] = dict(state.live_poses.get_all_stage_poses())
         self._grid_img: Optional[QImage] = None
         self._sync_active_map()
@@ -88,31 +88,24 @@ class TrajectoryDrawCanvas(QWidget):
             self.state.bus.unsubscribe(sub.topic, sub.callback)
         self._bus_subs.clear()
 
-    def set_tool(self, mode: str) -> None:
-        self.tool_mode = mode
+    def set_tool(self, mode: str) -> None: self.tool_mode = mode
 
     def set_live_robot_pose(self, pose: Optional[Tuple[float, float, float]], label: str = "") -> None:
-        self.live_robot_pose = pose
-        self.live_robot_label = label
-        self.update()
+        self.live_robot_pose, self.live_robot_label = pose, label; self.update()
+
+    def set_teleop_target_filter(self, target_id: Optional[str]) -> None:
+        self._only_target_id = str(target_id or "").strip().upper() or None; self.update()
 
     def append_waypoint(self, x: float, y: float, yaw: float, leveled_z: Optional[float] = None) -> int:
         self.traj.control_points.append(ControlPoint2D(round(float(x), 3), round(float(y), 3), round(float(yaw), 4), None if leveled_z is None else round(float(leveled_z), 4)))
         idx = len(self.traj.control_points) - 1
-        self.selected_idx = idx
-        self.traj.end_yaw = self.traj.control_points[idx].yaw
-        self.traj.end_turn = True
-        self.refresh_preview()
-        self.pointsChanged.emit()
-        self.pointSelected.emit(idx)
+        self.selected_idx, self.traj.end_yaw, self.traj.end_turn = idx, self.traj.control_points[idx].yaw, True
+        self.refresh_preview(); self.pointsChanged.emit(); self.pointSelected.emit(idx)
         return idx
 
     def clear_points(self) -> None:
-        self.traj.control_points.clear()
-        self.selected_idx = None
-        self.refresh_preview()
-        self.pointsChanged.emit()
-        self.pointSelected.emit(-1)
+        self.traj.control_points.clear(); self.selected_idx = None
+        self.refresh_preview(); self.pointsChanged.emit(); self.pointSelected.emit(-1)
 
     def undo_point(self) -> None:
         if self.traj.control_points:
@@ -160,8 +153,7 @@ class TrajectoryDrawCanvas(QWidget):
         return (cp.x + _HEADING_LEN_M * math.cos(cp.yaw), cp.y + _HEADING_LEN_M * math.sin(cp.yaw))
 
     def paintEvent(self, _e) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         origin = self._origin_px()
         paint_grid_and_stage(
             p, self.width(), self.height(), origin, self.ppm,
@@ -202,12 +194,18 @@ class TrajectoryDrawCanvas(QWidget):
             p.drawText(int(sc.x() + 10), int(sc.y() - 5), f"P{idx + 1} ({math.degrees(cp.yaw):.0f}°)" if is_sel else f"P{idx + 1}")
         draw_robots: List[Tuple[Tuple[float, float, float], str]] = []
         active_tid = self.live_robot_label.replace("实机", "").strip().upper() if self.live_robot_label else ""
-        for tid, lpose in self._live_robot_poses.items():
-            if self.live_robot_pose is not None and (tid.upper() == active_tid or len(self._live_robot_poses) == 1):
-                continue
-            draw_robots.append((lpose, f"{tid}·实机"))
-        if self.live_robot_pose is not None:
-            draw_robots.append((self.live_robot_pose, self.live_robot_label or "实机"))
+        if self._only_target_id:
+            if self.live_robot_pose is not None:
+                draw_robots.append((self.live_robot_pose, self.live_robot_label or f"实机 {self._only_target_id}"))
+            elif (only_pose := self._live_robot_poses.get(self._only_target_id)) is not None:
+                draw_robots.append((only_pose, f"{self._only_target_id}·实机"))
+        else:
+            for tid, lpose in self._live_robot_poses.items():
+                if self.live_robot_pose is not None and (tid.upper() == active_tid or len(self._live_robot_poses) == 1):
+                    continue
+                draw_robots.append((lpose, f"{tid}·实机"))
+            if self.live_robot_pose is not None:
+                draw_robots.append((self.live_robot_pose, self.live_robot_label or "实机"))
         rad_px = robot_marker_radius_px(self.ppm)
         ring_r = rad_px + max(2.0, min(5.0, rad_px * 0.32))
         for (rx, ry, ryaw), lbl in draw_robots:

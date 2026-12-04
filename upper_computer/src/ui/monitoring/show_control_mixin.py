@@ -10,7 +10,7 @@ from src.core.event_bus import StudioEvent
 from src.network.fleet_selection_store import get_fleet_selection_store
 from src.protocol.receipt_bus import get_receipt_bus
 from src.protocol.robot_http_client import RobotHttpResponse
-from src.protocol.teleop_bridge import dispatch_global_estop_all
+from src.protocol.teleop_bridge import dispatch_clear_estop_all, dispatch_global_estop_all
 from src.protocol.timeline_lrmp_compiler import TimelineLrmpCompiler
 from src.services.show_readiness_gate import evaluate_show_readiness
 from src.ui.common.async_task import TaskHandle, run_in_background
@@ -23,9 +23,6 @@ class ShowControlMixin:
         self._show_state = state
         is_running = state in ("running", "paused")
         self.state.is_show_running = is_running
-        fleet_bar = getattr(self, "fleet_bar", None)
-        if fleet_bar is not None:
-            fleet_bar.set_locked(is_running, "演出进行中，已锁定机群选择")
         if state == "running":
             self.play_stop_b.setText("停止演出")
             self.play_stop_b.set_variant("default")
@@ -68,7 +65,6 @@ class ShowControlMixin:
     def _on_fleet_health(self, results: Dict[str, RobotHttpResponse]) -> None:
         ok_cnt = 0
         latest: Dict[str, Any] = {}
-        online_ids: set[str] = set()
         for tr in self.state.tracks:
             tid = tr.target_id.upper()
             resp = results.get(tid)
@@ -76,7 +72,6 @@ class ShowControlMixin:
                 self._health_cache[tid] = "未配置"
             elif resp.ok:
                 ok_cnt += 1
-                online_ids.add(tid)
                 latest[tid] = resp.data if isinstance(resp.data, dict) else {}
                 ros_tag = "已定位" if resp.data.get("ros_master_reachable") else "待定位"
                 faults = [f for f in (resp.data.get("active_faults") or []) if isinstance(f, dict)]
@@ -96,9 +91,6 @@ class ShowControlMixin:
                     "robot_state": (resp.data if resp is not None and resp.ok and isinstance(resp.data, dict) else {}),
                 })
         self._latest_health = latest
-        fleet_bar = getattr(self, "fleet_bar", None)
-        if fleet_bar is not None:
-            fleet_bar.set_online_ids(online_ids)
         self.log_box.appendPlainText(f"[状态] 机群检测完成: {ok_cnt}/{len(self.state.tracks)} 台在线")
         self._refresh_table()
 
@@ -276,12 +268,16 @@ class ShowControlMixin:
         for tr in self.state.tracks:
             self.state.arbiter.apply_command(tr.target_id, "EMERGENCY")
         return run_in_background(
-            dispatch_global_estop_all,
-            on_done=self._on_emergency_done,
-            busy_widgets=[self.emg_b],
-            busy_text="正在向全部在线机器人下发全局急停...",
-            notifier=self.state.notify,
-            button_labels={self.emg_b: "急停中..."},
+            dispatch_global_estop_all, on_done=self._on_emergency_done,
+            busy_widgets=[self.emg_b], busy_text="正在向全部在线机器人下发全局急停...",
+            notifier=self.state.notify, button_labels={self.emg_b: "急停中..."},
+        )
+
+    def _cmd_clear_estop(self) -> Optional[TaskHandle]:
+        return run_in_background(
+            dispatch_clear_estop_all,
+            on_done=lambda p: (self.state.notify(f"复位急停：{p.get('ok_count', 0)}/{p.get('total_count', 0)} 台完成", "ok" if p.get("ok") else "danger"), self.refresh_fleet_health()),
+            busy_widgets=[self.clear_emg_b], busy_text="正在解除全部在线机器人急停锁定...", notifier=self.state.notify,
         )
 
     def _on_emergency_done(self, payload: Any) -> None:
