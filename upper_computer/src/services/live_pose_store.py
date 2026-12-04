@@ -216,6 +216,10 @@ class LiveRobotPoseStore:
                     rec.raw_pose = None; rec.needs_relocalization = bool(mark_needs_reloc); changed = True
         if changed: self._state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, None)
 
+    def get_online_target_ids(self) -> List[str]:
+        with self._lock:
+            return sorted(tid for tid, rec in self._records.items() if rec.online)
+
     def get_record(self, target_id: str) -> Optional[LiveRobotRecord]:
         with self._lock:
             rec = self._records.get(str(target_id or "A").upper())

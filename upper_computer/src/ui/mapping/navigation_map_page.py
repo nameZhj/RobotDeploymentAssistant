@@ -128,6 +128,7 @@ class NavigationMapPage(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if getattr(self.state, "global_teleop", None) is None and (app := QApplication.instance()) is not None: app.installEventFilter(self._key_filter)
+        self.teleop_dock.sync_default_online_target()
         self._sync_live_pose_views(); self.sync_active_robot_stream()
         if not self.state.live_poses.get_all_stage_poses(): self._ensure_live_loc_bg(self._active_robot_ip())
 

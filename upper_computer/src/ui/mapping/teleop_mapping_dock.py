@@ -6,23 +6,22 @@ from __future__ import annotations
 
 import threading
 from typing import Any, Callable, Dict, Optional, Tuple
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QWidget
 
 from src.core.event_bus import StudioEvent
 from src.domain.map_entities import PcdMapEntity
 from src.network.fleet_selection_store import get_fleet_selection_store
-from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
 from src.ui.design_system.tokens import C_TEXT_2, FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UButton
 from src.ui.design_system.u_inputs import USelect
 from src.ui.design_system.u_panels import UPanel
-from src.ui.mapping.nav_relocalize_helper import format_motion_state_cn
 from src.ui.mapping.pcd_remote_sync import resolve_unique_map_name, suggest_unique_map_name
 from src.ui.mapping.teleop_dock_helper import (
-    TeleopQtBridge, bind_fleet_targets_refresh, persist_slam_pcd_map, record_saved_map_cas_async, validate_mapping_start_prereqs,
+    TeleopQtBridge, bind_fleet_targets_refresh, build_mapping_target_entries, persist_slam_pcd_map,
+    pick_sole_online_tid, record_saved_map_cas_async, sync_mapping_target_combo, validate_mapping_start_prereqs,
 )
 
 
@@ -40,16 +39,19 @@ class TeleopMappingDock(UPanel):
         self.setFixedWidth(296)
         self.body_layout.setSpacing(8)
         self._teleop_lock, self._pad_buttons, self._raw_cloud_provider = threading.Lock(), {}, None
+        self._online_by_ip: Dict[str, bool] = {}
+        self._user_picked_target = self._auto_selecting = False
+        self._last_auto_sole_tid = ""
 
         row1 = QHBoxLayout()
-        self.target_sel = USelect([], self.body_widget)
-        self.target_sel.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.target_sel = USelect([], self.body_widget); self.target_sel.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.target_sel.currentIndexChanged.connect(self._on_target_changed)
         self.status_badge = UBadge("未建图", tone="neutral", parent=self.body_widget)
-        row1.addWidget(self.target_sel, 1)
-        row1.addWidget(self.status_badge)
+        row1.addWidget(self.target_sel, 1); row1.addWidget(self.status_badge)
         self.body_layout.addLayout(row1)
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.refresh_targets())
+        state.bus.subscribe(StudioEvent.GLOBAL_STATUS_UPDATED, self._on_global_status)
+        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self.sync_default_online_target())
         self._fleetChangedSignal.connect(self.refresh_targets, Qt.ConnectionType.QueuedConnection)
         bind_fleet_targets_refresh(self, self._fleetChangedSignal.emit)
         self.refresh_targets()
@@ -63,26 +65,21 @@ class TeleopMappingDock(UPanel):
         self.body_layout.addLayout(row2)
 
         hint = QLabel("键盘遥控: W/S 前后 · A/D 左右 · Q/E 转向 · 空格急停 · 1站 2步", self.body_widget)
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
+        hint.setWordWrap(True); hint.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
         self.body_layout.addWidget(hint)
 
-        pad = QGridLayout()
-        pad.setSpacing(6)
+        pad = QGridLayout(); pad.setSpacing(6)
         dirs = (
             (0, 0, "Q 左转", "q"), (0, 1, "W 前进", "w"), (0, 2, "E 右转", "e"),
-            (1, 0, "A 左移", "a"), (1, 1, "Space 急停", "Space"), (1, 2, "D 右移", "d"),
-            (2, 1, "S 后退", "s"),
+            (1, 0, "A 左移", "a"), (1, 1, "Space 急停", "Space"), (1, 2, "D 右移", "d"), (2, 1, "S 后退", "s"),
         )
         for r, c, label, tok in dirs:
             btn = UButton(label, variant="danger" if tok == "Space" else "default", size="sm", parent=self.body_widget)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self._pad_buttons[tok] = btn
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self._pad_buttons[tok] = btn
             if tok == "Space":
                 btn.clicked.connect(self._on_estop_click)
             else:
-                btn.pressed.connect(lambda t=tok: self._on_pad_press(t))
-                btn.released.connect(lambda t=tok: self._on_pad_release(t))
+                btn.pressed.connect(lambda t=tok: self._on_pad_press(t)); btn.released.connect(lambda t=tok: self._on_pad_release(t))
             pad.addWidget(btn, r, c)
         self.body_layout.addLayout(pad)
 
@@ -91,18 +88,12 @@ class TeleopMappingDock(UPanel):
         self.body_layout.addWidget(self.pose_lbl)
 
         self.map_name_edit = QLineEdit(suggest_unique_map_name(state), self.body_widget)
-        self.map_name_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.map_name_edit.returnPressed.connect(self.map_name_edit.clearFocus)
+        self.map_name_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.map_name_edit.returnPressed.connect(self.map_name_edit.clearFocus)
         self.save_b = UButton("保存建图", variant="primary", size="md", icon_name="save", parent=self.body_widget)
-        self.save_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.save_b.clicked.connect(self.save_and_register_map)
-        self.body_layout.addWidget(self.map_name_edit)
-        self.body_layout.addWidget(self.save_b)
-        self.body_layout.addStretch(1)
+        self.save_b.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.save_b.clicked.connect(self.save_and_register_map)
+        self.body_layout.addWidget(self.map_name_edit); self.body_layout.addWidget(self.save_b); self.body_layout.addStretch(1)
 
-        self.key_bridge = TeleopQtBridge(
-            state, self.is_mapping_active, self.map_name_edit.hasFocus, self._pad_buttons, self,
-        )
+        self.key_bridge = TeleopQtBridge(state, self.is_mapping_active, self.map_name_edit.hasFocus, self._pad_buttons, self)
         if (gt := getattr(state, "global_teleop", None)) is not None:
             gt.register_pad_buttons(self._pad_buttons, "primary")
         self._sync_mapping_buttons(False)
@@ -114,29 +105,51 @@ class TeleopMappingDock(UPanel):
     def is_mapping_active(self) -> bool: return bool(self.state.slam_client.state.active)
     def set_raw_cloud_provider(self, provider: Optional[Callable[[], Any]]) -> None: self._raw_cloud_provider = provider
 
+    def _on_global_status(self, payload: Any) -> None:
+        if isinstance(payload, dict) and (ip := str(payload.get("ip") or "").strip()) and "online" in payload:
+            self._online_by_ip[ip] = bool(payload["online"])
+            self.sync_default_online_target()
+
     def _on_target_changed(self) -> None:
+        if not self._auto_selecting: self._user_picked_target = True
         data = self.target_sel.current_data()
         if isinstance(data, tuple) and len(data) >= 2:
-            get_fleet_selection_store().set_mapping_robot_id(str(data[0]))
-            self.targetChanged.emit(str(data[0]), str(data[1]))
+            tid, ip = str(data[0] or "").strip().upper(), str(data[1] or "").strip()
+            if not self.is_mapping_active():
+                self.state.slam_client.state.target_id, self.state.slam_client.state.robot_ip = tid, ip
+                p = self.state.live_poses.get_stage_pose(tid)
+                self.pose_lbl.setText(f"当前位置: ({p[0]:.2f}m, {p[1]:.2f}m)" if p is not None else "当前位置: (0.00m, 0.00m)")
+            get_fleet_selection_store().set_mapping_robot_id(tid)
+            self.targetChanged.emit(tid, ip)
+        QTimer.singleShot(0, self.target_sel.clearFocus)
 
     def refresh_targets(self) -> None:
-        cur, reg = self.target_sel.current_data(), get_fleet_registry()
-        reg_ips, seen, entries = reg.get_ip_map(), set(), []
-        for t in self.state.tracks:
-            tid = str(t.target_id or "").strip().upper()
-            if tid and tid not in seen:
-                seen.add(tid); entries.append((f"{t.name} [{tid}]", (tid, reg_ips.get(tid) or str(t.robot_ip or "").strip())))
-        for r in reg.get_robots():
-            tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
-            if tid and ip and tid not in seen:
-                seen.add(tid); entries.append((f"G1-{tid} [{tid}]", (tid, ip)))
-        self.target_sel.blockSignals(True); self.target_sel.clear()
-        for label, data in (entries or [("请先添加机器人轨道", None)]):
-            self.target_sel.addItem(label, data)
-        if cur:
-            self.target_sel.set_current_data(cur)
-        self.target_sel.blockSignals(False)
+        if self.target_sel.view().isVisible(): return
+        prev = self.target_sel.current_data()
+        pref = get_fleet_selection_store().get_mapping_robot_id()
+        if sync_mapping_target_combo(self.target_sel, build_mapping_target_entries(self.state), preferred_tid=pref):
+            cur = self.target_sel.current_data()
+            if isinstance(cur, tuple) and cur != prev and not self.is_mapping_active():
+                self.targetChanged.emit(str(cur[0]), str(cur[1]))
+        self.sync_default_online_target()
+
+    def sync_default_online_target(self) -> None:
+        if self.is_mapping_active() or self.target_sel.view().isVisible(): return
+        sole = pick_sole_online_tid(self.target_sel, self.state.live_poses, self._online_by_ip)
+        if not sole: return
+        cur = self.target_sel.current_data()
+        cur_tid = str(cur[0]).strip().upper() if isinstance(cur, tuple) and cur else ""
+        if cur_tid == sole: self._last_auto_sole_tid = sole; return
+        cur_ip = str(cur[1]).strip() if isinstance(cur, tuple) and len(cur) >= 2 else ""
+        cur_on = bool(self._online_by_ip[cur_ip]) if (cur_ip and cur_ip in self._online_by_ip) else (cur_tid in set(self.state.live_poses.get_online_target_ids()))
+        if self._user_picked_target and (cur_on or sole == self._last_auto_sole_tid): return
+        for idx in range(self.target_sel.count()):
+            d = self.target_sel.itemData(idx)
+            if isinstance(d, tuple) and d and str(d[0]).strip().upper() == sole:
+                self._auto_selecting = True; self._last_auto_sole_tid = sole
+                try: self.target_sel.setCurrentIndex(idx)
+                finally: self._auto_selecting = False
+                return
 
     def _clear_input_focus(self) -> None:
         self.map_name_edit.clearFocus(); self.target_sel.clearFocus()
@@ -191,11 +204,8 @@ class TeleopMappingDock(UPanel):
         kc, ch = (0x20, " ") if tok == "Space" else (0, tok)
         self.key_bridge.handle_key_press(kc, ch, is_repeat=False, bypass_focus_check=True)
 
-    def _on_estop_click(self) -> None:
-        self._trigger_pad_press("Space")
-
-    def _on_pad_press(self, tok: str) -> None:
-        self._trigger_pad_press(tok)
+    def _on_estop_click(self) -> None: self._trigger_pad_press("Space")
+    def _on_pad_press(self, tok: str) -> None: self._trigger_pad_press(tok)
 
     def _on_pad_release(self, tok: str) -> None:
         if (gt := getattr(self.state, "global_teleop", None)) is not None and gt.is_active():
@@ -211,25 +221,10 @@ class TeleopMappingDock(UPanel):
     def release_all_teleop_keys(self, send_stop: bool = True) -> None:
         self.key_bridge.release_all(send_stop=send_stop)
 
-    def _step_move(self, sx: float, sy: float, sz: float) -> Optional[TaskHandle]:
-        """Backward-compatible discrete move helper delegating to G1 homepage commands."""
-        if sx == 0.0 and sy == 0.0 and sz == 0.0:
-            self.key_bridge.send_stop_async(emergency=False)
-            return None
-
-        def _move_bg():
-            with self._teleop_lock:
-                return self.state.slam_client.send_teleop_move(sx, sy, sz, duration_s=0.6)
-
-        return run_in_background(
-            _move_bg, on_done=lambda payload: self.state.notify(payload[1], "warn") if not payload[0] else None,
-        )
-
     def update_live_telemetry(self, live: Dict[str, Any]) -> None:
         p = live.get("pose")
         if isinstance(p, dict):
             self.state.slam_client.state.pose = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0)))
-        pts = int(live.get("point_count", self.state.slam_client.state.point_count) or 0)
         pose = self.state.slam_client.state.pose
         rs = live.get("robot_state") if isinstance(live.get("robot_state"), dict) else {}
         faults = [f for f in (rs.get("active_faults") or []) if isinstance(f, dict)]
@@ -257,8 +252,7 @@ class TeleopMappingDock(UPanel):
             notifier=self.state.notify, button_labels={self.cancel_b: "取消中..."},
         )
 
-    def _on_stop(self) -> Optional[TaskHandle]:
-        return self._on_cancel()
+    def _on_stop(self) -> Optional[TaskHandle]: return self._on_cancel()
 
     def _on_cancel_done(self, payload: Tuple[bool, str]) -> None:
         ok, msg = payload; self._clear_input_focus()

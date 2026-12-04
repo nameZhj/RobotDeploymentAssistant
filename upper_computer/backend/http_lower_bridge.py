@@ -853,16 +853,22 @@ class HttpLowerBridge:
         if not candidates:
             return "", self.default_port, {"ok": False, "online": False, "ip": "", "port": self.default_port, "msg": "未配置无线 Wi-Fi IP"}
 
-        first_res: Optional[tuple[str, int, Dict[str, Any]]] = None
-        for cand_ip, cand_port in candidates:
-            health = self.check_health(cand_ip, cand_port)
-            if first_res is None:
-                first_res = (cand_ip, cand_port, health)
+        if len(candidates) == 1:
+            c_ip, c_port = candidates[0]
+            h0 = self.check_health(c_ip, c_port)
+            if h0.get("online") and self.active_robot_ip != c_ip:
+                self.active_robot_ip = c_ip
+            return c_ip, c_port, h0
+
+        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+            health_list = list(pool.map(lambda item: self.check_health(item[0], item[1]), candidates))
+        for (cand_ip, cand_port), health in zip(candidates, health_list):
             if health.get("online"):
                 if self.active_robot_ip != cand_ip:
                     self.active_robot_ip = cand_ip
                 return cand_ip, cand_port, health
-        return first_res
+        c0_ip, c0_port = candidates[0]
+        return c0_ip, c0_port, health_list[0]
 
     def startup_check(self, robot_ip: str = "") -> Dict[str, Any]:
         ip, use_port, health = self.find_online_http_endpoint(preferred_ip=robot_ip)
