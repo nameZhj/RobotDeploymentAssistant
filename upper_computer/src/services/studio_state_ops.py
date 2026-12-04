@@ -37,21 +37,11 @@ def upsert_track_validated_op(svc: StudioStateService, track: TrackEntity) -> Tr
         dist = math.hypot(track.init_x - existing.init_x, track.init_y - existing.init_y)
         if dist < min_dist - 1e-6:
             raise ValueError(f"初始位置 ({track.init_x:.2f}, {track.init_y:.2f}) 与 [{existing.name}] 发生体积碰撞 (距离 {dist:.2f}m < 安全阈值 {min_dist:.2f}m)")
-    old_tid = ""
-    if track.id is not None:
-        with svc.db.session() as conn:
-            prev_row = conn.execute("SELECT target_id FROM tracks WHERE id=?", (track.id,)).fetchone()
-            old_tid = str(prev_row["target_id"] or "").strip().upper() if prev_row else ""
     saved = svc.scene_repo.upsert_track(track)
     try:
         if svc.db.db_path.resolve() == get_paths().db_path.resolve():
             reg = get_fleet_registry()
-            if old_tid and old_tid != saved.target_id:
-                carried_port = reg.get_port_map().get(old_tid) or next((r.get("port") for r in reg.get_robots() if r.get("id") == old_tid and r.get("port")), None)
-                reg.remove_endpoint(old_tid, sync_studio_db=False)
-                if saved.robot_ip:
-                    reg.upsert_endpoint(saved.target_id, saved.robot_ip, port=carried_port, sync_studio_db=False)
-            elif saved.robot_ip or saved.target_id in reg.get_ip_map():
+            if saved.robot_ip and saved.target_id not in reg.get_ip_map():
                 reg.upsert_endpoint(saved.target_id, saved.robot_ip, sync_studio_db=False)
     except OSError:
         pass
@@ -79,6 +69,9 @@ def delete_track_with_undo_op(svc: StudioStateService, track_id: int) -> Optiona
     def _undo() -> None:
         restored = copy.deepcopy(snap_track)
         restored.id = None
+        live_ip = get_fleet_registry().get_ip_map().get(restored.target_id.strip().upper(), "")
+        if live_ip:
+            restored.robot_ip = live_ip
         new_tr = svc.scene_repo.upsert_track(restored)
         holder["cur_track_id"] = new_tr.id or 0
         for blk in snap_blocks:

@@ -92,15 +92,16 @@ def sync_fleet_from_studio_track(target_id: str, robot_ip: str, fleet_file: Opti
 
 
 def sync_fleet_track_deletion(svc: Any, snap_track: Any, restore: bool) -> None:
-    """Sync SQLite track delete/undo back to the canonical homepage fleet registry."""
+    """Track deletions stay scoped to Studio timeline; undo only backfills missing endpoint."""
     from src.core.paths import get_paths
+    if not restore:
+        return
     try:
         if svc.db.db_path.resolve() != get_paths().db_path.resolve():
             return
         reg = get_fleet_registry()
-        if restore and (snap_track.robot_ip or snap_track.target_id in reg.get_ip_map()):
-            reg.upsert_endpoint(snap_track.target_id, snap_track.robot_ip, sync_studio_db=False)
-        elif not restore:
-            reg.remove_endpoint(snap_track.target_id, sync_studio_db=False)
+        tid = str(snap_track.target_id or "").strip().upper()
+        if tid and snap_track.robot_ip and tid not in reg.get_ip_map():
+            reg.upsert_endpoint(tid, snap_track.robot_ip, sync_studio_db=False)
     except OSError:
         pass
