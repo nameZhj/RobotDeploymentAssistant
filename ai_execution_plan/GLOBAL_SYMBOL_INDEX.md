@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (181 modules)
+## upper_computer (180 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -111,7 +111,6 @@ upper_computer/src/ui/choreography/track_lib_row.py | Trajectory Library row wid
 upper_computer/src/ui/common/__init__.py | Shared UI infrastructure: background task runner and 500ms-delayed blocking progress dialog keeping blocking I/O safe. | BackgroundTaskRunner, BusyProgressDialog, TaskHandle, get_task_runner, run_in_background, wait_for_all_tasks
 upper_computer/src/ui/common/async_task.py | Qt-friendly background runner executing blocking network/SSH/PCD work on QThreadPool with GUI-thread result delivery. | BackgroundTaskRunner, TaskHandle, get_task_runner, run_in_background, wait_for_all_tasks, reset_task_runner
 upper_computer/src/ui/common/busy_progress_dialog.py | Application-modal blocking progress dialog shown automatically when background robot/PCD operations exceed 500ms. | BusyProgressDialog
-upper_computer/src/ui/common/fleet_checkbox_bar.py | Compact multi-robot selection bar bidirectionally bound to GlobalFleetSelectionStore with show lock support. | FleetSelectionCheckboxBar
 upper_computer/src/ui/common/teleop_key_filter.py | Application-wide Qt key & focus event filter shared by global teleop, SLAM mapping, and waypoint helpers. | UnifiedTeleopKeyFilter, clear_stray_input_focus
 upper_computer/src/ui/common/unified_teleop_controller.py | Unified Qt 5Hz teleop controller & key filter matching homepage parallel non-blocking G1 HTTP command semantics. | UnifiedQtTeleopController, UnifiedTeleopKeyFilter, clear_stray_input_focus
 upper_computer/src/ui/design_system/__init__.py | Public exports for desktop v3 design system tokens, icons, QSS, and U* widget primitives. | build_ugc_v3_stylesheet, render_svg_icon, get_icon_pixmap, UButton, UIconButton, USegmented, UBadge, UHelpIcon, UInputNumber, UTimeInput, USearchInput, USelect, UPanel, UCollapsibleGroup, UTable, UEmpty, UDialog, UDrawer, UFloatBar

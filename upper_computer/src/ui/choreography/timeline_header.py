@@ -8,15 +8,13 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QWidget
 
 from src.core.event_bus import StudioEvent
-from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, H_BTN_XS, LINE
 from src.ui.design_system.u_buttons import UBadge, UButton
-from src.ui.design_system.u_inputs import USelect
 
 
 class TimelineHeader(QFrame):
-    """Top toolbar above task-chain lanes housing core save/track/task/deploy and Group/Solo teleop controls."""
+    """Top toolbar above task-chain lanes housing core save/track/task/deploy controls."""
 
     addTrackClicked = Signal()
     saveClicked = Signal()
@@ -30,7 +28,6 @@ class TimelineHeader(QFrame):
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.state = state
-        self._syncing_teleop = False
         self.setFixedHeight(38)
         self.setStyleSheet(f"TimelineHeader {{ background: {C_CARD}; border-bottom: 1px solid {LINE}; }}")
 
@@ -62,14 +59,6 @@ class TimelineHeader(QFrame):
         more_btn.setMenu(more_menu)
         hl.addWidget(more_btn)
 
-        self.teleop_mode_sel = USelect([], self)
-        self.teleop_mode_sel.setFixedHeight(H_BTN_XS)
-        self.teleop_mode_sel.setMinimumWidth(136)
-        self.teleop_mode_sel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.teleop_mode_sel.setToolTip("切换舞台遥控模式：群控同步首页勾选；单控仅遥控单台机器人且不影响首页勾选")
-        self.teleop_mode_sel.currentIndexChanged.connect(self._on_teleop_mode_changed)
-        hl.addWidget(self.teleop_mode_sel)
-
         hl.addStretch(1)
         self.task_lbl = QLabel("", self)
         self.task_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
@@ -83,59 +72,9 @@ class TimelineHeader(QFrame):
         state.bus.subscribe(StudioEvent.SCENE_CHANGED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.TASK_SWITCHED, lambda _p: self.refresh())
         state.bus.subscribe(StudioEvent.TIMELINE_UPDATED, lambda _p: self.refresh())
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.refresh_teleop_modes())
         self.refresh()
-        self.refresh_teleop_modes()
 
     def refresh(self) -> None:
         self.task_lbl.setText(f"当前: {self.state.task.name}")
         active_cnt = sum(1 for b in self.state.blocks if not b.is_ignored)
         self.dur_badge.setText(f"任务链 {active_cnt} 项")
-
-    def refresh_teleop_modes(self) -> None:
-        gt = getattr(self.state, "global_teleop", None)
-        cur_solo = gt.get_solo_target() if gt is not None and hasattr(gt, "get_solo_target") else ""
-        tids: list[str] = []
-        seen: set[str] = set()
-        for tr in self.state.tracks:
-            tid = str(getattr(tr, "target_id", "") or "").strip().upper()
-            if tid and tid not in seen:
-                seen.add(tid)
-                tids.append(tid)
-        if not tids:
-            for r in get_fleet_selection_store().get_robots():
-                tid = str(r.get("id") or "").strip().upper()
-                if tid and tid not in seen:
-                    seen.add(tid)
-                    tids.append(tid)
-
-        self._syncing_teleop = True
-        self.teleop_mode_sel.blockSignals(True)
-        try:
-            self.teleop_mode_sel.clear()
-            self.teleop_mode_sel.addItem("遥控: 群控(首页)", "")
-            for tid in tids:
-                self.teleop_mode_sel.addItem(f"遥控: 单控 {tid}", tid)
-            if cur_solo and cur_solo in seen:
-                self.teleop_mode_sel.set_current_data(cur_solo)
-            else:
-                self.teleop_mode_sel.setCurrentIndex(0)
-                if cur_solo and gt is not None and hasattr(gt, "clear_solo_target"):
-                    gt.clear_solo_target()
-        finally:
-            self.teleop_mode_sel.blockSignals(False)
-            self._syncing_teleop = False
-
-    def _on_teleop_mode_changed(self) -> None:
-        if self._syncing_teleop:
-            return
-        gt = getattr(self.state, "global_teleop", None)
-        if gt is None:
-            return
-        tid = str(self.teleop_mode_sel.current_data() or "").strip().upper()
-        if tid:
-            gt.set_solo_target(tid)
-            self.state.notify(f"舞台遥控已切换为单控 [{tid}]（不影响首页群控勾选）", "info")
-        else:
-            gt.clear_solo_target()
-            self.state.notify("舞台遥控已恢复群控模式（同步首页勾选）", "ok")

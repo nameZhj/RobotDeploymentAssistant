@@ -21,6 +21,7 @@ const RobotControl = {
   // 实时 HTTP 健康状态映射 { A: { online: true, latency_ms: 12.3, authority: 'FREE' } }
   healthMap: {},
   _notifiedNavFail: {},
+  _notifiedOffline: {},
 
   // 双轨 5Hz 运控按键状态
   activeTranslationKeys: new Set(),
@@ -150,17 +151,34 @@ const RobotControl = {
     } catch (_) { }
   },
 
+  _isValidIPv4(ip) {
+    const parts = String(ip || '').trim().split('.');
+    if (parts.length !== 4) return false;
+    return parts.every(p => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+  },
+
   saveStoredFleet() {
     this._selectionEditSeq = (this._selectionEditSeq || 0) + 1;
     this._persistLocalOnly();
     if (typeof API !== 'undefined' && typeof API.saveFleet === 'function') {
       this._savingSelectionCount = (this._savingSelectionCount || 0) + 1;
-      API.saveFleet(this.fleet, Array.from(this.selectedTargets)).catch(err => {
+      return API.saveFleet(this.fleet, Array.from(this.selectedTargets)).then(res => {
+        if (res && res.success === false) {
+          const msg = res.msg || '后端拒绝';
+          this.logTerminal('error', `[HTTP FLEET] 机队配置保存失败: ${msg}`);
+          if (typeof showToast === 'function') showToast(msg, 'error');
+        }
+        return res;
+      }).catch(err => {
+        const msg = err?.message || String(err);
         console.warn('持久化保存 HTTP 机队配置失败:', err);
+        this.logTerminal('error', `[HTTP FLEET] 机队配置保存失败: ${msg}`);
+        return { success: false, msg };
       }).finally(() => {
         this._savingSelectionCount = Math.max(0, (this._savingSelectionCount || 1) - 1);
       });
     }
+    return Promise.resolve({ success: true });
   },
 
   getTargetsMap() {
@@ -180,18 +198,14 @@ const RobotControl = {
       const nextFleet = [];
       this.fleet.forEach(localRobot => {
         const remote = byId.get(localRobot.id);
-        if (!remote) {
-          this.selectedTargets.delete(localRobot.id);
-          delete this.healthMap[localRobot.id];
-          changed = true;
-          return;
-        }
-        const remoteIp = remote.ip || '';
-        const remotePort = remote.port || defPort;
-        if (remoteIp !== (localRobot.ip || '') || remotePort !== (localRobot.port || defPort)) {
-          localRobot.ip = remoteIp;
-          localRobot.port = remotePort;
-          changed = true;
+        if (remote) {
+          const remoteIp = remote.ip || '';
+          const remotePort = remote.port || defPort;
+          if (remoteIp && (remoteIp !== (localRobot.ip || '') || remotePort !== (localRobot.port || defPort))) {
+            localRobot.ip = remoteIp;
+            localRobot.port = remotePort;
+            changed = true;
+          }
         }
         nextFleet.push(localRobot);
       });
@@ -355,9 +369,6 @@ const RobotControl = {
         this.fetchAndRenderDanceList(true, targetStr);
       });
     }
-
-    const btnGlobalEstop = document.getElementById('btn-global-estop');
-    if (btnGlobalEstop) btnGlobalEstop.addEventListener('click', () => this.triggerGlobalEstop());
 
     this.bindCommandButtons();
   },
@@ -543,6 +554,11 @@ const RobotControl = {
       if (ipField) ipField.focus();
       return;
     }
+    if (!this._isValidIPv4(ip)) {
+      if (typeof showToast === 'function') showToast('请输入有效的 IPv4 地址，例如 192.168.50.102', 'error');
+      if (ipField) ipField.focus();
+      return;
+    }
     const dupIpOwner = this.fleet.find(r => (r.ip || '').trim() === ip);
     if (dupIpOwner) {
       if (typeof showToast === 'function') showToast(`IP ${ip} 已被机器人 [${dupIpOwner.id}] 占用，禁止重复录入`, 'error');
@@ -552,18 +568,20 @@ const RobotControl = {
 
     const isFirst = this.fleet.length === 0;
     this.fleet.push({ id: cleanId, ip, port });
+    delete this._notifiedOffline[cleanId];
     if (isFirst) {
       this.selectedTargets = new Set([cleanId]);
     } else if (this.selectedTargets.has('ALL')) {
       this.selectedTargets = new Set(this.activeRobots.filter(r => r !== cleanId));
     }
-    this.saveStoredFleet();
+    const savePromise = this.saveStoredFleet();
 
     this.closeAddRobotModal();
     inputField.value = '';
     this.renderTargetCards();
     this.updateNavbarHttpStatus();
     this.logTerminal('system', `[HTTP FLEET] 已添加机器人 [${cleanId}] -> http://${ip}:${port}`);
+    await savePromise;
     await this.refreshFleetHealth(false);
     if (isFirst) {
       this.logSelectionChange();
@@ -582,6 +600,7 @@ const RobotControl = {
     this.fleet = this.fleet.filter(r => r.id !== robotId);
     delete this.healthMap[robotId];
     delete this._notifiedNavFail[robotId];
+    delete this._notifiedOffline[robotId];
 
     this.selectedTargets.delete(robotId);
     if (this.fleet.length === 0) this.selectedTargets.clear();
@@ -825,34 +844,7 @@ const RobotControl = {
     if (summaryEl) summaryEl.textContent = `已选: ${this.getSelectionSummaryText()}`;
     const prefixEl = document.getElementById('ctrl-active-target-prefix');
     if (prefixEl) prefixEl.textContent = this.getCommandPrefixText();
-    this.updateGlobalTargetBanner();
     if (window.TabRobots && typeof TabRobots.render === 'function') TabRobots.render();
-  },
-
-  updateGlobalTargetBanner() {
-    const pill = document.getElementById('nav-active-targets-pill');
-    const txt = document.getElementById('nav-active-targets-text');
-    if (!pill || !txt) return;
-    if (this.fleet.length === 0) {
-      pill.className = 'status-badge';
-      txt.textContent = '受控: 暂无机器';
-      return;
-    }
-    const eff = this.getEffectiveSelectedRobots();
-    const hasConflict = Object.values(this.healthMap || {}).some(h => h && h.identity_conflict);
-    const hasEstop = Object.values(this.healthMap || {}).some(h => h && h.estop_locked);
-    if (hasConflict || hasEstop) {
-      pill.className = 'status-badge disconnected';
-      txt.textContent = hasConflict ? '存在身份冲突(IP漂移)' : `急停锁定 · 受控 ${eff.join(',') || '无'}`;
-      return;
-    }
-    if (eff.length === 0) {
-      pill.className = 'status-badge warning';
-      txt.textContent = '受控: 未选中目标';
-      return;
-    }
-    pill.className = 'status-badge connected';
-    txt.textContent = `受控: ${eff.join(',')} (${eff.length}台)`;
   },
 
   async triggerGlobalEstop() {
@@ -861,7 +853,7 @@ const RobotControl = {
     try {
       const res = await API.triggerGlobalEstop();
       this.logTerminal(res?.ok ? 'tx' : 'error', `[GLOBAL E-STOP] ${res?.msg || '全局急停已触发'}`);
-      if (typeof showToast === 'function') showToast(res?.ok ? '全局急停已下发至全部机器人' : (res?.msg || '全局急停下发异常'), res?.ok ? 'warning' : 'error');
+      if (typeof showToast === 'function') showToast(res?.ok ? '全队急停已下发至全部机器人（可按 1 解锁站立或点击卡片「复位」解除锁定）' : (res?.msg || '全局急停下发异常'), res?.ok ? 'warning' : 'error');
       await this.refreshFleetHealth(true);
     } catch (e) {
       this.logTerminal('error', `[GLOBAL E-STOP] 异常: ${e.message || e}`);
@@ -960,15 +952,26 @@ const RobotControl = {
     try {
       const res = await API.checkHttpHealth(this.fleet);
       if (res && res.robots) {
-        const allowSelectedSync = !this._savingSelectionCount && reqSeq === (this._selectionEditSeq || 0);
-        const reboundUpdated = this._applyBackendFleetSync(
-          res.fleet,
-          res.rebound,
-          allowSelectedSync ? res.selected : null,
-        );
+        const allowBackendSync = !this._savingSelectionCount && reqSeq === (this._selectionEditSeq || 0);
+        const reboundUpdated = allowBackendSync
+          ? this._applyBackendFleetSync(res.fleet, res.rebound, res.selected)
+          : false;
         const prevMap = this.healthMap || {};
         this.healthMap = res.robots;
         this._diffHealthChanges(prevMap, res.robots);
+        Object.entries(res.robots).forEach(([tid, info]) => {
+          if (!info) return;
+          const ep = `${info.ip || '?'}:${info.port || this.defaultPort}`;
+          if (!info.online) {
+            if (!silent || !this._notifiedOffline[tid]) {
+              this._notifiedOffline[tid] = true;
+              this.logTerminal('error', `[HTTP OFFLINE] 机器人 [${tid}] (${ep}) 网络不通或 HTTP 未响应: ${info.msg || '连接超时'}（已保留在列表中）`);
+            }
+          } else if (this._notifiedOffline[tid]) {
+            delete this._notifiedOffline[tid];
+            this.logTerminal('rx', `[HTTP ONLINE] 机器人 [${tid}] (${ep}) 网络已恢复在线`);
+          }
+        });
         this.renderTargetCards();
         this.updateNavbarHttpStatus();
         if (reboundUpdated && (!Array.isArray(this.currentDanceGroups) || this.currentDanceGroups.length === 0)) {
@@ -1167,10 +1170,8 @@ const RobotControl = {
       } else {
         btn.addEventListener('click', () => {
           if (cmd) {
-            // W-10: 停止/急停按钮 (data-cmd="STOP") 改走结构化端点 /api/http/stop (emergency=true)
             if (cmd === 'STOP') {
-              this.clearAllMovement(false);
-              this.sendStopCommand(true);
+              this.triggerGlobalEstop();
             } else if (cmd === 'PASSIVE') {
               this.clearAllMovement(false);
               this.openPassiveConfirmModal();
@@ -1195,14 +1196,22 @@ const RobotControl = {
     return codeMap[e.code] || raw || '';
   },
 
+  _isAnyModalOpen() {
+    return ['modal-confirm-passive', 'modal-add-robot', 'ops-modal', 'wizard-modal', 'fix-stream-modal'].some((id) => {
+      const el = document.getElementById(id);
+      return !!(el && window.getComputedStyle(el).display !== 'none');
+    });
+  },
+
   bindKeyboardListeners() {
     document.addEventListener('keydown', (e) => {
       if (App.activeTab !== 'tab-robot-control') return;
       const pModal = document.getElementById('modal-confirm-passive');
-      if (pModal && pModal.style.display !== 'none') {
+      if (pModal && window.getComputedStyle(pModal).display !== 'none') {
         if (e.key === 'Escape') { e.preventDefault(); this.closePassiveConfirmModal(); }
         return;
       }
+      if (this._isAnyModalOpen()) return;
       const activeEl = document.activeElement;
       if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
       if (e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -1221,10 +1230,8 @@ const RobotControl = {
       if (this.ONE_SHOT_KEYS[k]) {
         e.preventDefault();
         if (e.repeat) return;
-        // W-10: 空格键 (Space) 急停 (ONE_SHOT 'STOP') 改走结构化端点 /api/http/stop (emergency=true)
         if (this.ONE_SHOT_KEYS[k] === 'STOP') {
-          this.clearAllMovement(false);
-          this.sendStopCommand(true);
+          this.triggerGlobalEstop();
         } else {
           this.sendCommand(this.ONE_SHOT_KEYS[k]);
         }
@@ -1294,13 +1301,15 @@ const RobotControl = {
     }
 
     const reqId = ++this._danceRequestId;
+    const editSeq = this._selectionEditSeq || 0;
     this.renderLoadingState(targetStr);
     if (countTag) countTag.textContent = `正在同步 [${targetStr}] 动作...`;
 
     try {
       const res = await API.getHttpDanceList(targetStr, this.getTargetsMap());
       if (reqId !== this._danceRequestId) return;
-      if (res && this._applyBackendFleetSync(res.fleet, res.rebound)) {
+      const allowBackendSync = !this._savingSelectionCount && editSeq === (this._selectionEditSeq || 0);
+      if (res && allowBackendSync && this._applyBackendFleetSync(res.fleet, res.rebound)) {
         this.renderTargetCards();
       }
       if (res && res.success && Array.isArray(res.groups) && res.groups.length > 0) {

@@ -24,6 +24,7 @@ class GlobalTeleopManager(QObject):
 
     activeChanged = Signal(bool)
     targetChanged = Signal()
+    emergencyStopRequested = Signal()
 
     def __init__(self, state: StudioStateService, host_window: QWidget, parent: Optional[QObject] = None) -> None:
         super().__init__(parent or host_window)
@@ -31,6 +32,7 @@ class GlobalTeleopManager(QObject):
         self._host = host_window
         self._active = False
         self._mapping_exclusive = False
+        self._single_exclusive = False
         self._solo_tid = ""
         self._solo_scope_active = True
         self._preferred_tid = ""
@@ -45,6 +47,7 @@ class GlobalTeleopManager(QObject):
             exit_nav_on_posture=True,
             use_shared_bridge=True,
             on_frame_sent=self._on_frame_sent,
+            on_emergency_stop=self.emergencyStopRequested.emit,
             parent=self,
         )
         self.controller.errorOccurred.connect(lambda msg: self.state.notify(msg, "warn"))
@@ -64,8 +67,11 @@ class GlobalTeleopManager(QObject):
         sc = self.state.slam_client.state
         m_active = bool(getattr(sc, "active", False))
         eff_solo = self._solo_tid if self._solo_scope_active else ""
-        eff_tid = self._preferred_tid if self.is_mapping_exclusive() else (self._preferred_tid or eff_solo)
-        eff_ip = self._preferred_ip if self._preferred_tid else ""
+        if self._single_exclusive and not self.is_mapping_exclusive():
+            eff_tid, eff_ip = self._preferred_tid, self._preferred_ip
+        else:
+            eff_tid = self._preferred_tid if self.is_mapping_exclusive() else (self._preferred_tid or eff_solo)
+            eff_ip = self._preferred_ip if self._preferred_tid else ""
         return resolve_teleop_targets(
             preferred_tid=eff_tid,
             preferred_ip=eff_ip,
@@ -74,6 +80,7 @@ class GlobalTeleopManager(QObject):
             mapping_ip=(str(getattr(sc, "robot_ip", "") or "") if m_active else ""),
             tracks=self.state.tracks,
             mapping_exclusive=self._mapping_exclusive,
+            single_exclusive=bool(self._single_exclusive and not self.is_mapping_exclusive()),
         )
 
     def _resolve_target(self) -> Tuple[str, str]:
@@ -134,6 +141,24 @@ class GlobalTeleopManager(QObject):
         if changed:
             self.targetChanged.emit()
 
+    def set_single_robot_lock(self, enabled: bool, target_id: str = "", robot_ip: str = "") -> None:
+        """Strictly lock global teleop to one robot (or release the lock), stopping active motion first."""
+        if self._active:
+            self.release_all(send_stop=True)
+        if enabled:
+            raw_tid = str(target_id or "").strip().upper()
+            clean_tid = raw_tid.split(",", 1)[0].strip() if "," in raw_tid else raw_tid
+            if clean_tid == "ALL":
+                clean_tid = ""
+            self._single_exclusive = True
+            self._preferred_tid = clean_tid
+            self._preferred_ip = str(robot_ip or "").strip() if clean_tid else ""
+        else:
+            self._single_exclusive = False
+            self._preferred_tid = ""
+            self._preferred_ip = ""
+        self.targetChanged.emit()
+
     def clear_preferred_target(self) -> None:
         changed = bool(self._preferred_tid or self._preferred_ip)
         self._preferred_tid = ""
@@ -150,6 +175,7 @@ class GlobalTeleopManager(QObject):
     def rearm(self) -> None:
         """Re-arm controller pool and clear stale target overrides when reusing a closed Studio window."""
         self.controller.rearm()
+        self._single_exclusive = False
         self.clear_preferred_target()
         self._solo_tid = ""
         self._active = False

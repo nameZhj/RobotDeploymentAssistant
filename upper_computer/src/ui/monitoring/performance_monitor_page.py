@@ -16,7 +16,6 @@ from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.playback_coordinator import PlaybackCoordinator
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.stage_canvas_2d import StageCanvas2D
-from src.ui.common.fleet_checkbox_bar import FleetSelectionCheckboxBar
 from src.ui.design_system.tokens import FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UButton, UIconButton, USegmented
 from src.ui.design_system.u_inputs import USelect
@@ -51,7 +50,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             parent=self,
             help_text="点击「开始演出」即可自动完成定位与流程编排并启动演出；支持「暂停/继续」、「急停」、机器人「重定位」及 2D 地图「指点前往」。",
         )
-        bar.setFixedHeight(124)
+        bar.setFixedHeight(88)
         bl = QHBoxLayout()
         bl.setSpacing(8)
         self.play_stop_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget)
@@ -61,6 +60,9 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self.pause_resume_b.clicked.connect(self._on_toggle_pause_resume)
         self.emg_b = UButton("急停", variant="danger", size="sm", parent=bar.body_widget)
         self.emg_b.clicked.connect(self._cmd_emergency)
+        self.clear_emg_b = UButton("复位急停", variant="ghost", size="sm", tooltip="解除全部在线机器人的急停锁定 (CLEAR_ESTOP)", parent=bar.body_widget)
+        self.clear_emg_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_emg_b.clicked.connect(self._cmd_clear_estop)
         self.phase_badge = UBadge("待命", tone="neutral", parent=bar.body_widget)
 
         self.nav_target_sel = USelect([], bar.body_widget)
@@ -72,14 +74,12 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self.ping_b = UButton("刷新状态", variant="ghost", size="sm", icon_name="refresh", parent=bar.body_widget)
         self.ping_b.clicked.connect(self.refresh_fleet_health)
 
-        for w in (self.play_stop_b, self.pause_resume_b, self.emg_b, self.phase_badge):
+        for w in (self.play_stop_b, self.pause_resume_b, self.emg_b, self.clear_emg_b, self.phase_badge):
             bl.addWidget(w)
         bl.addStretch(1)
         for w in (self.nav_target_sel, self.btn_relocalize, self.btn_tool_goal, self.ping_b):
             bl.addWidget(w)
         bar.body_layout.addLayout(bl)
-        self.fleet_bar = FleetSelectionCheckboxBar(bar.body_widget)
-        bar.body_layout.addWidget(self.fleet_bar)
         root.addWidget(bar)
 
         mid = QHBoxLayout()

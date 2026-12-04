@@ -30,11 +30,13 @@ class UnifiedQtTeleopController(QObject):
         on_frame_sent: Optional[Callable[[str], None]] = None, parent: Optional[QObject] = None,
         target_bundle_resolver: Optional[Callable[[], Tuple[str, str, Dict[str, Any]]]] = None,
         is_mapping_active: Callable[[], bool] = lambda: False, use_shared_bridge: bool = True,
+        on_emergency_stop: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._http, self._target_resolver, self._is_active = http_client, target_resolver, is_active
         self._target_bundle_resolver, self._is_mapping_active = target_bundle_resolver, is_mapping_active
         self._use_shared_bridge, self._is_input_focused = bool(use_shared_bridge), is_input_focused
+        self._on_emergency_stop = on_emergency_stop
         self._pad_groups: List[Tuple[Dict[str, Any], str]] = [(pad_buttons, active_variant)] if pad_buttons else []
         self._exit_nav, self._on_frame_sent = bool(exit_nav_on_posture), on_frame_sent
         self._pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopHTTP")
@@ -215,7 +217,15 @@ class UnifiedQtTeleopController(QObject):
         self._set_btn_active(tok, True)
         log_diag_event("TELEOP_INPUT", f"press src={src} tok={tok}", key_code=key_code, active=self.ctrl.active_tokens())
         if res["emergency_stop"]:
-            self.timer.stop(); self._clear_all_pad_buttons(); self.send_stop_async(emergency=True); return True
+            self.timer.stop(); self._clear_all_pad_buttons()
+            if self._on_emergency_stop is not None:
+                self._cmd_gen += 1
+                for trk in ("translation", "rotation"):
+                    self._track_gen[trk] += 1; self._track_busy[trk] = False
+                self._on_emergency_stop()
+            else:
+                self.send_stop_async(emergency=True)
+            return True
         if res["kind"] == "one_shot":
             for cmd in res["commands"]:
                 self.send_cmd_async(cmd, movement_tick=False)

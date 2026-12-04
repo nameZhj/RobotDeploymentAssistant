@@ -38,7 +38,7 @@ class TrajectoryEditorModal(UDialog):
         super().__init__(
             title="编辑航点路线" if traj else "新建航点路线",
             width=1020, height=660, confirm_text="确认保存", cancel_text="取消", parent=parent,
-            help_text="点击地图选中航点并拖拽黄色箭头或右侧输入角度修改朝向；也可开启「遥控打点」实机移动采集航点。",
+            help_text="点击地图选中航点并拖拽黄色箭头或右侧输入角度修改朝向；也可开启「遥控打点」实机移动按回车键快捷打点。",
         )
         self.state = state
         groups = state.list_groups()
@@ -123,6 +123,7 @@ class TrajectoryEditorModal(UDialog):
         rl.addWidget(self.http_badge)
         self.teleop_panel = TeleopWaypointPanel(state, self, right_card)
         self.teleop_panel.livePoseChanged.connect(self.canvas.set_live_robot_pose)
+        self.teleop_panel.targetLocked.connect(self.canvas.set_teleop_target_filter)
         self.teleop_panel.markPointRequested.connect(self._on_teleop_mark)
         self.teleop_panel.activeChanged.connect(self._sync_teleop_btn)
         rl.addWidget(self.teleop_panel)
@@ -175,17 +176,13 @@ class TrajectoryEditorModal(UDialog):
         role = "起点" if idx == 0 else ("终点" if idx == len(pts) - 1 else "途经点")
         self.sel_wp_lbl.setText(f"P{idx + 1} ({role})")
         deg = round(((math.degrees(pts[idx].yaw) + 180.0) % 360.0) - 180.0, 1)
-        self.wp_yaw_deg_spin.blockSignals(True)
-        self.wp_yaw_deg_spin.setValue(deg)
-        self.wp_yaw_deg_spin.blockSignals(False)
+        self.wp_yaw_deg_spin.blockSignals(True); self.wp_yaw_deg_spin.setValue(deg); self.wp_yaw_deg_spin.blockSignals(False)
 
     def _on_wp_yaw_deg_changed(self, deg: float) -> None:
         yaw_rad = math.radians(deg)
         self.canvas.set_selected_yaw(yaw_rad)
         if self.traj.control_points and self.canvas.selected_idx == len(self.traj.control_points) - 1:
-            self.end_yaw_spin.blockSignals(True)
-            self.end_yaw_spin.setValue(round(yaw_rad, 4))
-            self.end_yaw_spin.blockSignals(False)
+            self.end_yaw_spin.blockSignals(True); self.end_yaw_spin.setValue(round(yaw_rad, 4)); self.end_yaw_spin.blockSignals(False)
         self._recalc_metrics()
 
     def _on_end_yaw_rad_changed(self, val: float) -> None:
@@ -216,8 +213,7 @@ class TrajectoryEditorModal(UDialog):
             self.traj.end_turn = True
         else:
             self.traj.end_yaw = self.end_yaw_spin.value()
-        self.canvas.refresh_preview()
-        self._recalc_metrics()
+        self.canvas.refresh_preview(); self._recalc_metrics()
 
     def _recalc_metrics(self) -> None:
         _, m = sample_trajectory_50fps(self.traj)
@@ -241,8 +237,9 @@ class TrajectoryEditorModal(UDialog):
     def _show_waypoints_dialog(self) -> None:
         self._sync_fields_and_preview()
         dlg = UDialog("航点任务数据预览", width=520, height=360, confirm_text="关闭", cancel_text="", parent=self)
-        ip = self.state.tracks[0].robot_ip if self.state.tracks else ""
-        tgt = self.state.tracks[0].target_id if self.state.tracks else "A"
+        sel_tid, sel_ip = self.teleop_panel.selected_target()
+        tgt = sel_tid if sel_ip else (self.state.tracks[0].target_id if self.state.tracks else "A")
+        ip = sel_ip or (self.state.tracks[0].robot_ip if self.state.tracks else "")
         txt = QPlainTextEdit(json.dumps(self._build_chain_payload(tgt, ip), ensure_ascii=False, indent=2), dlg)
         txt.setReadOnly(True); txt.setStyleSheet(f"font-family: {FONT_MONO}; font-size: 11px;")
         dlg.body_layout.addWidget(txt, 1); dlg.exec()
@@ -252,9 +249,13 @@ class TrajectoryEditorModal(UDialog):
         self._sync_fields_and_preview()
         if not self.traj.control_points:
             self.http_badge.setText("请先在画布添加至少 1 个航点"); self.http_badge.set_tone("warn"); return None
-        st = get_fleet_selection_store(); sel = set(st.get_selected_ids()) if st.get_robots() else None
-        pick = next((t for t in self.state.tracks if t.robot_ip and (sel is None or t.target_id.strip().upper() in sel)), None) or next((t for t in self.state.tracks if t.robot_ip), None)
-        ip, tgt = (pick.robot_ip.strip(), pick.target_id) if pick else ("", "A")
+        sel_tid, sel_ip = self.teleop_panel.selected_target()
+        if sel_ip:
+            tgt, ip = sel_tid, sel_ip
+        else:
+            st = get_fleet_selection_store(); sel = set(st.get_selected_ids()) if st.get_robots() else None
+            pick = next((t for t in self.state.tracks if t.robot_ip and (sel is None or t.target_id.strip().upper() in sel)), None) or next((t for t in self.state.tracks if t.robot_ip), None)
+            ip, tgt = (pick.robot_ip.strip(), pick.target_id) if pick else ("", "A")
         if not ip:
             self.http_badge.setText("未配置机器人地址"); self.http_badge.set_tone("warn"); return None
         payload = self._build_chain_payload(tgt, ip)
@@ -286,15 +287,12 @@ class TrajectoryEditorModal(UDialog):
             self.traj.map_id = self.state.scene.active_map_id
         self.traj.interpolation_mode = "linear"
         self.traj.name = self.state.traj_repo.ensure_unique_name(self.traj.name, exclude_id=self.traj.id, map_id=self.traj.map_id, filter_by_map=True)
-        if (cur_lz := self.state.live_poses.get_robot_leveled_z(default=None)) is not None:
+        sel_tid, sel_ip = self.teleop_panel.selected_target()
+        if (cur_lz := self.state.live_poses.get_robot_leveled_z(target_id=(sel_tid if sel_ip else ""), default=None)) is not None:
             for cp in self.traj.control_points:
                 if cp.leveled_z is None: cp.leveled_z = round(float(cur_lz), 4)
-        self.name_edit.setText(self.traj.name)
-        sample_trajectory_50fps(self.traj)
-        self.saved_traj = self.state.traj_repo.upsert_trajectory(self.traj)
-        self.state.reload_all()
+        self.name_edit.setText(self.traj.name); sample_trajectory_50fps(self.traj)
+        self.saved_traj = self.state.traj_repo.upsert_trajectory(self.traj); self.state.reload_all()
         self.state.bus.publish(StudioEvent.TRAJECTORY_LIB_UPDATED, self.saved_traj.id)
-        if was_existing:
-            self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
-        self.state.notify(f"已保存航线 #{self.saved_traj.no} {self.saved_traj.name}", "ok")
-        self.accept()
+        if was_existing: self.state.bus.publish(StudioEvent.TIMELINE_UPDATED, None)
+        self.state.notify(f"已保存航线 #{self.saved_traj.no} {self.saved_traj.name}", "ok"); self.accept()

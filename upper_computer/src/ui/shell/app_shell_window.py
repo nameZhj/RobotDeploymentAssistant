@@ -8,14 +8,14 @@ import logging
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent, Subscription
 from src.core.settings import get_settings
-from src.network.fleet_selection_store import get_fleet_selection_store
-from src.protocol.teleop_bridge import dispatch_clear_estop_all, dispatch_global_estop_all
+from src.protocol.teleop_bridge import dispatch_global_estop_all
 from src.services import PlaybackCoordinator, StudioStateService
 from src.ui.common.async_task import run_in_background
+from src.ui.common.teleop_key_filter import _is_text_input_widget
 from src.ui.design_system.tokens import C_TEXT_2
 from src.ui.design_system.u_dialog import show_alert_dialog
 from src.ui.design_system.ugc_v3_qss import build_ugc_v3_stylesheet
@@ -74,7 +74,7 @@ class StudioAppShell(QMainWindow):
         self._modal_hooks: Dict[str, Callable[[], None]] = {}
         self._bus_callback_pairs: Tuple[Tuple[StudioEvent, Callable[[Any], None]], ...] = ()
         self._bus_subscriptions: List[Subscription] = []
-        self._store_cb: Optional[Callable[[Dict[str, Any]], None]] = None
+        self._active_page: str = initial_page
 
         # Worker threads (HTTP callbacks, background tasks) publish through this bridge so that
         # every Qt widget is only ever touched from the GUI thread that owns it.
@@ -141,19 +141,17 @@ class StudioAppShell(QMainWindow):
         if widget is not None:
             self.stack.setCurrentWidget(widget)
             self.titlebar.set_active_page(page_key)
+        self._active_page = page_key
         self.global_teleop.set_mapping_exclusive(page_key == "mapping")
         self.global_teleop.set_solo_scope_active(page_key == "choreography")
-        self._refresh_target_banner()
 
     def _wire_signals(self) -> None:
         self.titlebar.pageSelected.connect(self.switch_page)
         self.titlebar.deviceOverviewClicked.connect(lambda: self._invoke_hook("device_overview"))
         self.titlebar.sceneMenuClicked.connect(lambda: self._invoke_hook("stage_size"))
         self.titlebar.teleopToggleRequested.connect(self.global_teleop.set_active)
-        self.titlebar.globalEstopClicked.connect(self._trigger_global_estop)
-        self.titlebar.clearEstopClicked.connect(self._clear_global_estop)
         self.global_teleop.activeChanged.connect(self.titlebar.set_teleop_active)
-        self.global_teleop.targetChanged.connect(self._refresh_target_banner)
+        self.global_teleop.emergencyStopRequested.connect(self._trigger_global_estop)
         self.global_teleop.activeChanged.connect(
             lambda on: self._space_shortcut.setEnabled(not on) if getattr(self, "_space_shortcut", None) is not None else None
         )
@@ -185,13 +183,19 @@ class StudioAppShell(QMainWindow):
         self._bus_subscriptions = [
             self.state.bus.subscribe(topic, cb) for topic, cb in self._bus_callback_pairs
         ]
-        if self._store_cb is None:
-            self._store_cb = lambda _s: self._bus_bridge.submit(self._refresh_target_banner)
-        get_fleet_selection_store().subscribe(self._store_cb)
 
-    def _refresh_target_banner(self) -> None:
-        txt, tone = self.global_teleop.active_target_summary()
-        self.titlebar.set_target_banner(txt, tone)
+    def _trigger_global_estop(self) -> None:
+        self.global_teleop.release_all(send_stop=False); self.playback.pause()
+        self._dispatch_estop_op(dispatch_global_estop_all, "全局急停已下发（可按 1 解锁站立或点击复位急停）", "warn", "正在向全部在线机器人下发全局急停...")
+
+    def rearm_event_flow(self) -> None:
+        """Re-arm the GUI-thread dispatcher, shell subscriptions and telemetry listener for window reuse (R-1)."""
+        self._subscribe_bus_events(); self.state.bus.set_dispatcher(self._bus_bridge.submit)
+        self.global_teleop.rearm(); self.state.reload_all()
+        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None); self.live_pose_coordinator.start()
+        if not self.state.callback_listener.is_running:
+            try: self.state.callback_listener.start()
+            except Exception as ex: logger.error(f"遥测回调监听器重启失败: {ex}", exc_info=True)
 
     def _dispatch_estop_op(self, fn: Callable[[], Dict[str, Any]], label: str, ok_tone: str, busy_text: str) -> None:
         run_in_background(
@@ -201,25 +205,17 @@ class StudioAppShell(QMainWindow):
             busy_text=busy_text, notifier=self.state.notify,
         )
 
-    def _trigger_global_estop(self) -> None:
-        self.global_teleop.release_all(send_stop=False); self.playback.pause()
-        self._dispatch_estop_op(dispatch_global_estop_all, "全局急停已下发", "warn", "正在向全部在线机器人下发全局急停...")
-
-    def _clear_global_estop(self) -> None:
-        self._dispatch_estop_op(dispatch_clear_estop_all, "急停复位完成", "ok", "正在解除全部在线机器人急停锁定...")
-
-    def rearm_event_flow(self) -> None:
-        """Re-arm the GUI-thread dispatcher, shell subscriptions and telemetry listener for window reuse (R-1)."""
-        self._subscribe_bus_events(); self.state.bus.set_dispatcher(self._bus_bridge.submit)
-        self.global_teleop.rearm(); self._refresh_target_banner(); self.state.reload_all()
-        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None); self.live_pose_coordinator.start()
-        if not self.state.callback_listener.is_running:
-            try: self.state.callback_listener.start()
-            except Exception as ex: logger.error(f"遥测回调监听器重启失败: {ex}", exc_info=True)
+    def _on_space_shortcut(self) -> None:
+        if _is_text_input_widget(QApplication.focusWidget()):
+            return
+        if self._active_page in ("mapping", "monitoring"):
+            self._trigger_global_estop()
+        else:
+            self.playback.toggle_play()
 
     def _bind_shortcuts(self) -> None:
         sm = ShortcutManager(self)
-        self._space_shortcut = sm.register("Space", self.playback.toggle_play)
+        self._space_shortcut = sm.register("Space", self._on_space_shortcut)
         sm.register("Ctrl+Z", lambda: self._run_undo(redo=False))
         sm.register("Ctrl+Y", lambda: self._run_undo(redo=True))
         sm.register("Ctrl+S", lambda: self._invoke_hook("save_all"))
@@ -274,7 +270,7 @@ class StudioAppShell(QMainWindow):
         show_alert_dialog(
             self,
             "使用说明与快捷键",
-            "【通用快捷键】Space：本地预演播放/暂停（开启全局遥控后为空格急停） | Ctrl+S：保存工程 | Ctrl+Z/Y：撤销/重做 | Ctrl+1..4：切换工作区\n"
+            "【通用快捷键】Space：编排/队形页预演播放暂停；建图/监测页或开启全局遥控后触发全队急停 | Ctrl+S：保存工程 | Ctrl+Z/Y：撤销/重做 | Ctrl+1..4：切换工作区\n"
             "【全局遥控】点击右上角「启动遥控 / 关闭遥控」后，可在任意界面使用 W/A/S/D/Q/E/空格/1/2 控制机器人。\n"
             "【舞蹈编排】在舞台点击「绘制轨迹」后左键落点、右键完成保存，按 Esc 可切回选择模式拖拽机器人初始站位。\n"
             "【遥控建图】在「遥控建图」支持建图、自由旋转校准舞台方向、已有地图管理与 2D/3D 预览。\n"
@@ -292,8 +288,6 @@ class StudioAppShell(QMainWindow):
         for sub in self._bus_subscriptions:
             self.state.bus.unsubscribe(sub.topic, sub.callback)
         self._bus_subscriptions = []
-        if self._store_cb is not None:
-            get_fleet_selection_store().unsubscribe(self._store_cb)
         self.state.bus.clear_dispatcher()
         self.state.callback_listener.stop()
         super().closeEvent(event)
