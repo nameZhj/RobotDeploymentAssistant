@@ -57,7 +57,7 @@ def verify_robot_identity(store: Any, target_id: str, reported_uuid: str, robot_
     if dup_owner:
         reason = f"设备身份冲突：IP {ip} 返回的设备指纹与机器人 [{dup_owner}] 重复"
         if store is not None:
-            store.set_identity_conflict(rid, {"expected_uuid": bound_uuid, "actual_uuid": rep, "robot_ip": ip, "reason": reason})
+            store.set_identity_conflict(rid, {"expected_uuid": bound_uuid, "actual_uuid": rep, "robot_ip": ip, "peer_id": dup_owner, "reason": reason})
         get_receipt_bus().emit(
             robot_id=rid, robot_uuid=rep, robot_ip=ip, category="SAFETY", level="ERROR",
             code="IDENTITY_CONFLICT", message=reason,

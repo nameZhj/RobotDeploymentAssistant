@@ -12,6 +12,7 @@ import time
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from src.commands.autostart_helper import inspect_container_autostart, write_container_autostart
 from src.config.robot_config_reader import RobotConfigReader
 from src.config.ros_env_config import RosEnvConfig
 from src.config.shell_utils import run_shell_command
@@ -50,9 +51,12 @@ class SystemOpsService:
         ch341_exists = Path("/dev/ttyCH341USB0").exists()
         deploy_ok = self.cfg.deploy_root.exists()
         g1_on = bool(proc.get("g1_ctrl_running"))
+        auto_st = inspect_container_autostart()
+        lower_auto_ok = bool(auto_st.get("lower_autostart_configured"))
         items = {
             "http_service": {"name": "Wi-Fi HTTP 服务", "status": "ok", "version": ":8090", "msg": "无线局域网控制通道在线", "can_fix": False},
             "g1_ctrl": {"name": "运控主程序 (g1_ctrl)", "status": "ok" if g1_on else "warning", "version": "运行中" if g1_on else "未运行", "msg": "机载运控进程状态", "can_fix": False},
+            "container_autostart": {"name": "容器开机自启钩子", "status": "ok" if lower_auto_ok else "warning", "version": "已配置" if lower_auto_ok else "未配置", "msg": "/docker_config/custom_startup.sh 联合拉起校验", "can_fix": False},
             "robot_id": {"name": "机器人唯一 ID", "status": "ok" if rid["configured"] else "warning", "version": rid["robot_id"], "msg": f"来源: {rid['source']}", "can_fix": False},
             "license": {"name": "商业授权 License", "status": "ok" if lic["present"] else "warning", "version": f"{lic.get('dance_count', len(lic.get('dances', [])))} 项授权" if lic["present"] else "未部署", "msg": lic.get("customer") or lic.get("reason", ""), "can_fix": False},
             "dance_registry": {"name": "机载动作映射表", "status": "ok" if reg["available"] else "warning", "version": f"{reg['total_count']} 项", "msg": reg.get("source", ""), "can_fix": False},
@@ -73,20 +77,13 @@ class SystemOpsService:
             return {"ok": False, "message": f"非法机器人 ID: '{robot_id}'（禁止为空或 ALL）"}
         self.cfg.robot_id_file.parent.mkdir(parents=True, exist_ok=True)
         self.cfg.robot_id_file.write_text(f"{clean}\n", encoding="utf-8")
-        autostart_path = Path("/docker_config/custom_startup.sh")
-        autostart_written = False
-        if write_autostart:
-            try:
-                autostart_path.parent.mkdir(parents=True, exist_ok=True)
-                autostart_path.write_text("#!/bin/bash\n/home/ubuntu/vsis_mimic_deploy/run_bg.sh\n", encoding="utf-8")
-                autostart_written = True
-            except OSError:
-                autostart_written = False
+        auto_res = write_container_autostart() if write_autostart else inspect_container_autostart()
         return {
             "ok": True,
             "robot_id": clean,
             "robot_id_file": str(self.cfg.robot_id_file),
-            "autostart_written": autostart_written,
+            "autostart_written": bool(auto_res.get("autostart_written", False)),
+            "lower_autostart_configured": bool(auto_res.get("lower_autostart_configured", False)),
             "message": f"已写入机器人 ID [{clean}] 至 {self.cfg.robot_id_file}",
         }
 
@@ -190,11 +187,11 @@ class SystemOpsService:
         rc_i, out_i, _ = self._shell("docker images --format '{{.Repository}}:{{.Tag}}|{{.ID}}|{{.Size}}'", 4.0)
         rid = self.reader.read_robot_id()
         http_robot_id = str(rid.get("robot_id") or "").strip() if rid.get("configured") else ""
+        auto_info = inspect_container_autostart()
         if rc_c != 0 and rc_i != 0 and self._bridge is not None:
             bridged = self._bridge.docker_status()
             if bridged.get("ok") or bridged.get("containers") is not None:
-                bridged["robot_id"] = http_robot_id or "A"
-                bridged["autostart_configured"] = Path("/docker_config/custom_startup.sh").exists()
+                bridged.update({"robot_id": http_robot_id or "A", **auto_info, "lower_http_running": True})
                 return bridged
         containers: List[Dict[str, str]] = []
         if rc_c == 0 and out_c:
@@ -209,12 +206,14 @@ class SystemOpsService:
                 if len(p) >= 3:
                     images.append({"name": p[0].strip(), "id": p[1].strip(), "size": p[2].strip()})
         running = [c for c in containers if c["status"].lower().startswith("up")]
+        in_container_ok = (rc_c == 0 or rc_i == 0)
         return {
-            "ok": rc_c == 0 or rc_i == 0, "containers": containers, "running_containers": running,
-            "images": images, "is_container_running": bool(running), "running": bool(running),
-            "container_exists": any(c["name"] == "vsis_g1" for c in containers),
-            "autostart_configured": Path("/docker_config/custom_startup.sh").exists(),
-            "robot_id": http_robot_id or "A",
+            "ok": True, "containers": containers, "running_containers": running, "images": images,
+            "is_container_running": bool(running) if in_container_ok else True,
+            "running": bool(running) if in_container_ok else True,
+            "container_exists": any(c["name"] == "vsis_g1" for c in containers) if in_container_ok else True,
+            "host_bridge_available": in_container_ok, "lower_http_running": True,
+            "robot_id": http_robot_id or "A", **auto_info,
         }
 
     def control_container(self, action: str, container_name: str = "vsis_g1") -> Dict[str, Any]:

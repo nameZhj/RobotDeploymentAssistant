@@ -4,6 +4,8 @@
 const App = {
   activeTab: 'tab-robot-control',
   statusInterval: null,
+  _startupWarned: false,
+  _wizardAutoOpened: false,
 
   async init() {
     this.bindTabEvents();
@@ -14,9 +16,9 @@ const App = {
     this.startStatusMonitor();
     this.initGlobalCopyEnhancers();
 
-    // 初始化子模块
+    // 初始化子模块（先等待编队与健康初始化，再做启动自检）
     if (typeof RobotControl !== 'undefined') {
-      RobotControl.init();
+      await RobotControl.init();
     }
     if (window.TabRobots && typeof TabRobots.bindEvents === 'function') {
       TabRobots.bindEvents();
@@ -24,8 +26,8 @@ const App = {
     Wizard.init();
     LogViewer.init();
 
-    // 运行开机自检与主动 License 校验逻辑
-    await this.runStartupCheck();
+    // 运行开机自检与主动 License 校验逻辑（不自动劫持弹窗）
+    await this.runStartupCheck({ autoOpenWizard: false });
   },
 
   initGlobalCopyEnhancers() {
@@ -96,19 +98,22 @@ const App = {
     }
   },
 
-  async runStartupCheck() {
+  async runStartupCheck(options = {}) {
+    const autoOpenWizard = !!(options && options.autoOpenWizard);
     try {
       const res = await API.startupCheck();
       this.updateStatusDisplay(res);
 
       if (res.connected) {
-        // 主动校验 License 与部署全流程状态
         if (!res.first_time && res.has_license && res.license_valid && res.is_container_running && res.is_ctrl_running) {
-          // 全套就绪且 License 校验通过：静默关闭向导，进入首页群控控制台
-          Wizard.closeModal();
-          this.switchTab('tab-robot-control');
+          this._startupWarned = false;
+          if (!autoOpenWizard) {
+            // 全套就绪且非向导交互状态：不强行打断当前页面
+          } else {
+            Wizard.closeModal();
+            this.switchTab('tab-robot-control');
+          }
         } else {
-          // 未完成授权部署或 License 校验未通过：智能定位并调出向导对应步骤
           let targetStep = 1;
           let reason = '';
 
@@ -129,11 +134,18 @@ const App = {
             targetStep = 1;
           }
 
-          showToast(`${reason}，正在进入部署向导 (步骤 ${targetStep})...`, 'warning', 4000);
-          Wizard.openModal(targetStep);
+          if (res.http_used) {
+            if (!this._startupWarned) {
+              this._startupWarned = true;
+              showToast(`${reason}（可在右上角“一键部署向导”查看或补齐配置）`, 'warning', 4500);
+            }
+          } else if (autoOpenWizard && !this._wizardAutoOpened) {
+            this._wizardAutoOpened = true;
+            showToast(`${reason}，正在进入部署向导 (步骤 ${targetStep})...`, 'warning', 4000);
+            Wizard.openModal(targetStep);
+          }
         }
-      } else {
-        // 机器人离线时保持在主界面，不弹窗（状态指示灯已体现）
+      } else if (autoOpenWizard) {
         Wizard.closeModal();
       }
     } catch (err) {

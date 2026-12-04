@@ -76,6 +76,7 @@ class RobotConfigReader:
 
     def __init__(self, cfg: Optional[RosEnvConfig] = None) -> None:
         self.cfg = cfg or RosEnvConfig()
+        self._cached_machine_id_info: Optional[Dict[str, Any]] = None
 
     def read_robot_id(self) -> Dict[str, Any]:
         env_id = os.environ.get("ROBOT_ID", "").strip().upper()
@@ -155,16 +156,28 @@ class RobotConfigReader:
         except Exception as ex:
             return {"present": False, "path": str(self.cfg.license_file), "reason": f"解析失败: {ex}"}
 
-    def read_machine_id_digest(self) -> Dict[str, Any]:
-        for cf in (Path("/etc/vsis_machine_id"), Path("/home/ubuntu/vsis_mimic_deploy/.machine_id"), Path("/tmp/.vsis_machine_id")):
+    def read_machine_id_digest(self, allow_subprocess: bool = True) -> Dict[str, Any]:
+        if self._cached_machine_id_info is not None:
+            return dict(self._cached_machine_id_info)
+        cache_paths = (
+            Path("/etc/vsis_machine_id"),
+            Path("/home/ubuntu/vsis_mimic_deploy/.machine_id"),
+            Path("/home/ubuntu/vsis_mimic_deploy/config_vsis/.machine_id"),
+            Path("/tmp/.vsis_machine_id"),
+        )
+        for cf in cache_paths:
             try:
                 if cf.exists():
                     m_hex = re.search(r"[0-9a-fA-F]{64}", cf.read_text(encoding="utf-8", errors="ignore"))
                     if m_hex:
                         mid = m_hex.group(0).lower()
-                        return {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+                        res = {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+                        self._cached_machine_id_info = res
+                        return dict(res)
             except OSError:
                 pass
+        if not allow_subprocess:
+            return {"available": False, "digest": "", "reason": "未缓存硬件机器码"}
         if not self.cfg.g1_ctrl_bin.exists():
             return {"available": False, "digest": "", "reason": f"未找到 {self.cfg.g1_ctrl_bin}"}
         try:
@@ -179,11 +192,15 @@ class RobotConfigReader:
             m_hex = re.search(r"[0-9a-fA-F]{64}", combined)
             if m_hex:
                 mid = m_hex.group(0).lower()
-                return {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+                res = {"available": True, "machine_id": mid, "digest": mid, "length": len(mid)}
+                self._cached_machine_id_info = res
+                return dict(res)
             for ln in combined.splitlines():
                 s = ln.strip()
                 if s and not s.startswith("=") and "machine id" not in s.lower():
-                    return {"available": True, "machine_id": s, "digest": s[:16], "length": len(s)}
+                    res = {"available": True, "machine_id": s, "digest": s[:16], "length": len(s)}
+                    self._cached_machine_id_info = res
+                    return dict(res)
             return {"available": False, "digest": "", "reason": proc.stderr.strip() or f"rc={proc.returncode}"}
         except Exception as ex:
             return {"available": False, "digest": "", "reason": str(ex)}

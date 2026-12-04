@@ -561,7 +561,7 @@ fi
 
             # 3. 固化启动参数（按用户指定参数：--network=host, --shm-size=8192m, 挂载 /etc/localtime 与 /etc/timezone）
             run_cmd = (
-                f"docker run -d --restart=on-failure "
+                f"docker run -d --restart=unless-stopped "
                 f"--name {container_name} "
                 f"--network=host "
                 f"--shm-size=8192m "
@@ -602,15 +602,15 @@ fi
                 ssh_manager.execute_command(f"docker cp /etc/machine-id {container_name}:/etc/machine-id 2>/dev/null || true", sudo=True)
                 ssh_manager.execute_command(f"docker exec {container_name} chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group 2>/dev/null || true", sudo=True)
 
-                # 自动配置宇树系统开机自启动钩子 /docker_config/custom_startup.sh (严格按照《群控商业化补充说明》第3节与第8节第4步)
-                stream_callback("[INFO] 正在写入宇树标准开机自启动钩子 (/docker_config/custom_startup.sh) ...\n", False)
-                startup_script = "#!/bin/bash\n/home/ubuntu/vsis_mimic_deploy/run_bg.sh\n"
+                # 自动配置宇树系统开机自启动钩子 /docker_config/custom_startup.sh (同时联合拉起 lower_computer 与 mimic deploy)
+                stream_callback("[INFO] 正在写入联合开机自启动钩子 (/docker_config/custom_startup.sh) ...\n", False)
+                startup_script = self._render_unified_custom_startup()
                 ssh_manager.write_remote_text_file(startup_script, "/docker_config/custom_startup.sh", sudo=True)
                 ssh_manager.execute_command("chmod +x /docker_config/custom_startup.sh", sudo=True)
-                # 关键：同步写入并更新容器内部 /docker_config/custom_startup.sh 确保 entrypoint.sh 能够正确执行自启
+                ssh_manager.execute_command(f"docker exec {container_name} mkdir -p /docker_config 2>/dev/null || true", sudo=True)
                 ssh_manager.execute_command(f"docker cp /docker_config/custom_startup.sh {container_name}:/docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
-                ssh_manager.execute_command(f"docker exec {container_name} chmod +x /docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
-                stream_callback("[SUCCESS] ✅ 开机自启动钩子已写入（宿主机与容器内部双重同步）！机器人每次开机将自动执行 run_bg.sh 拉起跳舞与 LoRa 进程。\n", False)
+                ssh_manager.execute_command(f"docker exec {container_name} chmod +x /docker_config/custom_startup.sh /opt/vsis_lower_computer/start_in_container.sh 2>/dev/null || true", sudo=True)
+                stream_callback("[SUCCESS] 开机自启动钩子已写入（宿主机与容器内部双重同步）！机器人每次开机将自动拉起运控与 lower_computer HTTP 服务。\n", False)
 
                 # 启动容器后自动执行环境巡检与权限修复
                 self.check_and_fix_robot_environment(stream_callback)
@@ -913,9 +913,18 @@ fi
     # ==========================
     # 4. 开机自启 & Robot ID 配置
     # ==========================
+    @staticmethod
+    def _render_unified_custom_startup() -> str:
+        return (
+            "#!/bin/bash\n"
+            "sleep 3\n"
+            "[ -x /opt/vsis_lower_computer/start_in_container.sh ] && /opt/vsis_lower_computer/start_in_container.sh --if-not-running &\n"
+            "[ -x /home/ubuntu/vsis_mimic_deploy/run_bg.sh ] && /home/ubuntu/vsis_mimic_deploy/run_bg.sh\n"
+        )
+
     def configure_autostart_and_robot_id(self, robot_id: str = "A") -> Dict[str, Any]:
         """
-        1. 写入自启动钩子 /docker_config/custom_startup.sh
+        1. 写入联合自启动钩子 /docker_config/custom_startup.sh 并确保容器 RestartPolicy=unless-stopped
         2. 写入 robot_id 到 /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt
         """
         ok, clean_id, err_msg = validate_robot_id(robot_id)
@@ -923,8 +932,8 @@ fi
             return {"success": False, "msg": err_msg}
         robot_id = clean_id
 
-        # 1. 写入 custom_startup.sh (加 sleep 3 确保开机时 USB 串口驱动已完全加载)
-        startup_script_content = "#!/bin/bash\nsleep 3\n/home/ubuntu/vsis_mimic_deploy/run_bg.sh\n"
+        # 1. 写入联合 custom_startup.sh (宿主机 + 容器内部双同步，兼容克隆容器)
+        startup_script_content = self._render_unified_custom_startup()
         ok_startup, msg_startup = ssh_manager.write_remote_text_file(
             startup_script_content,
             "/docker_config/custom_startup.sh",
@@ -932,9 +941,10 @@ fi
         )
         if ok_startup:
             ssh_manager.execute_command("chmod +x /docker_config/custom_startup.sh", sudo=True)
-            # 关键：同步写入容器内部 /docker_config/custom_startup.sh
+            ssh_manager.execute_command("docker exec vsis_g1 mkdir -p /docker_config 2>/dev/null || true", sudo=True)
             ssh_manager.execute_command("docker cp /docker_config/custom_startup.sh vsis_g1:/docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
-            ssh_manager.execute_command("docker exec vsis_g1 chmod +x /docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
+            ssh_manager.execute_command("docker exec vsis_g1 chmod +x /docker_config/custom_startup.sh /opt/vsis_lower_computer/start_in_container.sh 2>/dev/null || true", sudo=True)
+            ssh_manager.execute_command("docker update --restart=unless-stopped vsis_g1 2>/dev/null || true", sudo=True)
 
         # 2. 写入 robot_id
         robot_id_file = "/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt"
@@ -980,15 +990,36 @@ fi
         code_p400, p400_out, _ = ssh_manager.execute_command("docker ps --filter publish=400 --format '{{.Names}}'", sudo=True)
         has_port_400 = bool(code_p400 == 0 and p400_out.strip())
 
-        # 3. 检查任意容器存在性 (包括 Exited)
-        code_ps_a, ps_a_out, _ = ssh_manager.execute_command("docker ps -a --filter name=^/vsis_g1$ --format '{{.Names}}'", sudo=True)
+        # 3. 检查任意容器存在性与 RestartPolicy
+        code_ps_a, ps_a_out, _ = ssh_manager.execute_command(
+            "docker inspect -f '{{.Name}}|{{.HostConfig.RestartPolicy.Name}}' vsis_g1 2>/dev/null || true",
+            sudo=True,
+        )
         container_exists = bool(code_ps_a == 0 and "vsis_g1" in ps_a_out)
+        restart_policy = ""
+        if container_exists and "|" in ps_a_out:
+            restart_policy = ps_a_out.strip().split("|", 1)[1].strip()
 
-        # 4. 检查自启动脚本 /docker_config/custom_startup.sh
+        # 4. 检查容器内与宿主机自启动脚本 /docker_config/custom_startup.sh
+        c_rc, cstart_content, _ = ssh_manager.execute_command(
+            "docker exec vsis_g1 cat /docker_config/custom_startup.sh 2>/dev/null || true",
+            sudo=True,
+        )
+        ok_cstart = (c_rc == 0)
         ok_start, start_content = ssh_manager.read_remote_text_file("/docker_config/custom_startup.sh")
-        autostart_configured = bool(ok_start and "run_bg.sh" in start_content)
+        merged_start = f"{cstart_content if ok_cstart else ''}\n{start_content or ''}"
+        autostart_configured = bool("run_bg.sh" in merged_start)
+        lower_autostart_configured = bool("start_in_container.sh" in (cstart_content if ok_cstart else (start_content or "")))
 
-        # 5. 检查 robot_id
+        # 5. 检查下位机 :8090 与 g1_ctrl_vsis 运行状态
+        proc_st = self.get_robot_process_status()
+        code_h, out_h, _ = ssh_manager.execute_command(
+            "python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:8090/api/v1/health', timeout=1.5); print(r.status)\" 2>/dev/null || true",
+            sudo=False,
+        )
+        lower_http_running = ("200" in (out_h or ""))
+
+        # 6. 检查 robot_id
         ok_id, id_txt = ssh_manager.read_remote_text_file("/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
         robot_id = id_txt.strip() if ok_id and id_txt.strip() else "A"
 
@@ -997,10 +1028,66 @@ fi
             "has_port_400": has_port_400,
             "container_name": "vsis_g1" if is_vsis_g1_running else (p400_out.strip().split('\n')[0] if has_port_400 else ""),
             "container_exists": container_exists,
+            "restart_policy": restart_policy,
             "autostart_configured": autostart_configured,
+            "lower_autostart_configured": lower_autostart_configured,
+            "lower_http_running": lower_http_running,
+            "g1_ctrl_running": bool(proc_st.get("g1_ctrl_running")),
             "robot_id": robot_id,
             "msg": f"容器 vsis_g1 运行中" if is_vsis_g1_running else "容器 vsis_g1 未运行"
         }
+
+    def ensure_autostart_and_services(self) -> Dict[str, Any]:
+        """
+        优先检验开机自启状态和程序启动状态；若自启未配置或程序未启动，则自动配置容器内自启并主动拉起程序。
+        """
+        if not ssh_manager.is_connected():
+            return {"success": False, "actions": [], "msg": "未连接至机器人"}
+
+        actions: List[str] = []
+        status = self.check_container_and_autostart_status()
+
+        if status.get("container_exists") and not status.get("running"):
+            code_st, _, err_st = ssh_manager.execute_command("docker start vsis_g1", sudo=True, timeout=25.0)
+            if code_st == 0:
+                actions.append("启动已停止的容器 vsis_g1")
+                time.sleep(2.0)
+                status = self.check_container_and_autostart_status()
+            else:
+                return {"success": False, "actions": actions, "status": status, "msg": f"启动容器 vsis_g1 失败: {err_st}"}
+
+        if not status.get("running"):
+            return {"success": False, "actions": actions, "status": status, "msg": "容器 vsis_g1 尚未创建或未运行"}
+
+        if status.get("restart_policy") != "unless-stopped":
+            ssh_manager.execute_command("docker update --restart=unless-stopped vsis_g1 2>/dev/null || true", sudo=True)
+            actions.append("设置容器 RestartPolicy=unless-stopped")
+
+        if not status.get("autostart_configured") or not status.get("lower_autostart_configured"):
+            startup_script = self._render_unified_custom_startup()
+            ok_w, _ = ssh_manager.write_remote_text_file(startup_script, "/docker_config/custom_startup.sh", sudo=True)
+            if ok_w:
+                ssh_manager.execute_command("chmod +x /docker_config/custom_startup.sh", sudo=True)
+                ssh_manager.execute_command("docker exec vsis_g1 mkdir -p /docker_config 2>/dev/null || true", sudo=True)
+                ssh_manager.execute_command("docker cp /docker_config/custom_startup.sh vsis_g1:/docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
+                ssh_manager.execute_command("docker exec vsis_g1 chmod +x /docker_config/custom_startup.sh /opt/vsis_lower_computer/start_in_container.sh 2>/dev/null || true", sudo=True)
+                actions.append("配置容器内联合开机自启 (/docker_config/custom_startup.sh)")
+
+        if not status.get("lower_http_running"):
+            ssh_manager.execute_command(
+                "docker exec vsis_g1 bash -c 'if [ -x /opt/vsis_lower_computer/ensure_container_autostart.sh ]; then /opt/vsis_lower_computer/ensure_container_autostart.sh; elif [ -x /opt/vsis_lower_computer/start_in_container.sh ]; then /opt/vsis_lower_computer/start_in_container.sh --if-not-running; fi'",
+                sudo=True, timeout=25.0,
+            )
+            actions.append("主动拉起容器内 lower_computer (:8090)")
+
+        if not status.get("g1_ctrl_running"):
+            ssh_manager.execute_command("docker exec -d vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && ./run_bg.sh'", sudo=True, timeout=15.0)
+            actions.append("主动拉起机载运控 (run_bg.sh)")
+            time.sleep(1.5)
+
+        final_status = self.check_container_and_autostart_status()
+        msg = "；".join(actions) if actions else "自启配置与机载程序均已在运行中，无需重复启动"
+        return {"success": True, "actions": actions, "status": final_status, "msg": msg}
 
     # ==========================
     # 5. 机器码读取

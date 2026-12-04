@@ -371,6 +371,27 @@ const Wizard = {
   async autoCheckStep3() {
     const hintEl = document.getElementById('wizard-step3-image-hint');
     try {
+      // 优先检验容器自启状态与程序启动状态，若未配置自启或未启动则主动设置并拉起
+      try {
+        const cSt = await API.getContainerStatus();
+        const cd = (cSt && cSt.data) ? cSt.data : {};
+        const pSt = await API.getRobotProcessStatus();
+        const hasCont = !!(cd.running || cd.is_container_running || cd.container_exists);
+        const autoOk = !!(cd.autostart_configured && cd.lower_autostart_configured !== false);
+        const procOk = !!(pSt && pSt.g1_ctrl_running && cd.lower_http_running !== false);
+        this.appendStep3Log(
+          `[优先自检] 容器=${hasCont ? '存在/运行' : '未就绪'}, 开机自启=${autoOk ? '已配置' : '待配置'}, ` +
+          `下位机HTTP=${cd.lower_http_running === false ? '未启动' : '运行中'}, 运控=${pSt?.g1_ctrl_running ? '运行中' : '未启动'}`
+        );
+        if (hasCont && (!autoOk || !procOk)) {
+          this.appendStep3Log('[优先自检] 检测到自启或程序未就绪，正在自动配置自启并主动拉起程序...');
+          const heal = await API.ensureAutostartAndStart();
+          if (heal && heal.success) {
+            this.appendStep3Log(`[SUCCESS] ${heal.msg || '自启配置与服务拉起完成'}`);
+          }
+        }
+      } catch (_) {}
+
       const res = await API.listImages();
       const allImgs = res.all_images || res.available_images || res.images || [];
 

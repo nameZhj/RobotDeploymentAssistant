@@ -182,7 +182,7 @@ upper_computer/src/viewport3d/stage_scene_layers.py | Static environment layers 
 upper_computer/src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport rendering G1 robots with VBOs, GLSL shader, ground halo rings & IDs. | StageViewport3D
 upper_computer/src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 
-## lower_computer (52 modules)
+## lower_computer (53 modules)
 lower_computer/src/__init__.py | Lower computer package root for ROS 1.17.4 navigation bridge, LRMP command executor, task chain engine, and HTTP server. | __version__
 lower_computer/src/api/__init__.py | Exports for lower computer standard HTTP REST router and threaded server. | LowerComputerContext, dispatch_http_request, dispatch_wifi_route, LowerComputerHttpServer
 lower_computer/src/api/cas_map_routes.py | CAS map inventory, probe, chunked upload, Peer seeding, atomic switch, and relocalization HTTP endpoints. | dispatch_cas_map_route
@@ -195,6 +195,7 @@ lower_computer/src/api/sync_routes.py | HTTP routes for LAN 4-timestamp clock sy
 lower_computer/src/api/system_routes.py | Sub-router handling /api/v1/system/*, /api/v1/license/*, /api/v1/dance/*, and /api/v1/lora_wifi/* routes. | dispatch_system_route
 lower_computer/src/api/wifi_routes.py | Sub-router exposing dual-channel onboard Wi-Fi status, scan, connect, and IPv4 endpoints over HTTP :8090. | dispatch_wifi_route
 lower_computer/src/commands/__init__.py | Exports for lower computer LRMP V1.0-R3 control arbiter, motion executor, UDP protocol/bridge, system ops, host bridge, and LoRa Wi-Fi agent. | ControlAuthority, ArbiterDecision, ControlArbiter, CommandExecutionResult, MotionCommandExecutor, G1UdpMotionBridge, UdpSendResult, build_motion_udp_packet, G1RobotStateTracker, HostBridgeClient, SystemOpsService, LoraWifiAgent, LoraSerialWifiDaemon, discover_lora_serial_port
+lower_computer/src/commands/autostart_helper.py | Inspects and writes container-internal autostart hooks without touching third-party robot deploy scripts. | CUSTOM_STARTUP_PATH, START_IN_CONTAINER_PATH, inspect_container_autostart, write_container_autostart
 lower_computer/src/commands/control_arbiter.py | Enforces LRMP V1.0-R3 FREE/MANUAL/CHOREO authority mutual exclusion and timeout safety. | ControlAuthority, ArbiterDecision, ControlArbiter
 lower_computer/src/commands/g1_udp_motion_bridge.py | Thread-safe onboard UDP bridge to G1 receiver with non-blocking event dispatch, state/nav sync, and fault-aware waits. | UdpSendResult, G1UdpMotionBridge, build_motion_udp_packet
 lower_computer/src/commands/g1_udp_protocol.py | Wire packet builder, 8-type G1 UDP reply parser, and thread-safe G1 robot state/fault/nav tracker. | FaultRecord, ParsedUdpReply, G1RobotStateTracker, TRANSIENT_COMM_FAULTS, build_motion_udp_packet, parse_udp_reply_line

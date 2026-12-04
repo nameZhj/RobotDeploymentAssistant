@@ -44,6 +44,12 @@ class GlobalFleetSelectionStore:
                 self._mapping_robot_id = ""
             for dead in [k for k in self._identity_conflicts if k not in ids]:
                 self._identity_conflicts.pop(dead, None)
+            for cid in list(self._identity_conflicts.keys()):
+                rec = self._identity_conflicts.get(cid) or {}
+                peer_id = str(rec.get("peer_id") or "").strip().upper()
+                reason = str(rec.get("reason") or "")
+                if (peer_id and peer_id not in ids) or ("重复" in reason and len(ids) <= 1):
+                    self._identity_conflicts.pop(cid, None)
 
     def get_robots(self) -> List[Dict[str, Any]]:
         return get_fleet_registry().get_robots()

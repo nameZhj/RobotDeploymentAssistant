@@ -100,11 +100,17 @@ def scan_lan_http_robots(
                 found.append(hit)
 
     if auto_sync_fleet and registry is not None and found:
-        existing_ids = {r["id"] for r in registry.get_robots()}
+        existing_robots = registry.get_robots()
+        existing_ids = {r["id"] for r in existing_robots}
+        ip_owner = {str(r.get("ip") or "").strip(): r["id"] for r in existing_robots if str(r.get("ip") or "").strip()}
         for dev in found:
+            owner = ip_owner.get(dev["ip"])
+            if owner and owner != dev["robot_id"]:
+                continue
             if dev["robot_id"] in existing_ids or not existing_ids:
                 registry.upsert_endpoint(dev["robot_id"], dev["ip"], dev["port"])
                 existing_ids.add(dev["robot_id"])
+                ip_owner[dev["ip"]] = dev["robot_id"]
 
     return {
         "success": True,
@@ -141,6 +147,7 @@ def auto_rebind_stale_robots(
 
         wanted = {str(x).strip().upper() for x in (missing_ids or []) if str(x).strip()}
         old_map = registry.get_ip_map()
+        ip_owner = {ip: rid for rid, ip in old_map.items() if ip}
         rebound: Dict[str, Dict[str, Any]] = {}
         probe_ports = registry.candidate_ports(wanted)
 
@@ -150,8 +157,10 @@ def auto_rebind_stale_robots(
                 resp = mk_client(0.6).health(hint_ip, port=p)
                 if resp.ok and isinstance(resp.data, dict):
                     rid = str(resp.data.get("robot_id") or "A").strip().upper()
-                    if (not wanted or rid in wanted) and old_map.get(rid) != hint_ip:
+                    owner = ip_owner.get(hint_ip)
+                    if (not wanted or rid in wanted) and old_map.get(rid) != hint_ip and (not owner or owner == rid):
                         registry.upsert_endpoint(rid, hint_ip, p)
+                        ip_owner[hint_ip] = rid
                         rebound[rid] = {"old_ip": old_map.get(rid, ""), "ip": hint_ip, "port": p}
 
         unresolved = [w for w in wanted if w not in rebound] if wanted else ([] if rebound else ["*"])
@@ -172,10 +181,12 @@ def auto_rebind_stale_robots(
                     rid = str(dev.get("robot_id") or "A").strip().upper()
                     new_ip = str(dev.get("ip") or "").strip()
                     new_port = int(dev.get("port") or p)
-                    if not new_ip or (wanted and rid not in wanted):
+                    owner = ip_owner.get(new_ip)
+                    if not new_ip or (wanted and rid not in wanted) or (owner and owner != rid):
                         continue
                     if old_map.get(rid) != new_ip:
                         registry.upsert_endpoint(rid, new_ip, new_port)
+                        ip_owner[new_ip] = rid
                         rebound[rid] = {"old_ip": old_map.get(rid, ""), "ip": new_ip, "port": new_port}
                 if rebound and (not wanted or all(w in rebound for w in wanted)):
                     break
