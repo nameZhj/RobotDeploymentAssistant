@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 import socket
 from typing import TYPE_CHECKING, Any, Dict
 
@@ -15,15 +16,22 @@ if TYPE_CHECKING:
 
 
 def resolve_robot_uuid(ctx: LowerComputerContext) -> str:
-    """Return deterministic immutable hardware identity fingerprint cached on context."""
+    """Return deterministic immutable hardware identity fingerprint cached on context without slow subprocesses."""
     cached = getattr(ctx, "_cached_robot_uuid", "")
     if cached:
         return str(cached)
     rid_info = ctx.config_reader.read_robot_id()
-    mid_info = ctx.config_reader.read_machine_id_digest()
+    mid_info = ctx.config_reader.read_machine_id_digest(allow_subprocess=False)
     raw = str(mid_info.get("machine_id") or mid_info.get("digest") or "").strip().lower()
     if not raw:
-        seed = f"{socket.gethostname()}:{rid_info.get('robot_id', 'A')}"
+        etc_mid = ""
+        try:
+            p = Path("/etc/machine-id")
+            if p.exists():
+                etc_mid = p.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            pass
+        seed = f"{etc_mid}:{socket.gethostname()}:{rid_info.get('robot_id', 'A')}"
         raw = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
     ctx._cached_robot_uuid = raw
     return raw

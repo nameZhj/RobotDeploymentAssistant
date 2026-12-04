@@ -118,17 +118,50 @@ def _render_container_start_sh(
     return (
         "#!/usr/bin/env bash\n"
         "set -eo pipefail\n"
-        f'INSTALL_DIR="{install_dir}"\n'
+        f'INSTALL_DIR="${{VSIS_LOWER_INSTALL_DIR:-{install_dir}}}"\n'
+        f'PORT="${{VSIS_HTTP_PORT:-{int(port)}}}"\n'
+        "IF_NOT_RUNNING=0\n"
+        "while [[ $# -gt 0 ]]; do\n"
+        '  case "$1" in\n'
+        "    --if-not-running) IF_NOT_RUNNING=1; shift ;;\n"
+        '    --port) PORT="$2"; shift 2 ;;\n'
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        'LOCK_DIR="/tmp/vsis_lower_start.lock"\n'
+        'if [[ -d "$LOCK_DIR" ]]; then\n'
+        '  LOCK_AGE=$(( $(date +%s) - $(stat -c %Y "$LOCK_DIR" 2>/dev/null || echo 0) ))\n'
+        '  [[ "$LOCK_AGE" -gt 30 ]] && rmdir "$LOCK_DIR" >/dev/null 2>&1 || true\n'
+        "fi\n"
+        "ACQUIRED=0\n"
+        'for _ in $(seq 1 20); do mkdir "$LOCK_DIR" 2>/dev/null && { ACQUIRED=1; break; }; sleep 0.25; done\n'
+        'cleanup_lock() { [[ "$ACQUIRED" -eq 1 ]] && rmdir "$LOCK_DIR" >/dev/null 2>&1 || true; }\n'
+        "trap cleanup_lock EXIT\n"
+        "health_is_ok() {\n"
+        '  python3 - "$PORT" <<\'PY\' >/dev/null 2>&1\n'
+        "import sys, urllib.request\n"
+        "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        'with opener.open(f"http://127.0.0.1:{int(sys.argv[1])}/api/v1/health", timeout=1.5) as r:\n'
+        "    sys.exit(0 if r.status == 200 else 1)\n"
+        "PY\n"
+        "}\n"
+        'if [[ "$IF_NOT_RUNNING" -eq 1 ]] && pgrep -af "${INSTALL_DIR}/main\\.py" >/dev/null 2>&1 && health_is_ok; then\n'
+        '  echo "[SKIP] lower_computer 已在容器内健康运行 (:${PORT})"\n'
+        "  exit 0\n"
+        "fi\n"
         "if [ -f /opt/ros/noetic/setup.bash ]; then\n"
         "  # shellcheck disable=SC1091\n"
         "  source /opt/ros/noetic/setup.bash\n"
+        "elif [ -f /opt/ros/melodic/setup.bash ]; then\n"
+        "  # shellcheck disable=SC1091\n"
+        "  source /opt/ros/melodic/setup.bash\n"
         "fi\n"
         'pkill -f "python3.*${INSTALL_DIR}/main\\.py" >/dev/null 2>&1 || true\n'
         'pkill -f "vsis_http_slam_tap" >/dev/null 2>&1 || true\n'
-        "sleep 0.8\n"
+        "sleep 0.6\n"
         'cd "${INSTALL_DIR}"\n'
         'nohup setsid python3 "${INSTALL_DIR}/main.py" \\\n'
-        f"  --host 0.0.0.0 --port {int(port)} \\\n"
+        '  --host 0.0.0.0 --port "${PORT}" \\\n'
         f"{bridge_flag}"
         f"  --motion-udp-host {shlex.quote(motion_udp_host)} \\\n"
         f"  --motion-udp-port {int(motion_udp_port)} \\\n"
@@ -136,7 +169,8 @@ def _render_container_start_sh(
         f"  --motion-udp-source-port {int(motion_udp_source_port)} \\\n"
         '  --lora-serial-port auto \\\n'
         '  > "${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null &\n'
-        "sleep 0.8\n"
+        'for _ in $(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done\n'
+        "exit 0\n"
     )
 
 
@@ -178,12 +212,87 @@ def _render_systemd_units(container: str, install_dir: str, bridge_dir: str, bri
         "RemainAfterExit=yes\n"
         "ExecStart=/bin/bash -lc 'for i in $(seq 1 30); do "
         f"[ \"$(docker inspect -f {{{{.State.Running}}}} {container} 2>/dev/null)\" = \"true\" ] && break; sleep 2; done; "
-        f"exec docker exec {container} bash {install_dir}/start_in_container.sh'\n"
+        f"exec docker exec {container} bash {install_dir}/start_in_container.sh --if-not-running'\n"
         f"ExecStop=/bin/bash -c '/usr/bin/docker exec {container} pkill -f \"python3.*{install_dir}/main.py\" >/dev/null 2>&1 || true'\n\n"
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     )
     return bridge_unit, lower_unit
+
+
+def _inspect_autostart_and_running(
+    ssh: paramiko.SSHClient, args: argparse.Namespace,
+) -> Dict[str, object]:
+    """Priority check: inspect container state, restart policy, in-container autostart hook, systemd, and :8090 health."""
+    q_cont = shlex.quote(args.container)
+    _, out_st, _ = _ssh_exec(
+        ssh,
+        f"docker inspect -f '{{{{.State.Running}}}}|{{{{.HostConfig.RestartPolicy.Name}}}}' {q_cont} 2>/dev/null || echo 'MISSING|'",
+    )
+    parts = (out_st or "MISSING|").splitlines()[0].split("|")
+    cont_running = parts[0].strip().lower() == "true"
+    cont_exists = parts[0].strip() != "MISSING"
+    restart_policy = parts[1].strip() if len(parts) > 1 else ""
+
+    hook_ok = False
+    http_ok = False
+    proc_ok = False
+    if cont_running:
+        _, out_h, _ = _ssh_exec(
+            ssh,
+            f"docker exec {q_cont} bash -c "
+            + shlex.quote(
+                "test -x /docker_config/custom_startup.sh && grep -q start_in_container.sh /docker_config/custom_startup.sh && echo HOOK_OK || echo HOOK_MISSING; "
+                f"pgrep -af '{args.install_dir}/main\\.py' >/dev/null 2>&1 && echo PROC_OK || echo PROC_MISSING; "
+                f"python3 -c \"import urllib.request; opener=urllib.request.build_opener(urllib.request.ProxyHandler({{}})); r=opener.open('http://127.0.0.1:{int(args.port)}/api/v1/health', timeout=2.0); print('HTTP_OK' if r.status==200 else 'HTTP_BAD')\" 2>/dev/null || echo HTTP_MISSING"
+            ),
+        )
+        text = out_h or ""
+        hook_ok = "HOOK_OK" in text
+        proc_ok = "PROC_OK" in text
+        http_ok = "HTTP_OK" in text
+
+    _, out_sd, _ = _ssh_exec(ssh, "systemctl is-enabled vsis-lower-computer.service 2>/dev/null || echo disabled")
+    systemd_enabled = out_sd.strip() == "enabled"
+    return {
+        "container_exists": cont_exists,
+        "container_running": cont_running,
+        "restart_policy": restart_policy,
+        "container_hook_ok": hook_ok,
+        "process_running": proc_ok,
+        "http_healthy": http_ok,
+        "systemd_enabled": systemd_enabled,
+    }
+
+
+def _ensure_in_container_autostart_remote(
+    ssh: paramiko.SSHClient, args: argparse.Namespace, pw: str, restart: bool = True,
+) -> bool:
+    """Install container RestartPolicy=unless-stopped and /docker_config/custom_startup.sh hook inside container."""
+    q_cont = shlex.quote(args.container)
+    q_inst = shlex.quote(args.install_dir)
+    _ssh_exec(ssh, f"sudo -S -k -p '' docker update --restart=unless-stopped {q_cont} >/dev/null 2>&1 || true", sudo_pw=pw, timeout_s=15.0)
+    ensure_local = LOWER_DIR / "ensure_container_autostart.sh"
+    if ensure_local.is_file():
+        raw_ens = ensure_local.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        _upload_bytes(ssh, "/tmp/vsis_ensure_autostart.sh", raw_ens)
+        _ssh_exec(
+            ssh,
+            f"docker cp /tmp/vsis_ensure_autostart.sh {args.container}:{args.install_dir}/ensure_container_autostart.sh && "
+            f"docker exec {q_cont} chmod +x {q_inst}/ensure_container_autostart.sh && rm -f /tmp/vsis_ensure_autostart.sh",
+            timeout_s=15.0,
+        )
+    flag = "--restart " if restart else ""
+    rc_e, out_e, err_e = _ssh_exec(
+        ssh,
+        f"docker exec {q_cont} bash {q_inst}/ensure_container_autostart.sh {flag}--port {int(args.port)}",
+        timeout_s=25.0,
+    )
+    if out_e:
+        print(out_e)
+    if rc_e != 0 and err_e:
+        print(f"[WARN] ensure_container_autostart.sh 输出异常: {err_e}", file=sys.stderr)
+    return rc_e == 0
 
 
 def deploy_to_robot(args: argparse.Namespace) -> int:
@@ -217,11 +326,64 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
         raise last_ssh_err
     try:
         q_cont = shlex.quote(args.container)
-        rc, out, err = _ssh_exec(ssh, f"docker inspect -f '{{{{.State.Running}}}}' {q_cont}")
-        if rc != 0 or out.strip().lower() != "true":
-            print(f"[ERROR] 目标容器 {args.container} 未运行 (status={out or err})，遵守零新建/不干扰原则中止部署。", file=sys.stderr)
+        pre = _inspect_autostart_and_running(ssh, args)
+        print(
+            f"[0/6] 优先自检状态: 容器={args.container}({'运行中' if pre['container_running'] else ('已停止' if pre['container_exists'] else '不存在')}, "
+            f"RestartPolicy={pre['restart_policy'] or 'none'}), "
+            f"容器自启钩子={'已配置' if pre['container_hook_ok'] else '缺失'}, "
+            f"宿主机systemd={'已启用' if pre['systemd_enabled'] else '未启用'}, "
+            f"下位机:{args.port}={'健康' if pre['http_healthy'] else '未启动'}"
+        )
+        if not pre["container_exists"]:
+            print(f"[ERROR] 目标容器 {args.container} 不存在，遵守零新建/不干扰原则中止部署。", file=sys.stderr)
             return 3
+        if not pre["container_running"]:
+            print(f"[AUTO] 检测到容器 {args.container} 未运行，正在主动拉起现有容器...")
+            rc_start, out_start, err_start = _ssh_exec(
+                ssh, f"sudo -S -k -p '' docker start {q_cont}", sudo_pw=pw, timeout_s=25.0,
+            )
+            if rc_start != 0:
+                print(f"[ERROR] 启动容器 {args.container} 失败: {err_start or out_start}", file=sys.stderr)
+                return 3
+            time.sleep(2.0)
+            pre = _inspect_autostart_and_running(ssh, args)
         print(f"[3/6] 已确认目标容器 {args.container} 正在运行（保持现有容器不重建、不重启、不修改 /home/ubuntu/vsis_mimic_deploy 与 /opt/vsis_nav）")
+
+        if getattr(args, "ensure_only", False):
+            bridge_url = "" if args.skip_host_bridge else f"http://127.0.0.1:{args.bridge_port}"
+            rc_has_start, _, _ = _ssh_exec(ssh, f"docker exec {q_cont} test -x {shlex.quote(args.install_dir + '/start_in_container.sh')}")
+            if rc_has_start != 0:
+                start_sh = _render_container_start_sh(
+                    args.install_dir, args.port, bridge_url,
+                    motion_udp_host=args.motion_udp_host, motion_udp_port=args.motion_udp_port,
+                    motion_udp_source_ip=args.motion_udp_source_ip, motion_udp_source_port=args.motion_udp_source_port,
+                )
+                _upload_bytes(ssh, "/tmp/vsis_start_in_container.sh", start_sh.encode("utf-8"))
+                _ssh_exec(
+                    ssh,
+                    f"docker exec {q_cont} mkdir -p {shlex.quote(args.install_dir)} && "
+                    f"docker cp /tmp/vsis_start_in_container.sh {args.container}:{args.install_dir}/start_in_container.sh && "
+                    f"docker exec {q_cont} chmod +x {shlex.quote(args.install_dir + '/start_in_container.sh')} && rm -f /tmp/vsis_start_in_container.sh",
+                )
+            if not args.skip_host_bridge:
+                rc_hb, _, _ = _ssh_exec(
+                    ssh,
+                    f"python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({{}})); r=o.open('http://127.0.0.1:{int(args.bridge_port)}/internal/health', timeout=1.5)\" 2>/dev/null",
+                )
+                if rc_hb != 0:
+                    _ssh_exec(
+                        ssh,
+                        f"test -x {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} && sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} || true",
+                        sudo_pw=pw, timeout_s=15.0,
+                    )
+            _ensure_in_container_autostart_remote(ssh, args, pw, restart=not bool(pre["http_healthy"]))
+            post = _inspect_autostart_and_running(ssh, args)
+            print(
+                f"[OK] 自检修复完成: RestartPolicy={post['restart_policy']}, "
+                f"容器自启={'已配置' if post['container_hook_ok'] else '异常'}, "
+                f"下位机:{args.port}={'健康' if post['http_healthy'] else '异常'}"
+            )
+            return 0 if (post["container_hook_ok"] and post["http_healthy"]) else 7
 
         remote_tar = f"/tmp/vsis_lower_deploy_{os.getpid()}.tar.gz"
         _upload_bytes(ssh, remote_tar, tar_bytes)
@@ -253,7 +415,7 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
             f"mkdir -p {q_inst} && "
             f"tar -xzf /tmp/vsis_lower_deploy.tar.gz -C {q_inst} && "
             f"rm -f /tmp/vsis_lower_deploy.tar.gz && "
-            f"chmod +x {q_inst}/start_in_container.sh"
+            f"chmod +x {q_inst}/start_in_container.sh {q_inst}/ensure_container_autostart.sh"
         )
         prep_cmd = (
             f"docker exec {q_cont} rm -f /tmp/vsis_lower_deploy.tar.gz && "
@@ -320,22 +482,23 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
                 "mv /tmp/vsis-lower-computer.service /etc/systemd/system/vsis-lower-computer.service && "
                 "systemctl daemon-reload && "
                 "systemctl enable vsis-lower-host-bridge.service vsis-lower-computer.service && "
-                "systemctl restart vsis-lower-host-bridge.service && "
-                "systemctl restart vsis-lower-computer.service"
+                "systemctl restart vsis-lower-host-bridge.service"
             )
             rc, out, err = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sysd_script)}", sudo_pw=pw, timeout_s=45.0)
             if rc != 0:
                 print(f"[ERROR] 安装并启动 systemd 自启服务失败: {err or out}", file=sys.stderr)
                 return 6
-            print("[5.5/6] 已注册并启用 systemd 开机自启（vsis-lower-host-bridge + vsis-lower-computer）")
-        else:
-            if not args.skip_host_bridge:
-                rc_b, out_b, err_b = _ssh_exec(
-                    ssh, f"sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')}", sudo_pw=pw, timeout_s=15.0,
-                )
-                if rc_b != 0:
-                    print(f"[ERROR] 启动宿主机桥接失败: {err_b or out_b}", file=sys.stderr)
-                    return 6
+            print("[5.5/6] 已注册并启用宿主机 systemd 开机自启（vsis-lower-host-bridge + vsis-lower-computer）")
+        elif not args.skip_host_bridge:
+            rc_b, out_b, err_b = _ssh_exec(
+                ssh, f"sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')}", sudo_pw=pw, timeout_s=15.0,
+            )
+            if rc_b != 0:
+                print(f"[ERROR] 启动宿主机桥接失败: {err_b or out_b}", file=sys.stderr)
+                return 6
+
+        print("[5.8/6] 正在配置容器内原生开机自启 (/docker_config/custom_startup.sh + unless-stopped) 并拉起下位机...")
+        if not _ensure_in_container_autostart_remote(ssh, args, pw, restart=True):
             rc_c, out_c, err_c = _ssh_exec(
                 ssh, f"docker exec {q_cont} bash {shlex.quote(args.install_dir + '/start_in_container.sh')}", timeout_s=20.0,
             )
@@ -394,6 +557,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--motion-udp-source-port", type=int, default=8900)
     parser.add_argument("--skip-host-bridge", action="store_true")
     parser.add_argument("--install-autostart", action="store_true")
+    parser.add_argument("--ensure-only", action="store_true", help="Only inspect autostart & running status, configure autostart and start if stopped")
     parser.add_argument("--enable-auto-sync", action="store_true", help="Install Plan B systemd timer pulling lower_computer/ automatically")
     parser.add_argument("--auto-sync-interval", type=int, default=120, help="Seconds between Plan B auto-pull checks (default: 120)")
     parser.add_argument("--auto-sync-repo", default="https://github.com/nameZhj/RobotDeploymentAssistant.git", help="Git URL for Plan B auto-pull")

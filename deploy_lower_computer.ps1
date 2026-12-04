@@ -25,6 +25,7 @@ param(
     [int]$MotionUdpSourcePort = 8900,
     [switch]$SkipHostBridge,
     [switch]$InstallAutoStart,
+    [switch]$EnsureOnly,
     [switch]$EnableAutoSync,
     [int]$AutoSyncInterval = 120
 )
@@ -102,6 +103,7 @@ try {
     )
     if ($SkipHostBridge) { $pyArgs += "--skip-host-bridge" }
     if ($InstallAutoStart) { $pyArgs += "--install-autostart" }
+    if ($EnsureOnly) { $pyArgs += "--ensure-only" }
     if ($EnableAutoSync) { $pyArgs += @("--enable-auto-sync", "--auto-sync-interval", "$AutoSyncInterval") }
 
     Write-Host "=====================================================" -ForegroundColor Cyan

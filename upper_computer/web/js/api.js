@@ -6,6 +6,11 @@ const API = {
   _silentEndpoints: [
     '/api/status',
     '/api/http/health',
+    '/api/fleet',
+    '/api/startup_check',
+    '/api/license/status',
+    '/api/http/dance_list',
+    '/api/http/targets',
     '/api/logs',
     '/api/images/upload_progress',
     '/api/network/auto_status',
@@ -302,6 +307,14 @@ const API = {
     return this.request('/api/container/autostart', {
       method: 'POST',
       body: JSON.stringify({ robot_id: robotId })
+    });
+  },
+
+  ensureAutostartAndStart(robotIp = '') {
+    return this.request('/api/container/ensure_autostart_and_start', {
+      method: 'POST',
+      silent: true,
+      body: JSON.stringify(robotIp ? { robot_ip: robotIp } : {})
     });
   },
 

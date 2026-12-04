@@ -139,7 +139,7 @@ class HttpLowerBridge:
         use_port = int(port or self.default_port)
         if not ip:
             return {"ok": False, "online": False, "ip": "", "port": use_port, "msg": "未配置无线 Wi-Fi IP"}
-        fast = RobotHttpClient(timeout_s=1.2)
+        fast = RobotHttpClient(timeout_s=2.5)
         t0 = time.monotonic()
         resp = fast.health(ip, port=use_port)
         ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -822,21 +822,62 @@ class HttpLowerBridge:
         resp = self.client.control_container(ip, action, container_name=container_name, port=use_port)
         return {"ok": resp.ok, "success": resp.ok, "http_used": True, "status_code": resp.status_code, "msg": resp.message, "data": resp.data}
 
+    def find_online_http_endpoint(
+        self, preferred_ip: str = "", preferred_port: Optional[int] = None,
+    ) -> tuple[str, int, Dict[str, Any]]:
+        """Probe preferred, active, selected, and remaining fleet robots in order and return the first online HTTP node."""
+        candidates: List[tuple[str, int]] = []
+        seen_ips: set[str] = set()
+        robots = self.registry.get_robots()
+        by_id = {str(r.get("id") or "").strip().upper(): r for r in robots if isinstance(r, dict)}
+        by_ip = {str(r.get("ip") or "").strip(): r for r in robots if isinstance(r, dict) and str(r.get("ip") or "").strip()}
+
+        def _add(cand_ip: str, cand_port: Optional[int] = None) -> None:
+            cip = str(cand_ip or "").strip()
+            if not cip or cip in seen_ips:
+                return
+            seen_ips.add(cip)
+            rec = by_ip.get(cip)
+            prt = int(cand_port or (rec.get("port") if rec else None) or self.default_port)
+            candidates.append((cip, prt))
+
+        _add(preferred_ip, preferred_port)
+        _add(self.active_robot_ip, None)
+        for sid in self.registry.get_selected():
+            rec = by_id.get(str(sid or "").strip().upper())
+            if rec:
+                _add(str(rec.get("ip") or ""), rec.get("port"))
+        for rec in robots:
+            _add(str(rec.get("ip") or ""), rec.get("port"))
+
+        if not candidates:
+            return "", self.default_port, {"ok": False, "online": False, "ip": "", "port": self.default_port, "msg": "未配置无线 Wi-Fi IP"}
+
+        first_res: Optional[tuple[str, int, Dict[str, Any]]] = None
+        for cand_ip, cand_port in candidates:
+            health = self.check_health(cand_ip, cand_port)
+            if first_res is None:
+                first_res = (cand_ip, cand_port, health)
+            if health.get("online"):
+                if self.active_robot_ip != cand_ip:
+                    self.active_robot_ip = cand_ip
+                return cand_ip, cand_port, health
+        return first_res
+
     def startup_check(self, robot_ip: str = "") -> Dict[str, Any]:
-        ip, use_port = self.resolve_endpoint("", robot_ip)
-        if not ip:
-            return {"ok": False, "connected": False, "http_used": False}
-        health = self.check_health(ip, use_port)
-        if not health.get("online"):
-            return {"ok": False, "connected": False, "http_used": True, "host": ip, "port": use_port}
+        ip, use_port, health = self.find_online_http_endpoint(preferred_ip=robot_ip)
+        if not ip or not health.get("online"):
+            return {"ok": False, "connected": False, "http_used": bool(ip), "host": ip, "port": use_port}
         lic = self.get_license_status(ip)
         proc = self.get_processes(ip)
         docker = self.get_docker_status(ip)
+        docker_data = docker.get("data") or {}
         has_lic = bool(lic.get("has_license"))
         lic_valid = bool(lic.get("license_valid"))
         ctrl_on = bool(proc.get("g1_ctrl_running"))
         lora_on = bool(proc.get("lora_recv_running"))
-        cont_on = bool((docker.get("data") or {}).get("is_container_running", False)) or ctrl_on
+        # HTTP :8090 运行在容器 vsis_g1 内部，只要 HTTP 在线容器即必然运行中（不依赖宿主机 :8091 桥接）
+        cont_on = True
         udp_ok = bool((health.get("motion_udp") or {}).get("reachable"))
         deployment_ready = bool(has_lic and lic_valid and cont_on and ctrl_on)
         return {
@@ -848,6 +889,8 @@ class HttpLowerBridge:
             "machine_id": lic.get("machine_id", ""),
             "license_data": lic.get("license_data", {}),
             "is_container_running": cont_on, "is_ctrl_running": ctrl_on, "is_lora_running": lora_on,
+            "autostart_configured": bool(docker_data.get("autostart_configured", False)),
+            "lower_autostart_configured": bool(docker_data.get("lower_autostart_configured", False)),
             "auto_detecting": False, "auto_status_msg": "设备在线",
         }
 

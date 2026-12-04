@@ -154,8 +154,7 @@ def static_proxy(path):
 # ==========================================
 @app.route("/api/status", methods=["GET"])
 def get_status():
-    http_ip = http_lower_bridge.active_robot_ip
-    http_info = http_lower_bridge.check_health(http_ip) if http_ip else {"online": False, "latency_ms": -1.0}
+    http_ip, http_port, http_info = http_lower_bridge.find_online_http_endpoint()
     ssh_conn = ssh_manager.is_connected()
     if http_info.get("online"):
         return jsonify({
@@ -163,7 +162,7 @@ def get_status():
             "ssh_connected": ssh_conn,
             "transport": "WIFI_HTTP",
             "host": http_ip,
-            "port": http_info.get("port", http_lower_bridge.default_port),
+            "port": http_info.get("port", http_port),
             "username": "http",
             "latency_ms": http_info.get("latency_ms", -1.0),
             "auto_detecting": False,
@@ -220,7 +219,7 @@ def startup_check():
     """
     data = request.get_json(silent=True) if request.method == "POST" else {}
     robot_ip = (data or {}).get("robot_ip", "") or request.args.get("robot_ip", "")
-    if robot_ip or http_lower_bridge.active_robot_ip:
+    if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
         http_res = http_lower_bridge.startup_check(robot_ip=robot_ip)
         if http_res.get("connected"):
             return jsonify(http_res)
@@ -766,6 +765,48 @@ def config_autostart():
         if _should_return_http_result(http_res):
             return jsonify(http_res)
     res = deployment_core.configure_autostart_and_robot_id(robot_id)
+    return jsonify(res)
+
+
+@app.route("/api/container/ensure_autostart_and_start", methods=["POST"])
+def ensure_container_autostart_and_start():
+    """优先检验开机自启状态和程序启动状态；若自启缺失或程序未运行，则补全自启并主动拉起服务。"""
+    data = request.get_json(silent=True) or {}
+    robot_ip = data.get("robot_ip", "")
+    if ssh_manager.is_connected() and not robot_ip:
+        res = deployment_core.ensure_autostart_and_services()
+        return jsonify(res)
+    if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
+        ip, _, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=robot_ip)
+        if ip and health.get("online"):
+            actions = []
+            docker_res = http_lower_bridge.get_docker_status(robot_ip=ip)
+            d_data = docker_res.get("data") or {}
+            if not d_data.get("lower_autostart_configured") or not d_data.get("autostart_configured"):
+                rid = str(d_data.get("robot_id") or health.get("robot_id") or "A").strip().upper()
+                set_res = http_lower_bridge.set_robot_id(rid, robot_ip=ip)
+                if set_res.get("ok"):
+                    actions.append("已补全容器开机自启钩子")
+            proc_res = http_lower_bridge.get_processes(robot_ip=ip)
+            if not proc_res.get("g1_ctrl_running"):
+                start_res = http_lower_bridge.control_processes("start", robot_ip=ip)
+                if start_res.get("ok"):
+                    actions.append("已主动拉起机载运控 (run_bg.sh)")
+            final_docker = http_lower_bridge.get_docker_status(robot_ip=ip).get("data") or {}
+            final_proc = http_lower_bridge.get_processes(robot_ip=ip)
+            return jsonify({
+                "success": True,
+                "http_used": True,
+                "actions": actions,
+                "status": {
+                    **final_docker,
+                    "running": True,
+                    "lower_http_running": True,
+                    "g1_ctrl_running": bool(final_proc.get("g1_ctrl_running")),
+                },
+                "msg": "；".join(actions) if actions else "自启配置与机载程序均已运行",
+            })
+    res = deployment_core.ensure_autostart_and_services()
     return jsonify(res)
 
 

@@ -365,6 +365,54 @@ NEW_TREE=""
 SKIP_IF_SAME=0
 [[ "$IF_CHANGED" -eq 1 && "$FORCE_DEPLOY" -eq 0 ]] && SKIP_IF_SAME=1
 
+priority_check_and_heal_autostart() {
+  local cont_meta=""
+  cont_meta="$(docker inspect -f '{{.State.Running}}|{{.HostConfig.RestartPolicy.Name}}' "$CONTAINER" 2>/dev/null || echo 'MISSING|')"
+  local c_running="${cont_meta%%|*}"
+  local c_policy="${cont_meta##*|}"
+  if [[ "$c_running" == "MISSING" ]]; then
+    echo "[ERROR] 目标容器 $CONTAINER 不存在，遵守零重建原则中止。" >&2
+    exit 3
+  fi
+  if [[ "${c_running,,}" != "true" ]]; then
+    echo "[PRECHECK] 容器 $CONTAINER 当前未运行，正在主动启动..."
+    docker start "$CONTAINER" >/dev/null
+    sleep 2
+  fi
+  if [[ "$c_policy" != "unless-stopped" ]]; then
+    docker update --restart=unless-stopped "$CONTAINER" >/dev/null 2>&1 || true
+    c_policy="unless-stopped"
+  fi
+
+  local chk_out=""
+  chk_out="$(docker exec "$CONTAINER" bash -c "
+    test -x /docker_config/custom_startup.sh && grep -q start_in_container.sh /docker_config/custom_startup.sh && echo HOOK_OK || echo HOOK_MISSING
+    python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:${PORT}/api/v1/health', timeout=2.0); print('HTTP_OK' if r.status==200 else 'HTTP_BAD')\" 2>/dev/null || echo HTTP_MISSING
+  " 2>/dev/null || true)"
+  local hook_st="MISSING"
+  local http_st="DOWN"
+  [[ "$chk_out" == *"HOOK_OK"* ]] && hook_st="OK"
+  [[ "$chk_out" == *"HTTP_OK"* ]] && http_st="UP"
+  echo "[0/6] 优先检验状态: 容器=${CONTAINER}(RestartPolicy=${c_policy}), 容器自启钩子=${hook_st}, 下位机:${PORT}=${http_st}"
+
+  if [[ "$hook_st" != "OK" || "$http_st" != "UP" ]]; then
+    if docker exec "$CONTAINER" test -x "${INSTALL_DIR}/ensure_container_autostart.sh" >/dev/null 2>&1; then
+      docker exec "$CONTAINER" bash "${INSTALL_DIR}/ensure_container_autostart.sh" --port "$PORT" || true
+    elif docker exec "$CONTAINER" test -x "${INSTALL_DIR}/start_in_container.sh" >/dev/null 2>&1; then
+      docker exec "$CONTAINER" bash -c "mkdir -p /docker_config; if [ -f /docker_config/custom_startup.sh ]; then grep -q start_in_container.sh /docker_config/custom_startup.sh || printf '\n[ -x ${INSTALL_DIR}/start_in_container.sh ] && ${INSTALL_DIR}/start_in_container.sh --if-not-running &\n' >> /docker_config/custom_startup.sh; else printf '#!/bin/bash\nsleep 3\n[ -x ${INSTALL_DIR}/start_in_container.sh ] && ${INSTALL_DIR}/start_in_container.sh --if-not-running &\n[ -x /home/ubuntu/vsis_mimic_deploy/run_bg.sh ] && /home/ubuntu/vsis_mimic_deploy/run_bg.sh\n' > /docker_config/custom_startup.sh; fi; chmod +x /docker_config/custom_startup.sh; bash ${INSTALL_DIR}/start_in_container.sh --if-not-running --port ${PORT}" || true
+    fi
+  fi
+
+  if [[ "$SKIP_HOST_BRIDGE" -eq 0 && -x "${BRIDGE_DIR}/start_host_bridge.sh" ]]; then
+    if ! python3 -c "import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:${BRIDGE_PORT}/internal/health', timeout=1.5); exit(0 if r.status==200 else 1)" >/dev/null 2>&1; then
+      echo "[PRECHECK] 宿主机桥接 :${BRIDGE_PORT} 未运行，正在主动启动..."
+      bash "${BRIDGE_DIR}/start_host_bridge.sh" || true
+    fi
+  fi
+}
+
+priority_check_and_heal_autostart
+
 echo "[1/6] 仅拉取下位机目录 lower_computer/ ($REPO_URL 分支: $TARGET_BRANCH)..."
 if pull_lower_git_sparse "$TARGET_BRANCH"; then
   echo "[OK] Git 稀疏检出成功 (未下载 upper_computer 及安装包，tree=${NEW_TREE:0:12})"
@@ -447,32 +495,66 @@ fi
 cat >"$TMP_START_SH" <<EOF
 #!/usr/bin/env bash
 set -eo pipefail
-INSTALL_DIR="$INSTALL_DIR"
+INSTALL_DIR="\${VSIS_LOWER_INSTALL_DIR:-$INSTALL_DIR}"
+PORT="\${VSIS_HTTP_PORT:-${PORT}}"
+IF_NOT_RUNNING=0
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --if-not-running) IF_NOT_RUNNING=1; shift ;;
+    --port) PORT="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+LOCK_DIR="/tmp/vsis_lower_start.lock"
+if [[ -d "\$LOCK_DIR" ]]; then
+  LOCK_AGE=\$(( \$(date +%s) - \$(stat -c %Y "\$LOCK_DIR" 2>/dev/null || echo 0) ))
+  [[ "\$LOCK_AGE" -gt 30 ]] && rmdir "\$LOCK_DIR" >/dev/null 2>&1 || true
+fi
+ACQUIRED=0
+for _ in \$(seq 1 20); do mkdir "\$LOCK_DIR" 2>/dev/null && { ACQUIRED=1; break; }; sleep 0.25; done
+cleanup_lock() { [[ "\$ACQUIRED" -eq 1 ]] && rmdir "\$LOCK_DIR" >/dev/null 2>&1 || true; }
+trap cleanup_lock EXIT
+health_is_ok() {
+  python3 - "\$PORT" <<'PY' >/dev/null 2>&1
+import sys, urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(f"http://127.0.0.1:{int(sys.argv[1])}/api/v1/health", timeout=1.5) as r:
+    sys.exit(0 if r.status == 200 else 1)
+PY
+}
+if [[ "\$IF_NOT_RUNNING" -eq 1 ]] && pgrep -af "\${INSTALL_DIR}/main\\.py" >/dev/null 2>&1 && health_is_ok; then
+  exit 0
+fi
 if [ -f /opt/ros/noetic/setup.bash ]; then
   # shellcheck disable=SC1091
   source /opt/ros/noetic/setup.bash
+elif [ -f /opt/ros/melodic/setup.bash ]; then
+  # shellcheck disable=SC1091
+  source /opt/ros/melodic/setup.bash
 fi
 pkill -f "python3.*\${INSTALL_DIR}/main\.py" >/dev/null 2>&1 || true
 pkill -f "vsis_http_slam_tap" >/dev/null 2>&1 || true
-sleep 0.8
+sleep 0.6
 cd "\${INSTALL_DIR}"
 nohup setsid python3 "\${INSTALL_DIR}/main.py" \\
-  --host 0.0.0.0 --port ${PORT} \\
+  --host 0.0.0.0 --port "\${PORT}" \\
 ${BRIDGE_FLAG}  --motion-udp-host "${MOTION_UDP_HOST}" \\
   --motion-udp-port ${MOTION_UDP_PORT} \\
   --motion-udp-source-ip "${MOTION_UDP_SRC_IP}" \\
   --motion-udp-source-port ${MOTION_UDP_SRC_PORT} \\
   --lora-serial-port auto \\
   > "\${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null &
-sleep 0.8
+for _ in \$(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done
+exit 0
 EOF
 
 docker exec "$CONTAINER" rm -f /tmp/vsis_lower_deploy.tar.gz
 docker exec "$CONTAINER" mkdir -p "$INSTALL_DIR"
 docker cp "$TMP_TAR" "${CONTAINER}:/tmp/vsis_lower_deploy.tar.gz"
 docker cp "$TMP_START_SH" "${CONTAINER}:${INSTALL_DIR}/start_in_container.sh"
-docker exec "$CONTAINER" bash -c "mkdir -p '$INSTALL_DIR' && tar -xzf /tmp/vsis_lower_deploy.tar.gz -C '$INSTALL_DIR' && rm -f /tmp/vsis_lower_deploy.tar.gz && chmod +x '$INSTALL_DIR/start_in_container.sh'"
-echo "[4/6] 已同步 lower_computer 至容器 ${CONTAINER}:${INSTALL_DIR}"
+docker exec "$CONTAINER" bash -c "mkdir -p '$INSTALL_DIR' && tar -xzf /tmp/vsis_lower_deploy.tar.gz -C '$INSTALL_DIR' && rm -f /tmp/vsis_lower_deploy.tar.gz && chmod +x '$INSTALL_DIR/start_in_container.sh' '$INSTALL_DIR/ensure_container_autostart.sh'"
+docker update --restart=unless-stopped "$CONTAINER" >/dev/null 2>&1 || true
+echo "[4/6] 已同步 lower_computer 至容器 ${CONTAINER}:${INSTALL_DIR} (已设置 unless-stopped)"
 
 if [[ "$SKIP_HOST_BRIDGE" -eq 0 ]]; then
   mkdir -p "$BRIDGE_DIR"
@@ -495,7 +577,7 @@ else
   echo "[5/6] 已跳过宿主机桥接"
 fi
 
-docker exec "$CONTAINER" bash "${INSTALL_DIR}/start_in_container.sh"
+docker exec "$CONTAINER" bash "${INSTALL_DIR}/ensure_container_autostart.sh" --restart --port "$PORT"
 
 if [[ -n "$SRC_SCRIPT_FILE" && -f "$SRC_SCRIPT_FILE" ]]; then
   tr -d '\r' <"$SRC_SCRIPT_FILE" >"$SYNC_DIR/.robot_auto_deploy.tmp"
