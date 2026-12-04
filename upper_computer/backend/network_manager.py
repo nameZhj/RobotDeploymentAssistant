@@ -29,12 +29,12 @@ class NetworkManager:
         self.scan_progress = 0
         self.scan_results: List[Dict[str, Any]] = []
 
-        # 断网自动检测重连控制
-        self.auto_connect_enabled = True
+        # 断网自动检测控制（纯 HTTP 模式：不再启动后台 SSH 22 端口探测线程）
+        self.auto_connect_enabled = False
         self.auto_detecting = False
         self.last_auto_check_time = 0.0
         self._last_attempt_time = 0.0
-        self.last_auto_status_msg = "初始化中"
+        self.last_auto_status_msg = "纯 HTTP 模式（已禁用 SSH 探测）"
         self._daemon_thread: Optional[threading.Thread] = None
         self._stop_daemon_event = threading.Event()
         self._manual_disconnect_pause_until = 0.0
@@ -154,8 +154,8 @@ class NetworkManager:
             "msg": "未发现可配置的物理以太网卡"
         }
 
-    def _check_ip_port(self, ip: str, port: int = 22, timeout: float = 0.35) -> Optional[Dict[str, Any]]:
-        """探测单个 IP 的 22 端口连通性"""
+    def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35) -> Optional[Dict[str, Any]]:
+        """探测单个 IP 的下位机 HTTP 服务端口连通性（默认 8090，禁用 SSH 22 探测）"""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -169,8 +169,8 @@ class NetworkManager:
                     "status": "online",
                     "banner": "",
                     "is_robot_default": is_robot_default,
-                    "device_type": "G1/Go2 Robot" if is_robot_default else "SSH Device",
-                    "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else "局域网活跃SSH主机"
+                    "device_type": "G1/Go2 Robot" if is_robot_default else "HTTP Robot Node",
+                    "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else "局域网活跃 HTTP 节点"
                 }
         except Exception:
             pass
@@ -184,121 +184,75 @@ class NetworkManager:
 
     def auto_detect_and_connect(self, force_configure_nic: bool = False, timeout: float = 2.0) -> Dict[str, Any]:
         """
-        全自动化断网/直连网络探测与连接：
-        1. 若已连接且健康，直接返回；
-        2. 若未处于 192.168.123.x 网段且 force_configure_nic 为 True，自愈配置网卡；
-        3. 并发高速探测候选机器人 IP；
-        4. 命中后自动握手建立 SSH 连接。
+        纯 HTTP 自动探测与直连自愈：
+        1. 优先通过 http_lower_bridge 探测已录入编队机器人的 HTTP :8090 服务；
+        2. 均离线且启用了直连配置时自愈网卡后，仅探测候选直连 IP 的 HTTP :8090（绝不探测/握手 SSH 22）。
         """
-        from .ssh_client import ssh_manager
+        from backend.http_lower_bridge import http_lower_bridge
 
-        if ssh_manager.is_connected():
-            lat = ssh_manager.test_latency()
-            if lat >= 0:
-                return {
-                    "success": True,
-                    "connected": True,
-                    "target_ip": ssh_manager.host,
-                    "msg": f"机器人已处于连接状态 ({ssh_manager.host}:{ssh_manager.port})，延迟: {lat:.1f}ms"
-                }
-
-        # 避免并发或高频尝试造成 OpenSSH 握手队列过载 (冷却 6.0 秒)
         now = time.time()
-        if now - self._last_attempt_time < 6.0:
+        if now - self._last_attempt_time < 2.0:
             return {
                 "success": False,
                 "connected": False,
-                "msg": f"正在等待重连冷却 ({int(6.0 - (now - self._last_attempt_time))}s)..."
+                "msg": f"正在等待探测冷却 ({int(2.0 - (now - self._last_attempt_time))}s)...",
             }
         self._last_attempt_time = now
-
-        # 0. 优先检测本机物理以太网卡是否已插入网线并就绪
-        if sys.platform == "win32":
-            nics = self.get_local_interfaces()
-            has_physical_eth = any(
-                n.get("is_up") and ("以太网" in n["name"] or "ethernet" in n["name"].lower())
-                and not n.get("is_loopback") and "vethernet" not in n["name"].lower() and "wsl" not in n["name"].lower()
-                for n in nics
-            )
-            if not has_physical_eth:
-                self.auto_detecting = False
-                self.last_auto_status_msg = "网线未连接"
-                return {
-                    "success": False,
-                    "connected": False,
-                    "msg": "物理以太网卡未连接网线，请先连接机器人直连网线"
-                }
-
         self.auto_detecting = True
-        self.last_auto_check_time = time.time()
-        self.last_auto_status_msg = "正在探测机器人..."
+        self.last_auto_check_time = now
+        self.last_auto_status_msg = "正在通过 HTTP 探测机器人..."
 
-        # 1. 检查或自愈网卡
-        if force_configure_nic:
-            heal_res = self.auto_heal_nic()
-            if heal_res.get("healed"):
-                time.sleep(0.8)
-
-        # 2. 候选常用 IP 列表 (优先精准探测当前配置的 IP 或默认有线口 IP)
-        priority_ips = [ssh_manager.host or WIRED_DEFAULT_ROBOT_IP]
-        for extra in WIRED_SCAN_PRIORITY_IPS:
-            if extra not in priority_ips:
-                priority_ips.append(extra)
-
-        found_ip = None
-        for ip in priority_ips:
-            res = self._check_ip_port(ip, 22, 0.3)
-            if res and res.get("status") == "online":
-                found_ip = ip
-                break
-
-        # 3. 若候选 IP 命中，立即握手连接（凭据读自 ssh_manager 凭据存储；无凭据则跳过自动 SSH 并记录状态）
-        if found_ip:
-            if not ssh_manager.username or not ssh_manager.password:
-                if self._warned_missing_creds_ip != found_ip:
-                    logger.warning(f"探测到 {found_ip} 在线，但未配置 SSH 凭据，跳过自动连接")
-                    self._warned_missing_creds_ip = found_ip
-                self.auto_detecting = False
-                self.last_auto_status_msg = f"探测到 {found_ip} 在线，但未配置 SSH 凭据，已跳过自动连接"
-                return {
-                    "success": False,
-                    "connected": False,
-                    "target_ip": found_ip,
-                    "msg": f"探测到机器人 {found_ip} 在线，但未配置 SSH 凭据，请先在连接设置中填写用户名与密码"
-                }
-            self._warned_missing_creds_ip = ""
-            self.last_auto_status_msg = f"正在连接 {found_ip}..."
-            ssh_manager.set_credentials(host=found_ip, port=22, username=ssh_manager.username, password=ssh_manager.password)
-            ok, msg = ssh_manager.connect(timeout=timeout)
-            self.auto_detecting = False
-            if ok:
-                self.last_auto_status_msg = f"已连接 ({found_ip})"
+        try:
+            online_ip, online_port, health = http_lower_bridge.find_online_http_endpoint()
+            if health.get("online"):
+                self.last_auto_status_msg = f"HTTP 已连接 ({online_ip}:{online_port})"
                 return {
                     "success": True,
                     "connected": True,
-                    "target_ip": found_ip,
-                    "msg": f"自动探测成功！已连接至机器人 [{found_ip}]"
-                }
-            else:
-                self.last_auto_status_msg = f"{found_ip} 未就绪"
-                return {
-                    "success": False,
-                    "connected": False,
-                    "target_ip": found_ip,
-                    "msg": f"探测到主机 {found_ip}，但 SSH 握手未通过"
+                    "transport": "WIFI_HTTP",
+                    "target_ip": online_ip,
+                    "port": online_port,
+                    "msg": f"HTTP 探测成功！已连接机器人 [{online_ip}:{online_port}]",
                 }
 
-        self.auto_detecting = False
-        self.last_auto_status_msg = "等待机器人上线"
-        return {
-            "success": False,
-            "connected": False,
-            "msg": "未在 192.168.123.x 网段探测到在线机器人，请确认网线已插好或机器人已开机"
-        }
+            if force_configure_nic:
+                heal_res = self.auto_heal_nic()
+                if heal_res.get("healed"):
+                    time.sleep(0.8)
 
-    def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 22) -> List[Dict[str, Any]]:
+            candidates = [WIRED_DEFAULT_ROBOT_IP]
+            for extra in WIRED_SCAN_PRIORITY_IPS:
+                if extra not in candidates:
+                    candidates.append(extra)
+
+            http_port = http_lower_bridge.default_port
+            for ip in candidates:
+                h = http_lower_bridge.check_health(ip, port=http_port)
+                if h.get("online"):
+                    http_lower_bridge.active_robot_ip = ip
+                    self.last_auto_status_msg = f"HTTP 已连接 ({ip}:{http_port})"
+                    return {
+                        "success": True,
+                        "connected": True,
+                        "transport": "WIFI_HTTP",
+                        "target_ip": ip,
+                        "port": http_port,
+                        "msg": f"HTTP 探测成功！已连接机器人 [{ip}:{http_port}]",
+                    }
+
+            self.last_auto_status_msg = "未探测到在线 HTTP 机器人"
+            return {
+                "success": False,
+                "connected": False,
+                "transport": "WIFI_HTTP",
+                "msg": f"未探测到下位机 HTTP (:{http_port}) 在线，请检查网络连接或下位机服务",
+            }
+        finally:
+            self.auto_detecting = False
+
+    def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 8090) -> List[Dict[str, Any]]:
         """
-        多线程并发扫描局域网网段 (默认 192.168.123.1 - 254)
+        多线程并发扫描局域网网段 HTTP 端口 (默认 8090)
         """
         self.scanning = True
         self.scan_progress = 0
@@ -346,39 +300,12 @@ class NetworkManager:
         self._manual_disconnect_pause_until = time.time() + seconds
 
     def start_background_daemon(self):
-        """启动断网自动探测与自愈重连常驻守护线程"""
-        if self._daemon_thread and self._daemon_thread.is_alive():
-            return
-
-        self._stop_daemon_event.clear()
-
-        def _worker():
-            from .ssh_client import ssh_manager
-            logger.info("后台断网自动检测与重连守护进程已启动")
-            while not self._stop_daemon_event.is_set():
-                try:
-                    now = time.time()
-                    if self.auto_connect_enabled and now > self._manual_disconnect_pause_until:
-                        # 若未连接，执行快速探测重连 (使用充裕超时确保 SSH banner 握手成功)
-                        if not ssh_manager.is_connected():
-                            self.auto_detect_and_connect(force_configure_nic=False, timeout=5.0)
-                        else:
-                            # 已连接状态下做轻量存活探测
-                            lat = ssh_manager.test_latency()
-                            if lat < 0:
-                                logger.warning("检测到机器人网络链路中断，准备自动探测重连...")
-                                ssh_manager.disconnect()
-                except Exception as e:
-                    logger.debug(f"Auto detector loop exception: {e}")
-
-                time.sleep(5.0)
-
-        self._daemon_thread = threading.Thread(target=_worker, daemon=True, name="AutoNetworkDetector")
-        self._daemon_thread.start()
+        """纯 HTTP 模式下不再启动后台 SSH 探测守护线程，保留方法以兼容旧调用。"""
+        self.auto_connect_enabled = False
+        return
 
     def stop_background_daemon(self):
         self._stop_daemon_event.set()
 
 
 network_manager = NetworkManager()
-network_manager.start_background_daemon()

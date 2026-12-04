@@ -26,6 +26,23 @@ def _is_text_input_widget(obj: object) -> bool:
     return False
 
 
+def _is_combo_or_popup(obj: object) -> bool:
+    cur = obj
+    for _ in range(6):
+        if cur is None:
+            return False
+        if isinstance(cur, QComboBox):
+            return True
+        try:
+            if isinstance(cur, QWidget) and (cur.windowFlags() & Qt.WindowType.Popup):
+                return True
+        except Exception:
+            pass
+        pfn = getattr(cur, "parent", None)
+        cur = pfn() if callable(pfn) else None
+    return False
+
+
 def clear_stray_input_focus() -> None:
     """Clear focus when an editable field/dropdown is holding keyboard events unintentionally."""
     fw = QApplication.focusWidget()
@@ -90,7 +107,7 @@ class UnifiedTeleopKeyFilter(QObject):
             or (self._modal is not None and modal is not None and modal is not self._modal)
         ):
             return False
-        if et == QEvent.Type.MouseButtonPress and not _is_text_input_widget(_obj):
+        if et == QEvent.Type.MouseButtonPress and not _is_text_input_widget(_obj) and not _is_combo_or_popup(_obj):
             clear_stray_input_focus()
             return False
         if et not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease):

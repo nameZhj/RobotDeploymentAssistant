@@ -1,6 +1,6 @@
 # @file: src/ui/mapping/teleop_dock_helper.py
 # @brief: Thin SLAM teleop bridge delegating to UnifiedQtTeleopController, off-GUI cloud frame builder, and PCD persistence.
-# @exports: TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map, record_saved_map_cas_async, bind_fleet_targets_refresh, validate_mapping_start_prereqs
+# @exports: TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map, record_saved_map_cas_async, bind_fleet_targets_refresh, validate_mapping_start_prereqs, build_mapping_target_entries, sync_mapping_target_combo, pick_sole_online_tid
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from src.core.paths import get_paths
 from src.domain.map_entities import PcdMapEntity
 from src.math.map_stage_transform import resolve_pcd_floor_leveling
 from src.network.fleet_selection_store import get_fleet_selection_store
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.persistence.pcd_grid_generator import generate_occupancy_grid_png, rasterize_cloud_to_qimage
 from src.persistence.pcd_parser import PcdPointCloud, load_pcd
 from src.protocol.receipt_bus import get_receipt_bus
@@ -232,3 +233,60 @@ def validate_mapping_start_prereqs(state: StudioStateService, target_id: str) ->
     if conflict:
         return f"目标机器人身份冲突，请先在首页确认重绑: {conflict}"
     return None
+
+
+def build_mapping_target_entries(state: StudioStateService) -> List[Tuple[str, Tuple[str, str]]]:
+    """Collect ordered (label, (tid, ip)) target entries from tracks and fleet registry."""
+    reg_ips = get_fleet_registry().get_ip_map()
+    seen, entries = set(), []
+    for t in state.tracks:
+        tid = str(t.target_id or "").strip().upper()
+        if tid and tid not in seen:
+            seen.add(tid)
+            entries.append((f"{t.name} [{tid}]", (tid, reg_ips.get(tid) or str(t.robot_ip or "").strip())))
+    for r in get_fleet_registry().get_robots():
+        tid, ip = str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()
+        if tid and ip and tid not in seen:
+            seen.add(tid)
+            entries.append((f"G1-{tid} [{tid}]", (tid, ip)))
+    return entries
+
+
+def sync_mapping_target_combo(combo: Any, entries: List[Tuple[str, Any]], preferred_tid: str = "") -> bool:
+    """Update target combo only when entries changed, preserving selection by robot ID (tid)."""
+    items = entries or [("请先添加机器人轨道", None)]
+    existing = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+    if existing == items:
+        return False
+    cur = combo.current_data()
+    cur_tid = str(cur[0]).strip().upper() if isinstance(cur, tuple) and cur else ""
+    want_tid = cur_tid or str(preferred_tid or "").strip().upper()
+    combo.blockSignals(True)
+    try:
+        combo.clear()
+        for label, data in items:
+            combo.addItem(label, data)
+        if want_tid:
+            for idx in range(combo.count()):
+                d = combo.itemData(idx)
+                if isinstance(d, tuple) and d and str(d[0]).strip().upper() == want_tid:
+                    combo.setCurrentIndex(idx)
+                    break
+    finally:
+        combo.blockSignals(False)
+    return True
+
+
+def pick_sole_online_tid(combo: Any, live_poses: Any, online_by_ip: Dict[str, bool]) -> str:
+    """Return the sole online robot ID in combo when exactly one robot is online, else ''."""
+    online_store = set(live_poses.get_online_target_ids()) if live_poses is not None else set()
+    online_tids: List[str] = []
+    for idx in range(combo.count()):
+        d = combo.itemData(idx)
+        if not (isinstance(d, tuple) and len(d) >= 2 and d[0]):
+            continue
+        tid, ip = str(d[0]).strip().upper(), str(d[1] or "").strip()
+        is_on = bool(online_by_ip[ip]) if (ip and ip in online_by_ip) else (tid in online_store)
+        if is_on and tid not in online_tids:
+            online_tids.append(tid)
+    return online_tids[0] if len(online_tids) == 1 else ""

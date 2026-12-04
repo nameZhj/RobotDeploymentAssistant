@@ -148,15 +148,15 @@ def run_flask() -> None:
         logger.error(f"Flask 服务异常退出: {ex}", exc_info=True)
 
 
-def _self_identify(timeout: float = 4.0) -> bool:
-    """R-2：请求本服务自标识端点 /api/status（绕过系统代理），确认 8088 上应答的是本应用。"""
+def _self_identify(timeout: float = 2.0) -> bool:
+    """R-2：请求本服务纯本地零阻塞自标识端点 /api/local_health（绕过系统代理），确认 8088 上应答的是本进程。"""
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://{HOST}:{PORT}/api/status", timeout=timeout) as resp:
+        with opener.open(f"http://{HOST}:{PORT}/api/local_health", timeout=timeout) as resp:
             data = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
     except Exception:
         return False
-    return isinstance(data, dict) and "connected" in data and "transport" in data
+    return isinstance(data, dict) and data.get("ok") is True and data.get("app") == "VSISLAB" and data.get("pid") == os.getpid()
 
 
 def wait_for_server(timeout: float = 10.0) -> bool:

@@ -46,16 +46,22 @@ class FleetLivePoseCoordinator(QObject):
         store = get_fleet_selection_store()
         return set(store.get_selected_ids()) if store.get_robots() else None
 
+    @staticmethod
+    def _current_fleet_sig() -> Set[Tuple[str, str]]:
+        return {
+            (str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip())
+            for r in get_fleet_registry().get_robots() if r.get("id")
+        }
+
     def _on_fleet_store_changed(self) -> None:
         if not self._running:
             return
-        robots = get_fleet_registry().get_robots()
-        fleet_sig = {(str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip()) for r in robots if r.get("id")}
+        fleet_sig = self._current_fleet_sig()
         track_sig = {(tr.target_id.strip().upper(), tr.robot_ip.strip()) for tr in self.state.tracks}
         is_mapping = bool(getattr(self.state.slam_client.state, "active", False))
         is_choreo = any(self.state.arbiter.get_state(tr.target_id).value == "CHOREO" for tr in self.state.tracks)
         if not is_mapping and not is_choreo:
-            if fleet_sig != self._last_synced_fleet_sig and fleet_sig != track_sig:
+            if self._last_synced_fleet_sig is not None and fleet_sig != self._last_synced_fleet_sig and fleet_sig != track_sig:
                 self.state.reload_all()
                 self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
             self._last_synced_fleet_sig = fleet_sig
@@ -71,6 +77,7 @@ class FleetLivePoseCoordinator(QObject):
 
     def start(self) -> None:
         self._running = True
+        self._last_synced_fleet_sig = self._current_fleet_sig()
         get_fleet_selection_store().subscribe(self._store_cb)
         self.sync_fleet()
 

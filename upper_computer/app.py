@@ -152,14 +152,19 @@ def static_proxy(path):
 # ==========================================
 # 1. 状态与连接管理 API
 # ==========================================
+@app.route("/api/local_health", methods=["GET"])
+def get_local_health():
+    """纯本地零网络 I/O 探活端点，仅供上位机启动自识别毫秒级确认 Flask 就绪。"""
+    return jsonify({"ok": True, "app": "VSISLAB", "pid": os.getpid()})
+
+
 @app.route("/api/status", methods=["GET"])
 def get_status():
     http_ip, http_port, http_info = http_lower_bridge.find_online_http_endpoint()
-    ssh_conn = ssh_manager.is_connected()
     if http_info.get("online"):
         return jsonify({
             "connected": True,
-            "ssh_connected": ssh_conn,
+            "ssh_connected": False,
             "transport": "WIFI_HTTP",
             "host": http_ip,
             "port": http_info.get("port", http_port),
@@ -169,73 +174,78 @@ def get_status():
             "auto_status_msg": f"Wi-Fi HTTP 在线 ({http_ip})",
             "auto_connect_enabled": False,
         })
-    latency = ssh_manager.test_latency() if ssh_conn else -1.0
     return jsonify({
         "connected": False,
-        "ssh_connected": ssh_conn,
+        "ssh_connected": False,
         "transport": "WIFI_HTTP",
-        "host": http_ip or (ssh_manager.host if ssh_conn else ""),
-        "port": http_lower_bridge.default_port if http_ip else (ssh_manager.port if ssh_conn else get_default_http_port()),
-        "username": ssh_manager.username if ssh_conn else "http",
-        "latency_ms": latency,
-        "auto_detecting": network_manager.auto_detecting,
-        "auto_status_msg": network_manager.last_auto_status_msg,
-        "auto_connect_enabled": network_manager.auto_connect_enabled,
+        "host": http_ip,
+        "port": http_port,
+        "username": "http",
+        "latency_ms": -1.0,
+        "auto_detecting": False,
+        "auto_status_msg": "等待机器人 HTTP (:8090) 上线",
+        "auto_connect_enabled": False,
     })
 
 
 @app.route("/api/connect", methods=["POST"])
 def connect_robot():
     data = request.json or {}
-    host = data.get("host", WIRED_DEFAULT_ROBOT_IP)
-    port = int(data.get("port", 22))
-    username = (data.get("username") or "").strip()
-    password = data.get("password") or ""
-    if not username or not password:
-        # W-7: 不再回退硬编码默认凭据 unitree/123，缺失时显式拒绝
+    host = (data.get("host") or WIRED_DEFAULT_ROBOT_IP).strip()
+    raw_port = int(data.get("port") or 0)
+    use_port = http_lower_bridge.default_port if raw_port in (0, 22) else raw_port
+    health = http_lower_bridge.check_health(host, port=use_port)
+    if health.get("online"):
+        http_lower_bridge.active_robot_ip = host
         return jsonify({
-            "success": False,
-            "connected": False,
-            "msg": "缺少 SSH 用户名或密码，请填写机器人连接凭据后重试"
-        }), 400
-
-    ssh_manager.set_credentials(host, port, username, password)
-    ok, msg = ssh_manager.connect(timeout=3.5)
-    return jsonify({"success": ok, "msg": msg, "connected": ok})
+            "success": True,
+            "connected": True,
+            "transport": "WIFI_HTTP",
+            "host": host,
+            "port": use_port,
+            "msg": f"HTTP 直连成功 ({host}:{use_port})",
+        })
+    return jsonify({
+        "success": False,
+        "connected": False,
+        "transport": "WIFI_HTTP",
+        "host": host,
+        "port": use_port,
+        "msg": health.get("msg") or f"无法连接下位机 HTTP ({host}:{use_port})",
+    })
 
 
 @app.route("/api/disconnect", methods=["POST"])
 def disconnect_robot():
     network_manager.pause_auto_reconnect(15.0)
-    ssh_manager.disconnect()
-    return jsonify({"success": True, "msg": "已断开连接（已暂停自动重连 15 秒）"})
+    return jsonify({"success": True, "msg": "纯 HTTP 模式无需断开 SSH 连接"})
 
 
 @app.route("/api/startup_check", methods=["GET", "POST"])
 def startup_check():
-    """
-    启动自检：优先通过 Wi-Fi 局域网 HTTP 检查在线机器人授权、容器与进程状态；
-    未绑定无线 HTTP 目标时兼容旧 SSH 探测。
-    """
+    """启动自检：完全通过 HTTP (:8090) 检查在线机器人授权、容器与进程状态（禁用 SSH 探测）。"""
     data = request.get_json(silent=True) if request.method == "POST" else {}
     robot_ip = (data or {}).get("robot_ip", "") or request.args.get("robot_ip", "")
     if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
         http_res = http_lower_bridge.startup_check(robot_ip=robot_ip)
         if http_res.get("connected"):
             return jsonify(http_res)
-
-    if not ssh_manager.is_connected():
-        network_manager.auto_detect_and_connect(force_configure_nic=False, timeout=2.0)
-
-    status_res = license_service.check_remote_license_status()
-    latency = ssh_manager.test_latency() if ssh_manager.is_connected() else -1.0
-    status_res["latency_ms"] = latency
-    status_res["host"] = ssh_manager.host
-    status_res["port"] = ssh_manager.port
-    status_res["username"] = ssh_manager.username
-    status_res["auto_detecting"] = network_manager.auto_detecting
-    status_res["auto_status_msg"] = network_manager.last_auto_status_msg
-    return jsonify(status_res)
+    return jsonify({
+        "ok": True,
+        "connected": False,
+        "http_used": True,
+        "transport": "WIFI_HTTP",
+        "host": http_lower_bridge.active_robot_ip,
+        "port": http_lower_bridge.default_port,
+        "username": "http",
+        "latency_ms": -1.0,
+        "has_license": False,
+        "license_valid": False,
+        "is_container_running": False,
+        "is_ctrl_running": False,
+        "auto_detecting": False,
+        "auto_status_msg": "等待机器人 HTTP (:8090) 上线",
+    })
 
 
 # ==========================================
@@ -287,12 +297,13 @@ def auto_detect_and_connect_api():
 
 @app.route("/api/network/auto_status", methods=["GET"])
 def get_auto_network_status():
+    http_ip, _, http_info = http_lower_bridge.find_online_http_endpoint()
     return jsonify({
-        "auto_connect_enabled": network_manager.auto_connect_enabled,
+        "auto_connect_enabled": False,
         "auto_detecting": network_manager.auto_detecting,
         "last_msg": network_manager.last_auto_status_msg,
-        "connected": ssh_manager.is_connected(),
-        "host": ssh_manager.host
+        "connected": bool(http_info.get("online")),
+        "host": http_ip,
     })
 
 
@@ -773,41 +784,41 @@ def ensure_container_autostart_and_start():
     """优先检验开机自启状态和程序启动状态；若自启缺失或程序未运行，则补全自启并主动拉起服务。"""
     data = request.get_json(silent=True) or {}
     robot_ip = data.get("robot_ip", "")
-    if ssh_manager.is_connected() and not robot_ip:
-        res = deployment_core.ensure_autostart_and_services()
-        return jsonify(res)
-    if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
-        ip, _, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=robot_ip)
-        if ip and health.get("online"):
-            actions = []
-            docker_res = http_lower_bridge.get_docker_status(robot_ip=ip)
-            d_data = docker_res.get("data") or {}
-            if not d_data.get("lower_autostart_configured") or not d_data.get("autostart_configured"):
-                rid = str(d_data.get("robot_id") or health.get("robot_id") or "A").strip().upper()
-                set_res = http_lower_bridge.set_robot_id(rid, robot_ip=ip)
-                if set_res.get("ok"):
-                    actions.append("已补全容器开机自启钩子")
-            proc_res = http_lower_bridge.get_processes(robot_ip=ip)
-            if not proc_res.get("g1_ctrl_running"):
-                start_res = http_lower_bridge.control_processes("start", robot_ip=ip)
-                if start_res.get("ok"):
-                    actions.append("已主动拉起机载运控 (run_bg.sh)")
-            final_docker = http_lower_bridge.get_docker_status(robot_ip=ip).get("data") or {}
-            final_proc = http_lower_bridge.get_processes(robot_ip=ip)
-            return jsonify({
-                "success": True,
-                "http_used": True,
-                "actions": actions,
-                "status": {
-                    **final_docker,
-                    "running": True,
-                    "lower_http_running": True,
-                    "g1_ctrl_running": bool(final_proc.get("g1_ctrl_running")),
-                },
-                "msg": "；".join(actions) if actions else "自启配置与机载程序均已运行",
-            })
-    res = deployment_core.ensure_autostart_and_services()
-    return jsonify(res)
+    ip, _, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=robot_ip)
+    if ip and health.get("online"):
+        actions = []
+        docker_res = http_lower_bridge.get_docker_status(robot_ip=ip)
+        d_data = docker_res.get("data") or {}
+        if not d_data.get("lower_autostart_configured") or not d_data.get("autostart_configured"):
+            rid = str(d_data.get("robot_id") or health.get("robot_id") or "A").strip().upper()
+            set_res = http_lower_bridge.set_robot_id(rid, robot_ip=ip)
+            if set_res.get("ok"):
+                actions.append("已补全容器开机自启钩子")
+        proc_res = http_lower_bridge.get_processes(robot_ip=ip)
+        if not proc_res.get("g1_ctrl_running"):
+            start_res = http_lower_bridge.control_processes("start", robot_ip=ip)
+            if start_res.get("ok"):
+                actions.append("已主动拉起机载运控 (run_bg.sh)")
+        final_docker = http_lower_bridge.get_docker_status(robot_ip=ip).get("data") or {}
+        final_proc = http_lower_bridge.get_processes(robot_ip=ip)
+        return jsonify({
+            "success": True,
+            "http_used": True,
+            "actions": actions,
+            "status": {
+                **final_docker,
+                "running": True,
+                "lower_http_running": True,
+                "g1_ctrl_running": bool(final_proc.get("g1_ctrl_running")),
+            },
+            "msg": "；".join(actions) if actions else "自启配置与机载程序均已运行",
+        })
+    return jsonify({
+        "success": False,
+        "http_used": True,
+        "actions": [],
+        "msg": "请先确保机器人下位机 HTTP (:8090) 在线",
+    })
 
 
 @app.route("/api/robot/check_env", methods=["POST"])
