@@ -68,7 +68,9 @@ def post_nav_web_api(
         with opener.open(req, timeout=max(0.3, float(timeout_s))) as resp:
             raw = resp.read().decode("utf-8", errors="ignore").strip()
             parsed = json.loads(raw) if raw else {}
-            return (200 <= int(resp.status) < 300), (parsed if isinstance(parsed, dict) else {}), ""
+            body_ok = (not isinstance(parsed, dict)) or (parsed.get("ok") is not False and parsed.get("success") is not False)
+            msg = "" if body_ok else str(parsed.get("message") or parsed.get("error") or "nav_web rejected")
+            return (200 <= int(resp.status) < 300 and body_ok), (parsed if isinstance(parsed, dict) else {}), msg
     except Exception as ex:
         return False, {}, str(ex)
 

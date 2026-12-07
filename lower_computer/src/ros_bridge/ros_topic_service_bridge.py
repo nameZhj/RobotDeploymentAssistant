@@ -187,15 +187,16 @@ class RosTopicServiceBridge:
         m = re.search(r"data:\s*['\"]?([^\r\n'\"]+)['\"]?", out)
         return m.group(1).strip() if m else None
 
-    def publish_nav_goal(self, x: float, y: float, yaw: float, frame_id: str = "map", force_cli: bool = False) -> Dict[str, Any]:
+    def publish_nav_goal(self, x: float, y: float, yaw: float, frame_id: str = "map", force_cli: bool = False, bypass_web: bool = False) -> Dict[str, Any]:
         err = self._check_ready()
         if err:
             return {"ok": False, "ros_available": False, "reason": err}
         topic = self.discovery.discover_topics().goal_topic
         if not force_cli and self._use_inproc_ros():
-            ok_w, _, _ = post_nav_web_api("/goal", {"x": round(float(x), 3), "y": round(float(y), 3), "yaw": round(float(yaw), 4)})
-            if ok_w:
-                return {"ok": True, "ros_available": True, "topic": "nav_web:8095/goal", "goal": {"x": x, "y": y, "yaw": yaw, "frame_id": frame_id}, "stdout": "", "reason": ""}
+            if not bypass_web:
+                ok_w, _, _ = post_nav_web_api("/goal", {"x": round(float(x), 3), "y": round(float(y), 3), "yaw": round(float(yaw), 4)})
+                if ok_w:
+                    return {"ok": True, "ros_available": True, "topic": "nav_web:8095/goal", "goal": {"x": x, "y": y, "yaw": yaw, "frame_id": frame_id}, "stdout": "", "reason": ""}
             ok, _ = publish_pose_stamped_inproc(topic, x, y, yaw, frame_id)
             if ok:
                 return {"ok": True, "ros_available": True, "topic": topic, "goal": {"x": x, "y": y, "yaw": yaw, "frame_id": frame_id}, "stdout": "", "reason": ""}

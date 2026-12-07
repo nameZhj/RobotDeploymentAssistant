@@ -93,6 +93,8 @@ def navigate_to_pose(
 ) -> Tuple[bool, str]:
     """Navigate robot to (tx, ty, tyaw) with reliable goal delivery, retry on empty path, and pause/resume."""
     udp = motion_exec.motion_udp
+    if slam_tap is not None and hasattr(slam_tap, "clear_nav_path"):
+        slam_tap.clear_nav_path()
     nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else 0
     pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
     log_agent_event(
@@ -102,9 +104,9 @@ def navigate_to_pose(
     if not pub_res.get("ok"):
         return False, str(pub_res.get("reason", "发布导航目标点失败"))
 
-    goal_pub_ts = time.monotonic()
-    retry_count = 0
-    start_pose: Optional[Tuple[float, float]] = None
+    goal_pub_ts = last_progress_ts = time.monotonic()
+    retry_count, best_dist = 0, float("inf")
+    anchor_pose: Optional[Tuple[float, float]] = None
     xy_arrived_ts: Optional[float] = None
 
     while not stop_event.is_set():
@@ -124,11 +126,14 @@ def navigate_to_pose(
             ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
             if not ok_g:
                 return False, f"恢复导航前切换 GAIT 失败: {err_g}"
+            if slam_tap is not None and hasattr(slam_tap, "clear_nav_path"):
+                slam_tap.clear_nav_path()
             nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else nav_seq0
             pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
             if not pub_res.get("ok"):
                 return False, str(pub_res.get("reason", "恢复导航目标点失败"))
-            goal_pub_ts, start_pose, xy_arrived_ts = time.monotonic(), None, None
+            goal_pub_ts = last_progress_ts = time.monotonic()
+            anchor_pose, best_dist, retry_count, xy_arrived_ts = None, float("inf"), 0, None
 
         cur_seq, cur_nst, cur_nrsn = udp.tracker.get_nav_state() if udp is not None else (0, "", "")
         since_pub = time.monotonic() - goal_pub_ts
@@ -152,27 +157,45 @@ def navigate_to_pose(
             return False, f"ROS 导航异常: {local_nav_st}"
 
         if pose is not None:
-            if start_pose is None:
-                start_pose = (pose[0], pose[1])
             dist = math.hypot(pose[0] - tx, pose[1] - ty)
-            moved = math.hypot(pose[0] - start_pose[0], pose[1] - start_pose[1])
+            if anchor_pose is None:
+                anchor_pose, best_dist = (pose[0], pose[1]), dist
+            elif math.hypot(pose[0] - anchor_pose[0], pose[1] - anchor_pose[1]) >= 0.08 or (best_dist - dist) >= 0.08:
+                anchor_pose, best_dist, last_progress_ts = (pose[0], pose[1]), min(best_dist, dist), time.monotonic()
             m = motion_exec.get_state()["motion"]
             webhook.emit_async(callback_url, "STEP_PROGRESS", {
                 "step_index": idx, "title": title, "waypoint_index": wp_i + 1, "waypoint_total": wp_n,
                 "target_id": target_id, "state": state_dict_fn(),
                 "pose": {"x": pose[0], "y": pose[1], "yaw": pose[2]},
-                "localization_confidence": conf,
-                "localization_delay_ms": delay_ms,
+                "goal": {"x": round(tx, 3), "y": round(ty, 3)}, "path_len": path_len,
+                "localization_confidence": conf, "localization_delay_ms": delay_ms,
                 "remaining_distance_m": round(dist, 3), "local_nav_status": local_nav_st,
                 "motion_state": m.get("state", ""), "nav_input": m.get("nav_input", ""), "nav_status": m.get("nav_status", ""),
             })
-            cmd_timed_out = cur_seq > nav_seq0 and cur_nst in ("PAUSED", "FAILED") and cur_nrsn in ("CMD_VEL_TIMEOUT", "TIMEOUT")
-            if dist > tol and not pause_event.is_set() and retry_count < 2 and (time.monotonic() - goal_pub_ts) >= 3.0 and moved < 0.10 and (path_len == 0 or cmd_timed_out):
-                retry_count += 1
-                goal_pub_ts = time.monotonic()
-                nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else nav_seq0
-                r_pub = ros_bridge.publish_nav_goal(tx, ty, tyaw, force_cli=(retry_count >= 2))
-                log_agent_event("CHAIN_NAV_RETRY", f"step={idx} retry={retry_count} path={path_len} moved={moved:.2f}", ok=bool(r_pub.get("ok")), reason=r_pub.get("reason", ""))
+            stall_s = time.monotonic() - last_progress_ts
+            if dist > tol and not pause_event.is_set() and stall_s >= 4.0:
+                if retry_count < 3:
+                    retry_count += 1
+                    goal_pub_ts = last_progress_ts = time.monotonic()
+                    anchor_pose = (pose[0], pose[1])
+                    motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
+                    if udp is not None and udp.tracker.mode == "GAIT" and udp.tracker.nav_input == "TIMEOUT":
+                        motion_exec._send_udp("GAIT")
+                    ros_bridge.cancel_planning()
+                    if slam_tap is not None and hasattr(slam_tap, "clear_nav_path"):
+                        slam_tap.clear_nav_path()
+                    nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else nav_seq0
+                    r_pub = ros_bridge.publish_nav_goal(tx, ty, tyaw, force_cli=(retry_count >= 2), bypass_web=(retry_count >= 1))
+                    log_agent_event("CHAIN_NAV_RETRY", f"step={idx} retry={retry_count} path={path_len} stall={stall_s:.1f}s", ok=bool(r_pub.get("ok")), reason=r_pub.get("reason", ""))
+                    webhook.emit_async(callback_url, "STEP_STATUS", {
+                        "step_index": idx, "title": title, "target_id": target_id, "phase": "nav_retry",
+                        "message": f"未检测到移动(距目标 {dist:.2f}m, 路径={path_len}点, 状态={m.get('state','')}/{m.get('nav_input','')})，第 {retry_count}/3 次重试下发目标点",
+                        "state": state_dict_fn(),
+                    })
+                elif stall_s >= 8.0:
+                    ros_bridge.cancel_planning(); ros_bridge.stop_cmd_vel()
+                    hint = "目标点可能不可达或被障碍物阻挡，请检查目标点/地图/定位" if path_len == 0 else "请检查定位置信度与运控 GAIT/cmd_vel 链路"
+                    return False, f"导航至 '{title}' ({tx:.2f},{ty:.2f}) 停滞未移动(距目标 {dist:.2f}m, 路径={path_len}点, 状态={m.get('state','')}/{m.get('nav_input','')}/{local_nav_st or ''})：{hint}"
             paused_udp = cur_seq > nav_seq0 and cur_nst == "PAUSED" and cur_nrsn not in ("", "CMD_VEL_TIMEOUT", "TIMEOUT")
             nav_ok = True if not is_final else (ros_st in ("", "SUCCEEDED", "REACHED", "ARRIVED", "IDLE") and not paused_udp)
             if dist <= tol:

@@ -262,6 +262,12 @@ class RosLiveSlamTap:
             return self._cloud_seq
         return self.push_cloud_bytes(b"".join(struct.pack("<fff", float(x), float(y), float(z)) for x, y, z in xyz_points), len(xyz_points))
 
+    def clear_nav_path(self) -> None:
+        """Clear cached global_path and local_nav_status before publishing a new navigation goal."""
+        with self._cond:
+            self._latest_state["global_path"] = []
+            self._latest_state["local_nav_status"] = None
+
     def get_live_state(self) -> Dict[str, Any]:
         with self._cond:
             return dict(self._latest_state)

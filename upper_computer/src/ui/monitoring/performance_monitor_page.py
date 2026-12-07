@@ -176,6 +176,10 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             st_up = str(p.get("status") or "").upper()
             rem = p.get("remaining_distance_m")
             rem_s = f" 距目标 {rem:.2f}m" if isinstance(rem, (int, float)) else ""
+            diag_parts = [str(p.get(k) or "") for k in ("motion_state", "nav_input", "local_nav_status") if p.get(k)]
+            if isinstance(p.get("path_len"), int) and p["path_len"] >= 0:
+                diag_parts.append(f"路径{p['path_len']}")
+            diag_s = f" [{'·'.join(diag_parts)}]" if (ev_name == "STEP_PROGRESS" and diag_parts) else ""
             err_val = p.get("error") or p.get("reason")
             is_err_line = bool(p.get("error")) or ev_name in ("TASK_ERROR", "ROBOT_FAULT", "CHAIN_ABORTED") or (
                 ev_name == "NAV_STATUS_CHANGED" and st_up == "FAILED" and rsn_up not in ("", "USER_CANCEL", "CMD_VEL_TIMEOUT", "TIMEOUT")
@@ -196,7 +200,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
                 elif phase == "nav_ready":
                     self.phase_badge.setText("演出中"); self.phase_badge.set_tone("ok")
             elif not skip_log:
-                self.log_box.appendPlainText(f"[HTTP-CB {tgt}] {ev_name} {title}{rem_s}{err_s}".strip())
+                self.log_box.appendPlainText(f"[HTTP-CB {tgt}] {ev_name} {title}{rem_s}{diag_s}{err_s}".strip())
             cb_rec = self.state.callback_listener.latest_by_target.get(tgt)
             self.state.live_poses.update_from_callback(tgt, p, cb_rec if isinstance(cb_rec, dict) else None)
             active_scope = set(getattr(self, "_active_show_tids", None) or ()) or (set(get_fleet_selection_store().get_selected_ids()) if get_fleet_registry().get_robots() else set())
