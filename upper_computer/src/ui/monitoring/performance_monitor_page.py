@@ -179,6 +179,8 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             diag_parts = [str(p.get(k) or "") for k in ("motion_state", "nav_input", "local_nav_status") if p.get(k)]
             if isinstance(p.get("path_len"), int) and p["path_len"] >= 0:
                 diag_parts.append(f"路径{p['path_len']}")
+            if isinstance(p.get("cmd_vel"), list) and len(p["cmd_vel"]) >= 3:
+                diag_parts.append(f"v={p['cmd_vel'][0]:.2f},{p['cmd_vel'][2]:.2f}")
             diag_s = f" [{'·'.join(diag_parts)}]" if (ev_name == "STEP_PROGRESS" and diag_parts) else ""
             err_val = p.get("error") or p.get("reason")
             is_err_line = bool(p.get("error")) or ev_name in ("TASK_ERROR", "ROBOT_FAULT", "CHAIN_ABORTED") or (

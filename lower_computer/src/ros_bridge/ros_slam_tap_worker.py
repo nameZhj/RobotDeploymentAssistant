@@ -8,7 +8,7 @@ ROSPY_WORKER_CODE = r"""
 import base64, json, math, struct, sys, threading, time
 import rospy, rostopic
 from nav_msgs.msg import Odometry, Path
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from sensor_msgs.msg import LaserScan, PointCloud2
 from std_msgs.msg import Float32
 try:
@@ -23,7 +23,7 @@ voxel_size = [0.08]
 state = {
     "pose": None, "pose_source": "", "odom_child_frame": "", "tf_odom_to_base_yaw_deg": None,
     "localization_confidence": None, "localization_delay_ms": None,
-    "local_nav_status": None, "global_path": [], "scan_xy": [], "cloud_seq": 0, "point_count": 0,
+    "local_nav_status": None, "global_path": [], "scan_xy": [], "cmd_vel": None, "cmd_vel_nz": False, "cloud_seq": 0, "point_count": 0,
 }
 ev = threading.Event()
 io_lock = threading.Lock()
@@ -40,6 +40,7 @@ CLOUD_PREFS = ["/cloud_registered_1", "/cloud_registered", "/Laser_map_1", "/Las
 SCAN_PREFS = ["/cad_scan", "/scan"]
 PATH_PREFS = ["/global_planner/path", "/path_1", "/path"]
 STATUS_PREFS = ["/local_nav_status", "/nav_status"]
+CMD_PREFS = ["/teb_polar_node/cmd_vel", "/cmd_vel"]
 pub_err_cnt = [0]
 init_run_id = [""]
 
@@ -105,8 +106,9 @@ def on_status(msg):
 def on_path(msg):
     step = max(1, len(msg.poses) // 120)
     state["global_path"] = [[round(ps.pose.position.x, 3), round(ps.pose.position.y, 3)] for ps in msg.poses[::step]]; ev.set()
-
-
+def on_cmd(msg):
+    v = [round(float(msg.linear.x), 3), round(float(msg.linear.y), 3), round(float(msg.angular.z), 3)]
+    state["cmd_vel"], state["cmd_vel_nz"] = v, (abs(v[0]) > 0.01 or abs(v[1]) > 0.01 or abs(v[2]) > 0.01); ev.set()
 def on_scan(msg):
     pts, a = [], msg.angle_min
     step = max(1, len(msg.ranges) // 180)
@@ -247,6 +249,8 @@ def _refresh_subscriptions(initial=False):
     if mapping_mode: _set_sub("cloud", cloud_t, PointCloud2, on_cloud, 1)
     _set_sub("scan", scan_t, LaserScan, on_scan, 1)
     _set_sub("path", path_t, Path, on_path, 1)
+    cmd_t = _pick_pub(pub_map, "geometry_msgs/Twist", CMD_PREFS) or (cfg.get("cmd_vel") if initial else "")
+    _set_sub("cmd_vel", cmd_t, Twist, on_cmd, 1)
     if initial:
         if cfg.get("conf"): _set_sub("conf", cfg["conf"], Float32, on_conf, 2)
         if cfg.get("delay"): _set_sub("delay", cfg["delay"], Float32, on_delay, 2)

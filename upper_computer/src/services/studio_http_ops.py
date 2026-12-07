@@ -276,7 +276,7 @@ def stop_all_robots_to_origin_http_op(
     targets = [tr for tr in svc.tracks if want is None or tr.target_id.strip().upper() in want]
     if not targets:
         return []
-    fast_client = RobotHttpClient(timeout_s=1.5)
+    fast_client = RobotHttpClient(timeout_s=4.0)
 
     def _stop_one(tr) -> Dict[str, Any]:
         ip, port = _endpoint_for_track(svc, tr)

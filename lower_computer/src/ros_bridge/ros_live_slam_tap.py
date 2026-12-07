@@ -36,7 +36,7 @@ class RosLiveSlamTap:
         self._latest_state: Dict[str, Any] = {
             "ros_available": False, "state_seq": 0, "cloud_seq": 0, "point_count": 0,
             "pose": None, "localization_confidence": None, "localization_delay_ms": None,
-            "local_nav_status": None, "global_path": [], "scan_xy": [], "tap_mode": "idle",
+            "local_nav_status": None, "global_path": [], "scan_xy": [], "cmd_vel": None, "cmd_vel_nz": False, "tap_mode": "idle",
             "needs_relocalization": False, "topics": {}, "robot_state": {}, "reason": "尚未启动实时 ROS 监听",
         }
         self._last_good_pose: Optional[Dict[str, float]] = None
@@ -67,7 +67,7 @@ class RosLiveSlamTap:
             ep = self.discovery.discover_topics(force=True)
             cfg = json.dumps({
                 "odom": ep.odom_topic, "cloud": ep.cloud_topic, "scan": ep.scan_topic,
-                "path": ep.global_path_topic, "status": ep.nav_status_topic,
+                "path": ep.global_path_topic, "status": ep.nav_status_topic, "cmd_vel": ep.cmd_vel_topic,
                 "conf": ep.confidence_topic, "delay": ep.delay_topic,
                 "mapping_mode": bool(mapping_mode),
             })
@@ -176,7 +176,7 @@ class RosLiveSlamTap:
                     self._last_rx_mono = now_m
                     if isinstance(p.get("pose"), dict) and "x" in p["pose"]:
                         self._last_pose_mono = now_m
-                    self.push_external_frame(pose=p.get("pose"), confidence=p.get("localization_confidence"), delay_ms=p.get("localization_delay_ms"), nav_status=p.get("local_nav_status"), global_path=p.get("global_path"), scan_xy=p.get("scan_xy"), ros_available=True, tap_mode="rospy_stream")
+                    self.push_external_frame(pose=p.get("pose"), confidence=p.get("localization_confidence"), delay_ms=p.get("localization_delay_ms"), nav_status=p.get("local_nav_status"), global_path=p.get("global_path"), scan_xy=p.get("scan_xy"), cmd_vel=p.get("cmd_vel"), cmd_vel_nz=p.get("cmd_vel_nz"), ros_available=True, tap_mode="rospy_stream")
                 except Exception:
                     pass
             elif s.startswith("C:"):
@@ -192,6 +192,7 @@ class RosLiveSlamTap:
         delay_ms: Optional[float] = None, nav_status: Optional[str] = None,
         global_path: Optional[List[List[float]]] = None, scan_xy: Optional[List[List[float]]] = None,
         ros_available: bool = True, tap_mode: str = "cli_sync", reason: str = "",
+        cmd_vel: Optional[List[float]] = None, cmd_vel_nz: Optional[bool] = None,
     ) -> int:
         with self._cond:
             self._state_seq += 1
@@ -209,6 +210,10 @@ class RosLiveSlamTap:
                 "scan_xy": scan_xy if scan_xy is not None else self._latest_state.get("scan_xy", []),
                 "tap_mode": tap_mode, "topics": self.discovery.current.to_dict(), "reason": reason,
             })
+            if cmd_vel is not None:
+                self._latest_state["cmd_vel"] = cmd_vel
+            if cmd_vel_nz is not None:
+                self._latest_state["cmd_vel_nz"] = bool(cmd_vel_nz)
             self._cond.notify_all()
             return self._state_seq
 
@@ -267,6 +272,8 @@ class RosLiveSlamTap:
         with self._cond:
             self._latest_state["global_path"] = []
             self._latest_state["local_nav_status"] = None
+            self._latest_state["cmd_vel"] = None
+            self._latest_state["cmd_vel_nz"] = False
 
     def get_live_state(self) -> Dict[str, Any]:
         with self._cond:
