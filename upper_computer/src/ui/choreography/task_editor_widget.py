@@ -143,12 +143,6 @@ class TaskEditorWidget(QFrame):
             self.playback.reset_preview()
         elif action == "delete":
             self.lane_view.delete_selected_block()
-        elif action == "split":
-            self.lane_view.split_selected_or_at_playhead()
-        elif action == "duplicate":
-            self.lane_view.duplicate_selected_block()
-        elif action == "ignore":
-            self.lane_view.toggle_ignore_selected_block()
         elif action == "zoom_in":
             self.lane_view.zoom(1.18)
         elif action == "zoom_out":

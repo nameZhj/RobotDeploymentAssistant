@@ -23,7 +23,7 @@ from src.viewport3d.robot_render_style import (
     collect_robot_label, draw_ground_positioning_ring, draw_robot_id_labels,
     draw_stage_grid, robot_link_material, robot_link_style,
 )
-from src.viewport3d.stage_scene_layers import collect_viewport_robots, draw_live_nav_3d, draw_trajectories, load_calibrated_map_cloud
+from src.viewport3d.stage_scene_layers import collect_viewport_robots, draw_live_nav_3d, draw_trajectories, draw_trajectory_3d_labels, load_calibrated_map_cloud
 from src.viewport3d.stl_vbo_cache import PointCloudVbo, StlGpuVboPool, StlVboCache
 
 try:
@@ -59,9 +59,9 @@ class StageViewport3D(QOpenGLWidget):
         self._live_path: list = []
         self.live_only_mode: bool = False
         self.suppress_active_map_sync: bool = False
-        self.show_trajectories: bool = True
+        self.show_trajectories: bool = True; self.highlighted_traj_id: Optional[int] = None
         self._cloud_vbo = PointCloudVbo()
-        self._id_labels: List[Tuple] = []
+        self._id_labels: List[Tuple] = []; self._traj_labels: List[Tuple] = []
         self._gl_cleanup_connected: bool = False
         self._live_anim_timer = QTimer(self)
         self._live_anim_timer.setInterval(33)
@@ -184,6 +184,7 @@ class StageViewport3D(QOpenGLWidget):
                 GL.glPopClientAttrib()
                 GL.glPopAttrib()
             painter.endNativePainting()
+            draw_trajectory_3d_labels(painter, self._traj_labels)
             draw_robot_id_labels(painter, self._id_labels)
         finally:
             painter.end()
@@ -216,8 +217,9 @@ class StageViewport3D(QOpenGLWidget):
 
         draw_stage_grid(GL, float(self.state.scene.stage_width or 12.0), float(self.state.scene.stage_height or 8.0))
         self._draw_point_cloud()
+        self._traj_labels = []
         if self.show_trajectories:
-            draw_trajectories(GL, self.state, _hex_rgb)
+            draw_trajectories(GL, self.state, _hex_rgb, highlighted_traj_id=self.highlighted_traj_id, label_store=self._traj_labels, dpr=dpr)
         live_ring = None if (self.live_only_mode and self._motion_ctrl.live_poses) else self._live_pose
         draw_live_nav_3d(GL, live_ring, self._live_path)
         self._draw_robots(view_mat, (ex, ey), dpr)

@@ -35,6 +35,7 @@ class HttpLowerBridge:
 
     def __init__(self, default_port: Optional[int] = None, storage_file: Optional[Path] = None) -> None:
         self.client = RobotHttpClient(timeout_s=5.0)
+        self._cmd_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="HttpCmd")
         self._custom_registry: Optional[RobotFleetRegistry] = (
             None
             if (storage_file is None and default_port is None)
@@ -225,10 +226,15 @@ class HttpLowerBridge:
         }
 
     def check_fleet_health(self, robots: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-        items = robots if robots is not None else self._fleet_robots
+        reg_map = self._reg_robots_map()
+        if robots is not None:
+            if not self._fleet_robots:
+                return {"success": True, "online_count": 0, "total_count": 0, "robots": {}, "fleet": [], "selected": [], "rebound": {}}
+            items = [r for r in robots if str(r.get("id", "")).strip().upper() in reg_map]
+        else:
+            items = list(self._fleet_robots)
         if not items:
             return {"success": True, "online_count": 0, "total_count": 0, "robots": {}, "fleet": list(self._fleet_robots), "selected": list(self.registry.get_selected()), "rebound": {}}
-        reg_map = self._reg_robots_map()
 
         def _pick_ip_port(item: Dict[str, Any]) -> tuple[str, str, int]:
             rid = str(item.get("id", "")).strip().upper()
@@ -348,6 +354,8 @@ class HttpLowerBridge:
         tmap = targets_map or {}
         self._seed_registry_from_targets_map(tmap, target_str)
         targets = [t.strip().upper() for t in (target_str or "").split(",") if t.strip()]
+        if "NONE" in targets:
+            return {"ok": False, "success": False, "http_used": True, "msg": "请先勾选至少一台目标机器人"}
         if not targets or targets == ["ALL"]:
             targets = [r["id"] for r in self._fleet_robots] or (["A"] if robot_ip or self.active_robot_ip else [])
         if not targets:
@@ -360,6 +368,7 @@ class HttpLowerBridge:
                 return {"ok": False, "success": False, "http_used": True, "code": "IDENTITY_CONFLICT", "msg": conflict_msg}
 
         reg_map = self._reg_robots_map()
+        eff_timeout = timeout_override if timeout_override is not None else (1.2 if teleop_meta else None)
 
         def _send_one(tgt: str, use_backend_only: bool = False) -> Dict[str, Any]:
             ip, p = (
@@ -371,17 +380,19 @@ class HttpLowerBridge:
                 return {"ok": False, "success": False, "http_used": True, "target": tgt, "robot_ip": "", "port": p, "msg": f"机器人 [{tgt}] 未配置设备地址"}
             return self.send_command(
                 tgt, raw_command, robot_ip=ip, port=p, exit_nav=bool(exit_nav),
-                teleop_meta=teleop_meta, timeout_override=timeout_override,
+                teleop_meta=teleop_meta, timeout_override=eff_timeout,
             )
 
         def _direct_send() -> Dict[str, Any]:
-            with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
-                receipts = list(pool.map(lambda t: _send_one(t, False), targets))
+            if len(targets) == 1:
+                receipts = [_send_one(targets[0], False)]
+            else:
+                receipts = list(self._cmd_pool.map(lambda t: _send_one(t, False), targets))
             failed = [
                 r["target"] for r in receipts
                 if not r.get("ok") and r.get("status_code", 0) == 0 and "timed out" not in str(r.get("msg", "")).lower()
             ]
-            rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
+            rebound = {} if teleop_meta else (self.auto_rebind_stale_robots(missing_ids=failed) if failed else {})
             if rebound:
                 receipts = [_send_one(r["target"], True) if r["target"] in rebound else r for r in receipts]
             ok_cnt = sum(1 for r in receipts if r.get("ok"))
@@ -682,18 +693,19 @@ class HttpLowerBridge:
             if not targets:
                 return {"ok": False, "success": False, "http_used": True, "msg": "尚未添加或选择任何机器人", "fleet": list(self._fleet_robots)}
 
+            eff_stop_timeout = timeout_override if timeout_override is not None else (1.5 if teleop_meta else None)
+
             def _stop_one(tgt: str) -> Dict[str, Any]:
                 ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, port, reg_map)
                 if not ip:
                     return {"target": tgt, "ok": False, "success": False, "http_used": True, "msg": f"机器人 [{tgt}] 未配置设备地址"}
                 res = self.send_stop(
                     tgt, emergency=emergency, robot_ip=ip, port=use_port,
-                    teleop_meta=teleop_meta, timeout_override=timeout_override,
+                    teleop_meta=teleop_meta, timeout_override=eff_stop_timeout,
                 )
                 return {"target": tgt, **res}
 
-            with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
-                results = list(pool.map(_stop_one, targets))
+            results = [_stop_one(targets[0])] if len(targets) == 1 else list(self._cmd_pool.map(_stop_one, targets))
             ok_cnt = sum(1 for r in results if r.get("ok"))
             summary = "; ".join(f"{r['target']}: {r.get('msg', '')}" for r in results)
             return {

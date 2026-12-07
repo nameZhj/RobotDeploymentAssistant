@@ -43,6 +43,8 @@ const RobotControl = {
   teleopTickIntervalMs: 200,
   _teleopSession: 'web_' + Math.random().toString(16).slice(2, 10),
   _teleopSeq: 0,
+  _teleopGen: 0,
+  _trackInFlight: { translation: 0, rotation: 0 },
 
   _nextTeleopMeta() {
     this._teleopSeq += 1;
@@ -206,8 +208,15 @@ const RobotControl = {
             localRobot.port = remotePort;
             changed = true;
           }
+          nextFleet.push(localRobot);
+        } else {
+          delete this.healthMap[localRobot.id];
+          delete this._notifiedNavFail[localRobot.id];
+          delete this._notifiedOffline[localRobot.id];
+          this.selectedTargets.delete(localRobot.id);
+          changed = true;
+          selChanged = true;
         }
-        nextFleet.push(localRobot);
       });
       if (nextFleet.length !== this.fleet.length) {
         this.fleet = nextFleet;
@@ -218,6 +227,11 @@ const RobotControl = {
           changed = true;
         }
       });
+      if (this.fleet.length === 0 && this.selectedTargets.size > 0) {
+        this.selectedTargets.clear();
+        changed = true;
+        selChanged = true;
+      }
     }
     if (reboundMap && typeof reboundMap === 'object') {
       Object.entries(reboundMap).forEach(([rid, meta]) => {
@@ -258,6 +272,7 @@ const RobotControl = {
       if (selChanged) {
         const eff = this.getEffectiveSelectedRobots();
         if (eff.length > 0) this.fetchAndRenderDanceList(true, eff.join(','));
+        else if (typeof this.renderUnselectedTargetState === 'function') this.renderUnselectedTargetState();
       }
     }
     return changed;
@@ -1038,9 +1053,13 @@ const RobotControl = {
     const head = command.split(',')[0];
     const shouldExitNav = !!exitNav || head === 'STAND' || head === 'GAIT';
     const isMove = ['FORWARD', 'BACK', 'BACKWARD', 'MOVE_LEFT', 'MOVE_RIGHT', 'TURN_LEFT', 'TURN_RIGHT', 'MOVE'].includes(head);
+    const track = (head === 'TURN_LEFT' || head === 'TURN_RIGHT') ? 'rotation' : 'translation';
+    const myGen = this._teleopGen;
     const teleopMeta = isMove ? this._nextTeleopMeta() : null;
+    if (isMove) this._trackInFlight[track] = Date.now();
     try {
       const res = await API.sendHttpCommand(target, command, '', null, this.getTargetsMap(), silent, shouldExitNav, teleopMeta);
+      if (isMove && this._teleopGen !== myGen) return;
       if (res && res.success) {
         const list = Array.isArray(res.results) ? res.results : [];
         const hasReserved = list.some(r => r?.data?.execution_mode === 'RESERVED_SLOT');
@@ -1051,7 +1070,7 @@ const RobotControl = {
         } else if (res.all_ok === false && list.length > 0) {
           list.filter(r => r.ok).forEach(r => this.logTerminal('tx', `[HTTP TX] ${r.target}|${command} -> ${r.msg}`));
           list.filter(r => !r.ok).forEach(r => this.logTerminal('error', `[HTTP REJECT] ${r.target}|${command} -> ${r.msg}`));
-        } else {
+        } else if (!silent) {
           this.logTerminal('tx', `[HTTP TX] ${target}|${command}${tag} -> ${res.msg || 'OK'}`);
         }
         if (['STAND', 'GAIT', 'PASSIVE', 'STOP', 'EMERGENCY', 'RELEASE', 'DANCE'].includes(head)) {
@@ -1061,17 +1080,23 @@ const RobotControl = {
         this.logTerminal('error', `[HTTP FAIL] ${target}|${command} -> ${res?.msg || '下位机 HTTP 不可达'}`);
       }
     } catch (e) {
-      this.logTerminal('error', `[HTTP ERROR] ${target}|${command}: ${e.message || e}`);
+      if (!(isMove && this._teleopGen !== myGen)) {
+        this.logTerminal('error', `[HTTP ERROR] ${target}|${command}: ${e.message || e}`);
+      }
+    } finally {
+      if (isMove && this._teleopGen === myGen) this._trackInFlight[track] = 0;
     }
   },
 
   // --- 双轨 5Hz 运控循环与按键绑定 ---
   tickMovementLoop() {
-    if (this.activeTranslationKeys.size > 0) {
+    const now = Date.now();
+    const staleMs = 1200;
+    if (this.activeTranslationKeys.size > 0 && (!this._trackInFlight.translation || (now - this._trackInFlight.translation) > staleMs)) {
       const k = Array.from(this.activeTranslationKeys).pop();
       if (this.TRANSLATION_KEYS[k]) this.sendCommand(this.TRANSLATION_KEYS[k], true);
     }
-    if (this.activeRotationKeys.size > 0) {
+    if (this.activeRotationKeys.size > 0 && (!this._trackInFlight.rotation || (now - this._trackInFlight.rotation) > staleMs)) {
       const k = Array.from(this.activeRotationKeys).pop();
       if (this.ROTATION_KEYS[k]) this.sendCommand(this.ROTATION_KEYS[k], true);
     }
@@ -1107,6 +1132,9 @@ const RobotControl = {
 
   // W-10: 软停发送 /api/http/stop (emergency=false)；空格/按钮急停先发送 STOP 再紧接着发送 STAND
   async sendStopCommand(emergency = false, silent = false) {
+    this._teleopGen += 1;
+    this._trackInFlight.translation = 0;
+    this._trackInFlight.rotation = 0;
     const effective = this.getEffectiveSelectedRobots();
     if (effective.length === 0) {
       this.logTerminal('error', `[HTTP WARN] 未选中任何受控目标！请先添加或勾选机器人（拟下发: ${emergency ? '急停 STOP→STAND' : '停止'}）`);

@@ -13,6 +13,7 @@ from src.protocol.robot_http_client import RobotHttpResponse
 from src.protocol.teleop_bridge import dispatch_clear_estop_all, dispatch_global_estop_all
 from src.protocol.timeline_lrmp_compiler import TimelineLrmpCompiler
 from src.services.show_readiness_gate import evaluate_show_readiness
+from src.services.task_chain_normalizer import ordered_track_chain
 from src.ui.common.async_task import TaskHandle, run_in_background
 
 
@@ -123,8 +124,10 @@ class ShowControlMixin:
             )
             return None
         target_set = set(gate["target_ids"])
-        self._active_show_tids = set(target_set)
-        target_tracks = [tr for tr in self.state.tracks if tr.target_id.strip().upper() in target_set]
+        target_tracks = [tr for tr in self.state.tracks if tr.target_id.strip().upper() in target_set and ordered_track_chain(self.state.blocks, tr.id or 0)]
+        if not target_tracks:
+            self.state.notify("所选机器人任务链均为空，请先拖入轨迹或动作节点", "warn"); return None
+        self._active_show_tids = {tr.target_id.strip().upper() for tr in target_tracks}
         plan = TimelineLrmpCompiler.compile_plan(target_tracks, self.state.blocks)
         self._active_run_id = plan.run_id
         acquired: List[str] = []

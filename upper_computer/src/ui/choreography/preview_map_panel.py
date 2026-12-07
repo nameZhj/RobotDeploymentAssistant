@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
@@ -25,6 +26,8 @@ from src.viewport3d.stage_viewport_3d import StageViewport3D
 
 class PreviewMapPanel(UPanel):
     """Upper-left choreography viewport host featuring live 3D G1 preview, inline 2D draw canvas, and optional real pose overlay."""
+
+    _fleetChangedSignal = Signal()
 
     def __init__(self, state: StudioStateService, playback: PlaybackCoordinator, parent=None) -> None:
         super().__init__(title="舞台预览", header_widgets=[], parent=parent)
@@ -98,7 +101,17 @@ class PreviewMapPanel(UPanel):
         state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.resume_live_localization_if_enabled())
         state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
         state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self._sync_live_pose_views())
+        self._fleetChangedSignal.connect(self.resume_live_localization_if_enabled, Qt.ConnectionType.QueuedConnection)
+        self._fleet_cb = lambda _s: self._emit_fleet_changed()
+        get_fleet_selection_store().subscribe(self._fleet_cb)
+        self.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(self._fleet_cb))
         self._sync_live_pose_views()
+
+    def _emit_fleet_changed(self) -> None:
+        try:
+            self._fleetChangedSignal.emit()
+        except RuntimeError:
+            pass
 
     @property
     def stageSizeClicked(self):
@@ -193,3 +206,11 @@ class PreviewMapPanel(UPanel):
     def _on_mode_changed(self, mode: str) -> None:
         self.stack.setCurrentIndex(1 if mode == "3D" else 0)
         self.draw_toolbar.setVisible(mode == "2D")
+
+    def set_highlighted_trajectory(self, traj_id: Optional[int], track_id: Optional[int] = None) -> None:
+        """Highlight the selected trajectory across both 2D canvas and 3D stage viewport."""
+        self.canvas_2d.highlighted_traj_id = traj_id
+        self.canvas_2d.highlighted_track_id = track_id
+        self.viewport_3d.highlighted_traj_id = traj_id
+        self.canvas_2d.update()
+        self.viewport_3d.update()

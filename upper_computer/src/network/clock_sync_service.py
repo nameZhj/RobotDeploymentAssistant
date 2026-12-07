@@ -125,7 +125,7 @@ class ClockSyncService:
                 else:
                     stale.append((rid, ip, port))
         if stale:
-            with ThreadPoolExecutor(max_workers=min(8, len(stale))) as pool:
+            with ThreadPoolExecutor(max_workers=min(32, len(stale))) as pool:
                 for res in pool.map(lambda t: self.sync_robot(t[0], t[1], port=t[2]), stale):
                     out[res.robot_id] = res
         return out

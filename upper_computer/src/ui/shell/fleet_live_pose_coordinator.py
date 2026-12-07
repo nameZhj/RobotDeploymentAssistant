@@ -47,6 +47,17 @@ class FleetLivePoseCoordinator(QObject):
         return set(store.get_selected_ids()) if store.get_robots() else None
 
     @staticmethod
+    def _active_loc_target_set() -> Optional[Set[str]]:
+        store = get_fleet_selection_store()
+        if not store.get_robots():
+            return None
+        targets = set(store.get_selected_ids())
+        mid = store.get_mapping_robot_id()
+        if mid:
+            targets.add(mid)
+        return targets
+
+    @staticmethod
     def _current_fleet_sig() -> Set[Tuple[str, str]]:
         return {
             (str(r.get("id") or "").strip().upper(), str(r.get("ip") or "").strip())
@@ -67,7 +78,7 @@ class FleetLivePoseCoordinator(QObject):
             self._last_synced_fleet_sig = fleet_sig
         self.sync_fleet()
         self.state.bus.publish(StudioEvent.LIVE_POSE_UPDATED, None)
-        sel = self._selected_target_set()
+        sel = self._active_loc_target_set()
         live = self.state.live_poses.get_all_stage_poses(selected_only=False)
         for ip, tids in self._ip_targets().items():
             if sel is not None and not any(t in sel for t in tids):
@@ -156,7 +167,7 @@ class FleetLivePoseCoordinator(QObject):
             self.state.live_poses.update_from_sse(tid, ip, state_dict, publish_global_status=(idx == 0))
         p = state_dict.get("pose")
         has_pose = isinstance(p, dict) and "x" in p and "y" in p
-        sel = self._selected_target_set()
+        sel = self._active_loc_target_set()
         if (not has_pose or not bool(state_dict.get("ros_available", False))) and (sel is None or any(t in sel for t in tids)):
             self.request_ensure_localization(ip, force=False)
 
@@ -165,7 +176,7 @@ class FleetLivePoseCoordinator(QObject):
         if ip and ip.strip():
             ips = [ip.strip()]
         else:
-            sel = self._selected_target_set()
+            sel = self._active_loc_target_set()
             ips = [r_ip for r_ip, tids in self._ip_targets().items() if sel is None or any(t in sel for t in tids)]
         now = time.monotonic()
         for cur_ip in ips:

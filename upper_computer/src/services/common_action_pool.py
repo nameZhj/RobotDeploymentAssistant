@@ -232,8 +232,10 @@ class CommonActionPoolEngine:
             next_set = set(next_ids)
             changed = prev_set != next_set
             prev_sel = list(prev_selected_ids) if prev_selected_ids is not None else list(self._last_selected_ids)
+            sel_changed = prev_sel != list(selected_ids)
             evt = {
                 "changed": changed,
+                "selection_changed": sel_changed,
                 "prev_ids": list(self._last_pool_ids),
                 "next_ids": list(next_ids),
                 "removed_action_ids": sorted(prev_set - next_set),
@@ -246,7 +248,7 @@ class CommonActionPoolEngine:
             }
             self._last_pool_ids = list(next_ids)
             self._last_selected_ids = list(selected_ids)
-            cbs = list(self._subscribers) if changed else []
+            cbs = list(self._subscribers) if (changed or sel_changed) else []
         for cb in cbs:
             try:
                 cb(evt)

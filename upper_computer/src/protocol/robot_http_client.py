@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
-from urllib import error as urlerror
+from typing import Any, Dict, List, Optional, Tuple
 from urllib import request as urlrequest
 
 from src.core.diag_logger import log_diag_event
 from src.core.settings import get_settings
 from src.network.robot_fleet_registry import get_fleet_registry
+from src.protocol.http_keepalive_pool import pooled_http_request
 from src.protocol.robot_http_system_mixin import RobotHttpResponse, RobotHttpSystemMixin
 
 
@@ -22,44 +22,39 @@ class RobotHttpClient(RobotHttpSystemMixin):
         self._timeout_override = timeout_s
         self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
 
+    def _endpoint(self, robot_ip: str, port: Optional[int] = None) -> Tuple[str, int]:
+        use_port = port or get_fleet_registry().resolve_port_for_ip(robot_ip) or get_settings().virtual_interfaces.http_default_port
+        return robot_ip.strip(), int(use_port)
+
     def _base(self, robot_ip: str, port: Optional[int] = None) -> str:
-        use_port = port or get_fleet_registry().resolve_port_for_ip(robot_ip)
-        if not use_port:
-            use_port = get_settings().virtual_interfaces.http_default_port
-        return f"http://{robot_ip.strip()}:{int(use_port)}"
+        host, use_port = self._endpoint(robot_ip, port)
+        return f"http://{host}:{use_port}"
 
     def _timeout(self) -> float:
-        if self._timeout_override is not None:
-            return self._timeout_override
-        return float(get_settings().virtual_interfaces.http_upload_timeout_s)
+        return self._timeout_override if self._timeout_override is not None else float(get_settings().virtual_interfaces.http_upload_timeout_s)
 
     def _request_json(
         self, method: str, robot_ip: str, path: str, payload: Optional[Dict[str, Any]] = None,
         port: Optional[int] = None, extra_headers: Optional[Dict[str, str]] = None,
         timeout_override: Optional[float] = None,
     ) -> RobotHttpResponse:
-        url = f"{self._base(robot_ip, port)}{path}"
+        host, use_port = self._endpoint(robot_ip, port)
+        url = f"http://{host}:{use_port}{path}"
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"}
-        if extra_headers:
-            headers.update(extra_headers)
-        req = urlrequest.Request(url, data=raw, headers=headers, method=method.upper())
+        headers = {"Content-Type": "application/json", **(extra_headers or {})}
         try:
-            with self._opener.open(req, timeout=timeout_override or self._timeout()) as resp:
-                body = resp.read()
-                parsed = json.loads(body.decode("utf-8")) if body else {}
-                msg = str(parsed.get("message") or f"HTTP {resp.status}")
-                return RobotHttpResponse(200 <= resp.status < 300, int(resp.status), url, parsed, msg)
-        except urlerror.HTTPError as ex:
-            body = ex.read()
-            try:
-                parsed = json.loads(body.decode("utf-8")) if body else {}
-            except Exception:
-                parsed = {"raw": body.decode("utf-8", errors="ignore")}
-            msg = str(parsed.get("message") or parsed.get("reason") or f"HTTP {ex.code}")
+            status, _hdrs, body = pooled_http_request(
+                method, host, use_port, path, body=raw, headers=headers,
+                timeout_s=float(timeout_override or self._timeout()),
+            )
+            try: parsed = json.loads(body.decode("utf-8")) if body else {}
+            except Exception: parsed = {"raw": body.decode("utf-8", errors="ignore")}
+            if 200 <= status < 300:
+                return RobotHttpResponse(True, status, url, parsed, str(parsed.get("message") or f"HTTP {status}"))
+            msg = str(parsed.get("message") or parsed.get("reason") or f"HTTP {status}")
             if path.startswith("/api/v1/control/") or path.startswith("/api/v1/navigation/"):
-                log_diag_event("HTTP_ERR", f"{method.upper()} {path} -> HTTP {ex.code}: {msg}", ok=False, ip=robot_ip)
-            return RobotHttpResponse(False, int(ex.code), url, parsed, msg)
+                log_diag_event("HTTP_ERR", f"{method.upper()} {path} -> HTTP {status}: {msg}", ok=False, ip=robot_ip)
+            return RobotHttpResponse(False, status, url, parsed, msg)
         except Exception as ex:
             if path.startswith("/api/v1/control/") or path.startswith("/api/v1/navigation/"):
                 log_diag_event("HTTP_ERR", f"{method.upper()} {path} -> {ex}", ok=False, ip=robot_ip)
@@ -74,14 +69,8 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def fetch_actions(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
         return self._request_json("GET", robot_ip, "/api/v1/actions/list", port=port)
 
-    def register_dance_alias(
-        self, robot_ip: str, alias: str, select_key: str, action_key: str,
-        comment: str = "", port: Optional[int] = None,
-    ) -> RobotHttpResponse:
-        return self._request_json(
-            "POST", robot_ip, "/api/v1/actions/register",
-            payload={"alias": alias, "select_key": select_key, "action_key": action_key, "comment": comment}, port=port,
-        )
+    def register_dance_alias(self, robot_ip: str, alias: str, select_key: str, action_key: str, comment: str = "", port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json("POST", robot_ip, "/api/v1/actions/register", payload={"alias": alias, "select_key": select_key, "action_key": action_key, "comment": comment}, port=port)
 
     def upload_task_chain(
         self, robot_ip: str, target_id: str, payload: Dict[str, Any], port: Optional[int] = None,
@@ -118,12 +107,16 @@ class RobotHttpClient(RobotHttpSystemMixin):
         return self._request_json("POST", robot_ip, "/api/v1/task_chain/resume", payload={}, port=port, timeout_override=max(self._timeout(), 15.0))
 
     def barrier_task_chain(
-        self, robot_ip: str, run_id: str, barrier_id: str = "1", release_ms: int = 0, port: Optional[int] = None,
+        self, robot_ip: str, run_id: str, barrier_id: str = "1", release_ms: int = 0,
+        max_late_tolerance_ms: int = 0, port: Optional[int] = None,
     ) -> RobotHttpResponse:
-        return self._request_json(
-            "POST", robot_ip, "/api/v1/task_chain/barrier",
-            payload={"run_id": run_id, "barrier_id": barrier_id, "release_ms": release_ms}, port=port,
-        )
+        body: Dict[str, Any] = {"run_id": run_id, "barrier_id": barrier_id, "release_ms": int(release_ms)}
+        if max_late_tolerance_ms > 0:
+            body["max_late_tolerance_ms"] = int(max_late_tolerance_ms)
+        return self._request_json("POST", robot_ip, "/api/v1/task_chain/barrier", payload=body, port=port, timeout_override=2.5)
+
+    def get_task_chain_status(self, robot_ip: str, port: Optional[int] = None) -> RobotHttpResponse:
+        return self._request_json("GET", robot_ip, "/api/v1/task_chain/status", port=port, timeout_override=1.5)
 
     def stop_and_return_origin(
         self, robot_ip: str, origin_pose: Optional[Dict[str, float]] = None, callback_url: str = "", port: Optional[int] = None, return_to_origin: bool = False,

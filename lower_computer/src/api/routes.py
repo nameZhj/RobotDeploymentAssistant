@@ -13,6 +13,7 @@ from src.api.nav_routes import dispatch_nav_route
 from src.api.slam_routes import dispatch_slam_route
 from src.api.sync_routes import dispatch_sync_route
 from src.api.system_routes import dispatch_system_route
+from src.api.task_chain_routes import dispatch_task_chain_route
 from src.api.wifi_routes import dispatch_wifi_route
 from src.commands.control_arbiter import ControlArbiter
 from src.commands.g1_udp_motion_bridge import G1UdpMotionBridge
@@ -121,7 +122,8 @@ def dispatch_http_request(
     for match in (
         dispatch_system_route(ctx, m, path, query, data), dispatch_slam_route(ctx, m, path, query, data),
         dispatch_cas_map_route(ctx, m, path, query, data), dispatch_nav_route(ctx, m, path, data),
-        dispatch_sync_route(ctx, m, path, data), dispatch_wifi_route(ctx, m, path, query, data),
+        dispatch_sync_route(ctx, m, path, data), dispatch_task_chain_route(ctx, m, path, data),
+        dispatch_wifi_route(ctx, m, path, query, data),
     ):
         if match is not None:
             return match
@@ -140,39 +142,6 @@ def dispatch_http_request(
     if m == "GET" and path == "/api/v1/actions/list":
         reg = ctx.config_reader.read_dance_registry()
         return (200 if reg["available"] else 404), {"ok": reg["available"], **reg}, "application/json"
-
-    if m == "POST" and path in ("/api/v1/task_chain/upload", "/api/v1/lrmp/choreography/upload"):
-        try:
-            return 200, {"ok": True, "message": "任务链已校验并保存", "state": ctx.task_chain.upload_chain(data)}, "application/json"
-        except RuntimeError as ex:
-            return 409, {"ok": False, "message": str(ex)}, "application/json"
-        except Exception as ex:
-            return 400, {"ok": False, "message": f"任务链格式错误: {ex}"}, "application/json"
-
-    if m == "POST" and path in ("/api/v1/task_chain/prep", "/api/v1/task_chain/launch", "/api/v1/task_chain/start"):
-        if ctx.arbiter.is_estop_locked: return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止操作任务链"}, "application/json"
-        if ctx.navctl.active_mode == "mapping": return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "遥控建图进行中，禁止操作任务链"}, "application/json"
-        cp = (data.get("chain") if isinstance(data.get("chain"), dict) else data) if path.endswith("/launch") else None
-        raw_nodes = [] if cp is None else [*(cp.get("chain_nodes") or cp.get("taskChain") or []), *(n for r in (cp.get("robots") or []) if isinstance(r, dict) for n in (r.get("chain_nodes") or r.get("taskChain") or []))]
-        needs_nav = ((not ctx.task_chain._nodes) or ctx.task_chain._chain_needs_navigation()) if path.endswith("/prep") else (ctx.task_chain._chain_needs_navigation() if cp is None else any(str(n.get("node_type") or n.get("type") or "trajectory").lower() == "trajectory" for n in raw_nodes if isinstance(n, dict)))
-        if getattr(ctx, "needs_relocalization", False) and needs_nav: return 409, {"ok": False, "code": "NEEDS_RELOCALIZATION", "message": "地图已切换，请先重定位后再启动导航任务链"}, "application/json"
-        run_id, cb_url = str(data.get("run_id", "9001")), str(data.get("callback_url", ""))
-        res = ctx.task_chain.prep_chain(run_id, cb_url) if path.endswith("/prep") else (ctx.task_chain.launch_chain(cp, run_id, cb_url, auto_barrier=bool(data.get("auto_barrier", True))) if cp is not None else ctx.task_chain.start_chain(run_id, cb_url))
-        return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/pause":
-        res = ctx.task_chain.pause_chain(); return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/resume":
-        res = ctx.task_chain.resume_chain(); return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/barrier":
-        try:
-            rel_ms = int(data.get("release_ms", 0))
-        except (ValueError, TypeError):
-            return 400, {"ok": False, "message": "release_ms 必须为整数"}, "application/json"
-        res = ctx.task_chain.release_barrier(str(data.get("run_id", "")), str(data.get("barrier_id", "1")), rel_ms)
-        return res["status_code"], res, "application/json"
-    if m == "POST" and path == "/api/v1/task_chain/stop":
-        res = ctx.task_chain.stop_and_return_origin(data.get("origin_pose"), str(data.get("callback_url", "")), return_to_origin=bool(data.get("return_to_origin", False)))
-        return res["status_code"], res, "application/json"
 
     if m == "POST" and path == "/api/v1/control/callback":
         cb_url = str(data.get("callback_url", "")).strip()

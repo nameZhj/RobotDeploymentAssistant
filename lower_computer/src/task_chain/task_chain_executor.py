@@ -13,6 +13,7 @@ from src.commands.control_arbiter import ControlArbiter
 from src.commands.motion_command_executor import MotionCommandExecutor
 from src.config.ros_env_config import RosEnvConfig
 from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
+from src.task_chain.chain_barrier_gate import prepare_node_hardware, wait_barrier_and_release
 from src.task_chain.chain_nav_runner import TaskChainState, execute_nav_node, wait_while_paused
 from src.task_chain.webhook_dispatcher import WebhookDispatcher
 
@@ -24,8 +25,9 @@ class TaskChainExecutor:
         self.cfg, self.arbiter, self.ros_bridge, self.motion_exec, self.webhook, self.slam_tap = cfg, arbiter, ros_bridge, motion_exec, webhook, slam_tap
         self._lock, self._stop_event, self._pause_event = threading.Lock(), threading.Event(), threading.Event()
         self._barrier_cond = threading.Condition(self._lock)
-        self._released_barriers: Set[str] = set()
+        self._released_barriers: Dict[str, Tuple[int, int]] = {}
         self._auto_barrier: bool = False
+        self._pre_pause_status: str = "RUNNING"
         self._worker: Optional[threading.Thread] = None
         self._nodes: List[Dict[str, Any]] = []
         self._callback_url, self._safety_coordinator = "", None
@@ -79,7 +81,7 @@ class TaskChainExecutor:
             self.state = TaskChainState(
                 status="UPLOADED", plan_id=plan_id, target_id=target_id, total_nodes=len(nodes),
                 origin_pose={"x": float(origin.get("x", 0.0)), "y": float(origin.get("y", 0.0)), "yaw": float(origin.get("yaw", 0.0))},
-                sha256=hashlib.sha256(raw_bytes).hexdigest(), saved_path=str(cache_file),
+                sha256=hashlib.sha256(raw_bytes).hexdigest(), saved_path=str(cache_file), state_seq=1,
             )
         return self.state.to_dict()
 
@@ -157,9 +159,11 @@ class TaskChainExecutor:
         if not dec_play.allowed:
             return {"ok": False, "status_code": 409, "message": dec_play.reason}
         self._bind_callback_url(callback_url)
-        self._stop_event.clear(); self._pause_event.clear(); self._auto_barrier = bool(auto_barrier)
+        self._stop_event.clear(); self._pause_event.clear(); self._auto_barrier = bool(auto_barrier); self._pre_pause_status = "RUNNING"
         with self._lock:
             self.state.run_id, self.state.status, self.state.last_error, self.state.current_step_index = run_id, "RUNNING", "", 0
+            self.state.active_node_id, self.state.completed_node_ids, self.state.failed_node_id, self.state.barrier_ready_ms = "", [], "", 0
+            self.state.bump()
         self._worker = threading.Thread(target=self._run_chain_loop, daemon=True, name="TaskChainRunner")
         self._worker.start()
         return {"ok": True, "status_code": 202, "message": "演出任务链已启动", "state": self.state.to_dict()}
@@ -168,9 +172,10 @@ class TaskChainExecutor:
         with self._lock:
             if self.state.status not in ("RUNNING", "WAITING_BARRIER", "PREPARING"):
                 return {"ok": False, "status_code": 409, "message": "当前没有运行中的演出"}
-            self._pause_event.set(); self.state.status = "PAUSED"; snap = self.state.to_dict()
+            self._pre_pause_status = "WAITING_BARRIER" if self.state.waiting_barrier_id else "RUNNING"
+            self._pause_event.set(); self.state.status = "PAUSED"; self.state.bump(); snap = self.state.to_dict()
         self.ros_bridge.cancel_planning(); self.ros_bridge.stop_cmd_vel(); self.motion_exec.pause_motion_hold()
-        self.webhook.emit_async(self._callback_url, "CHAIN_PAUSED", {"target_id": snap["target_id"], "state": snap})
+        self.webhook.emit_async(self._callback_url, "CHAIN_PAUSED", {"target_id": snap["target_id"], "state": snap}, urgent=True)
         return {"ok": True, "status_code": 200, "message": "演出已暂停", "state": snap}
 
     def resume_chain(self) -> Dict[str, Any]:
@@ -179,24 +184,27 @@ class TaskChainExecutor:
         with self._lock:
             if self.state.status != "PAUSED":
                 return {"ok": False, "status_code": 409, "message": "当前未处于暂停状态"}
-            self.state.status = "RUNNING"; self._pause_event.clear(); snap = self.state.to_dict()
-        self.webhook.emit_async(self._callback_url, "CHAIN_RESUMED", {"target_id": snap["target_id"], "state": snap})
+            self.state.status = "WAITING_BARRIER" if self.state.waiting_barrier_id else "RUNNING"
+            self.state.bump(); self._pause_event.clear(); snap = self.state.to_dict()
+        self.webhook.emit_async(self._callback_url, "CHAIN_RESUMED", {"target_id": snap["target_id"], "state": snap}, urgent=True)
         return {"ok": True, "status_code": 200, "message": "演出已继续", "state": snap}
 
-    def release_barrier(self, run_id: str, barrier_id: str, release_ms: int = 0) -> Dict[str, Any]:
+    def release_barrier(self, run_id: str, barrier_id: str, release_ms: int = 0, max_late_ms: int = 0) -> Dict[str, Any]:
         dec = self.arbiter.evaluate_and_apply("BARRIER")
         if not dec.allowed: return {"ok": False, "status_code": 409, "message": dec.reason}
         bid = str(barrier_id).strip()
         with self._barrier_cond:
             if self.state.run_id and str(run_id) != str(self.state.run_id):
                 return {"ok": False, "status_code": 409, "message": f"run_id 不匹配 ({run_id} != {self.state.run_id})"}
-            self._released_barriers.add(bid)
+            self._released_barriers[bid] = (int(release_ms), max(0, int(max_late_ms)))
             if self.state.waiting_barrier_id == bid:
                 self.state.waiting_barrier_id = ""
                 if not self._pause_event.is_set(): self.state.status = "RUNNING"
+            self.state.bump()
             self._barrier_cond.notify_all()
-        self.webhook.emit(self._callback_url, "BARRIER_RELEASED", {"barrier_id": bid, "release_ms": release_ms, "state": self.state.to_dict()})
-        return {"ok": True, "status_code": 200, "message": f"同步屏障 {bid} 已放行", "state": self.state.to_dict()}
+            snap = self.state.to_dict()
+        self.webhook.emit_async(self._callback_url, "BARRIER_RELEASED", {"barrier_id": bid, "release_ms": int(release_ms), "state": snap}, urgent=True)
+        return {"ok": True, "status_code": 200, "message": f"同步屏障 {bid} 已放行", "state": snap}
 
     def abort_running_chain(self, reason: str = "STOP", emit_terminal: bool = True) -> None:
         """Immediately signal and join any running chain worker (used by EMERGENCY/STOP/FAULT)."""
@@ -244,53 +252,49 @@ class TaskChainExecutor:
         self.webhook.emit(cb, ev_name, {"state": self.state.to_dict(), "cancel_result": cancel_res, "cmd_vel_stop": cmd_stop, "return_goal_result": goal_res})
         return {"ok": True, "status_code": 200, "message": msg, "cancel_result": cancel_res, "cmd_vel_stop": cmd_stop, "stop_result": stop_res.to_dict(), "return_goal_result": goal_res, "state": self.state.to_dict()}
 
-    def _wait_barrier_if_required(self, node: Dict[str, Any]) -> bool:
-        if self._auto_barrier:
-            return True
-        bid = str(node.get("barrier_id") or ("1" if node.get("node_type") == "barrier" else "")).strip()
-        if not bid:
-            return True
-        with self._barrier_cond:
-            if bid in self._released_barriers:
-                return True
-            self.state.waiting_barrier_id, self.state.status = bid, "WAITING_BARRIER"
-        self.webhook.emit(self._callback_url, "BARRIER_WAITING", {"barrier_id": bid, "state": self.state.to_dict()})
-        with self._barrier_cond:
-            while bid not in self._released_barriers and not self._stop_event.is_set():
-                self._barrier_cond.wait(timeout=0.2)
-            return not self._stop_event.is_set()
+    def _fail_step(self, idx: int, node_uid: str, title: str, err: str) -> None:
+        with self._lock:
+            self.state.status, self.state.last_error, self.state.failed_node_id = "ERROR", err, node_uid
+            self.state.active_node_id = ""; self.state.bump(); snap = self.state.to_dict()
+        self.webhook.emit_async(self._callback_url, "TASK_ERROR", {"step_index": idx, "node_id": node_uid, "title": title, "error": err, "state": snap}, urgent=True)
 
     def _run_chain_loop(self) -> None:
         try:
             for idx, node in enumerate(list(self._nodes), start=1):
-                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event) or not self._wait_barrier_if_required(node) or not wait_while_paused(self._pause_event, self._stop_event):
+                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event):
                     return
                 title = str(node.get("title") or node.get("name") or f"Node_{idx}")
                 ntype = str(node.get("node_type") or node.get("type") or "trajectory").lower()
+                node_uid = str(node.get("node_id") or node.get("node_uid") or f"step_{idx}")
+                bid = "" if self._auto_barrier else str(node.get("barrier_id") or ("1" if ntype == "barrier" else "")).strip()
+                if bid:
+                    ok_p, err_p = prepare_node_hardware(node, ntype, self.ros_bridge, self.motion_exec, self._ensure_localization_if_needed, self._stop_event, self.webhook, self._callback_url, self.state.target_id, self._state_snapshot, idx, title)
+                    if self._stop_event.is_set(): return
+                    if not ok_p: self._fail_step(idx, node_uid, title, err_p); return
+                    ok_w, err_w = wait_barrier_and_release(bid, self._barrier_cond, self._released_barriers, self.state, self._stop_event, self._pause_event, self.webhook, self._callback_url)
+                    if self._stop_event.is_set(): return
+                    if not ok_w: self._fail_step(idx, node_uid, title, err_w); return
                 with self._lock:
-                    self.state.current_step_index, self.state.current_node_title = idx, title
-                self.webhook.emit(self._callback_url, "STEP_STARTED", {"step_index": idx, "title": title, "node_type": ntype, "state": self.state.to_dict()})
+                    self.state.current_step_index, self.state.current_node_title, self.state.active_node_id = idx, title, node_uid
+                    self.state.bump(); snap_start = self.state.to_dict()
+                self.webhook.emit_async(self._callback_url, "STEP_STARTED", {"step_index": idx, "node_id": node_uid, "title": title, "node_type": ntype, "state": snap_start}, urgent=True)
                 if ntype == "trajectory":
                     cleanup_fn = (lambda: self._safety_coordinator.suppress_nav_noise(5.0)) if self._safety_coordinator is not None else None
-                    ok, err = execute_nav_node(
-                        self.cfg, self.ros_bridge, self.motion_exec, self.webhook, self._callback_url,
-                        self.state.target_id, self._state_snapshot, self._safety_lock_status,
-                        self._stop_event, self._pause_event, self._ensure_localization_if_needed, idx, title, node,
-                        slam_tap=self.slam_tap, on_nav_cleanup=cleanup_fn,
-                    )
+                    ok, err = execute_nav_node(self.cfg, self.ros_bridge, self.motion_exec, self.webhook, self._callback_url, self.state.target_id, self._state_snapshot, self._safety_lock_status, self._stop_event, self._pause_event, self._ensure_localization_if_needed, idx, title, node, slam_tap=self.slam_tap, on_nav_cleanup=cleanup_fn, pre_prepared=bool(bid))
                 else:
                     ok, err = (True, "") if ntype == "barrier" else self.motion_exec.execute_chain_action({**node, "title": title} if not node.get("title") else node, self._stop_event)
-                if self._stop_event.is_set():
-                    return
-                if not ok:
-                    with self._lock:
-                        self.state.status, self.state.last_error = "ERROR", err
-                    self.webhook.emit(self._callback_url, "TASK_ERROR", {"step_index": idx, "title": title, "error": err, "state": self.state.to_dict()})
-                    return
-                self.webhook.emit(self._callback_url, "STEP_COMPLETED", {"step_index": idx, "title": title, "node_type": ntype, "state": self.state.to_dict()})
+                    if not ok and self._pause_event.is_set() and not self._stop_event.is_set():
+                        if not wait_while_paused(self._pause_event, self._stop_event): return
+                        ok, err = True, ""
+                if self._stop_event.is_set(): return
+                if not ok: self._fail_step(idx, node_uid, title, err); return
+                with self._lock:
+                    if node_uid not in self.state.completed_node_ids: self.state.completed_node_ids.append(node_uid)
+                    self.state.active_node_id = ""; self.state.bump(); snap_done = self.state.to_dict()
+                self.webhook.emit_async(self._callback_url, "STEP_COMPLETED", {"step_index": idx, "node_id": node_uid, "title": title, "node_type": ntype, "state": snap_done}, urgent=True)
             with self._lock:
-                self.state.status = "COMPLETED"
-            self.webhook.emit(self._callback_url, "CHAIN_COMPLETED", {"state": self.state.to_dict()})
+                self.state.status = "COMPLETED"; self.state.active_node_id = ""; self.state.bump(); snap_all = self.state.to_dict()
+            self.webhook.emit_async(self._callback_url, "CHAIN_COMPLETED", {"state": snap_all}, urgent=True)
         finally:
             self._pause_event.clear()
             self.arbiter.release_choreo_on_finish()

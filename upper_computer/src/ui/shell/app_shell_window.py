@@ -23,6 +23,7 @@ from src.ui.shell.fleet_live_pose_coordinator import FleetLivePoseCoordinator
 from src.ui.shell.global_status_monitor import GlobalStatusMonitor
 from src.ui.shell.global_teleop_manager import GlobalTeleopManager
 from src.ui.shell.shortcut_manager import ShortcutManager
+from src.ui.shell.studio_fleet_bar import StudioFleetBar
 from src.ui.shell.u_statusbar import UStatusBar
 from src.ui.shell.u_titlebar import PAGE_DEFS, UTitlebar
 
@@ -87,6 +88,7 @@ class StudioAppShell(QMainWindow):
         root_layout.setSpacing(0)
 
         self.titlebar = UTitlebar(central)
+        self.fleet_bar = StudioFleetBar(self.state, central)
         self.stack = QStackedWidget(central)
         self.statusbar = UStatusBar(version=cfg.version, parent=central)
         self.status_monitor = GlobalStatusMonitor(self.state, self.statusbar, self)
@@ -95,15 +97,13 @@ class StudioAppShell(QMainWindow):
         self.state.global_teleop = self.global_teleop
 
         root_layout.addWidget(self.titlebar)
+        root_layout.addWidget(self.fleet_bar)
         root_layout.addWidget(self.stack, 1)
         root_layout.addWidget(self.statusbar)
         self.setCentralWidget(central)
 
-        self._init_default_pages()
-        self._wire_signals()
-        self._bind_shortcuts()
-        self.switch_page(initial_page)
-        self.live_pose_coordinator.start()
+        self._init_default_pages(); self._wire_signals(); self._bind_shortcuts()
+        self.switch_page(initial_page); self.live_pose_coordinator.start(); self.fleet_bar.start()
         self._refresh_statusbar()
 
     def _init_default_pages(self) -> None:
@@ -118,12 +118,8 @@ class StudioAppShell(QMainWindow):
 
     def set_page_widget(self, page_key: str, widget: QWidget) -> None:
         """Replace a stacked page slot cleanly without breaking outer shell references."""
-        old = self._page_widgets.get(page_key)
-        if old is not None:
-            idx = self.stack.indexOf(old)
-            self.stack.removeWidget(old)
-            old.deleteLater()
-            self.stack.insertWidget(max(0, idx), widget)
+        if (old := self._page_widgets.get(page_key)) is not None:
+            idx = self.stack.indexOf(old); self.stack.removeWidget(old); old.deleteLater(); self.stack.insertWidget(max(0, idx), widget)
         else:
             self.stack.addWidget(widget)
         self._page_widgets[page_key] = widget
@@ -144,6 +140,12 @@ class StudioAppShell(QMainWindow):
         self._active_page = page_key
         self.global_teleop.set_mapping_exclusive(page_key == "mapping")
         self.global_teleop.set_solo_scope_active(page_key == "choreography")
+        self._sync_teleop_mode_ui()
+
+    def _sync_teleop_mode_ui(self) -> None:
+        summary, tone = self.global_teleop.active_target_summary()
+        self.fleet_bar.set_teleop_mode_hint(summary, tone, visible=(self.global_teleop.is_mapping_exclusive() or self.global_teleop._single_exclusive))
+        self.titlebar.btn_teleop.setToolTip(f"全局键盘遥控（当前: {summary}）")
 
     def _wire_signals(self) -> None:
         self.titlebar.pageSelected.connect(self.switch_page)
@@ -151,6 +153,8 @@ class StudioAppShell(QMainWindow):
         self.titlebar.sceneMenuClicked.connect(lambda: self._invoke_hook("stage_size"))
         self.titlebar.teleopToggleRequested.connect(self.global_teleop.set_active)
         self.global_teleop.activeChanged.connect(self.titlebar.set_teleop_active)
+        self.global_teleop.targetChanged.connect(self._sync_teleop_mode_ui)
+        self.fleet_bar._fleetChangedSignal.connect(self._sync_teleop_mode_ui)
         self.global_teleop.emergencyStopRequested.connect(self._trigger_global_estop)
         self.global_teleop.activeChanged.connect(
             lambda on: self._space_shortcut.setEnabled(not on) if getattr(self, "_space_shortcut", None) is not None else None
@@ -192,7 +196,7 @@ class StudioAppShell(QMainWindow):
         """Re-arm the GUI-thread dispatcher, shell subscriptions and telemetry listener for window reuse (R-1)."""
         self._subscribe_bus_events(); self.state.bus.set_dispatcher(self._bus_bridge.submit)
         self.global_teleop.rearm(); self.state.reload_all()
-        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None); self.live_pose_coordinator.start()
+        self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None); self.live_pose_coordinator.start(); self.fleet_bar.start()
         if not self.state.callback_listener.is_running:
             try: self.state.callback_listener.start()
             except Exception as ex: logger.error(f"遥测回调监听器重启失败: {ex}", exc_info=True)
@@ -282,6 +286,7 @@ class StudioAppShell(QMainWindow):
     def closeEvent(self, event) -> None:
         self.global_teleop.suspend_for_hide()
         self.status_monitor.stop()
+        self.fleet_bar.stop()
         self.live_pose_coordinator.stop()
         self.playback.pause()
         # R-8：退订壳层全局总线订阅，避免窗口销毁后旧死回调残留中断其余监听者（复用路径由 rearm_event_flow 重挂）

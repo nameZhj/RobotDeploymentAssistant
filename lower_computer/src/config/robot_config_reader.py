@@ -77,19 +77,31 @@ class RobotConfigReader:
     def __init__(self, cfg: Optional[RosEnvConfig] = None) -> None:
         self.cfg = cfg or RosEnvConfig()
         self._cached_machine_id_info: Optional[Dict[str, Any]] = None
+        self._robot_id_cache: Optional[Tuple[int, Dict[str, Any]]] = None
+        self._dance_reg_cache: Optional[Tuple[int, Dict[str, Any]]] = None
 
     def read_robot_id(self) -> Dict[str, Any]:
         env_id = os.environ.get("ROBOT_ID", "").strip().upper()
-        if self.cfg.robot_id_file.exists():
+        try:
+            st = self.cfg.robot_id_file.stat()
+            if self._robot_id_cache is not None and self._robot_id_cache[0] == st.st_mtime_ns:
+                return dict(self._robot_id_cache[1])
             val = self.cfg.robot_id_file.read_text(encoding="utf-8", errors="ignore").strip().upper()
             if val and val != "ALL":
-                return {"robot_id": val, "source": str(self.cfg.robot_id_file), "configured": True}
+                res = {"robot_id": val, "source": str(self.cfg.robot_id_file), "configured": True}
+                self._robot_id_cache = (st.st_mtime_ns, res)
+                return dict(res)
+        except OSError:
+            self._robot_id_cache = None
         if env_id and env_id != "ALL":
             return {"robot_id": env_id, "source": "ENV:ROBOT_ID", "configured": True}
         return {"robot_id": "UNCONFIGURED", "source": str(self.cfg.robot_id_file), "configured": False}
 
     def read_dance_registry(self) -> Dict[str, Any]:
-        if not self.cfg.lora_yaml_file.exists():
+        try:
+            st = self.cfg.lora_yaml_file.stat()
+        except OSError:
+            self._dance_reg_cache = None
             return {
                 "available": False,
                 "source": str(self.cfg.lora_yaml_file),
@@ -100,10 +112,12 @@ class RobotConfigReader:
                 "raw": "",
                 "reason": f"机载动作配置文件不存在: {self.cfg.lora_yaml_file}",
             }
+        if self._dance_reg_cache is not None and self._dance_reg_cache[0] == st.st_mtime_ns:
+            return dict(self._dance_reg_cache[1])
         raw = self.cfg.lora_yaml_file.read_text(encoding="utf-8", errors="ignore")
         groups, motion = _parse_dance_map_yaml(raw)
         alias_map = {it["alias"]: it for g in groups for it in g.get("items", [])}
-        return {
+        res = {
             "available": True,
             "source": str(self.cfg.lora_yaml_file),
             "groups": groups,
@@ -112,6 +126,8 @@ class RobotConfigReader:
             "total_count": len(alias_map),
             "raw": raw,
         }
+        self._dance_reg_cache = (st.st_mtime_ns, res)
+        return dict(res)
 
     @staticmethod
     def decode_license_payload(data: Dict[str, Any]) -> Dict[str, Any]:

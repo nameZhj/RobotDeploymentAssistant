@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 from pathlib import Path
+import socket
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -23,6 +24,14 @@ class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
+
+    def get_request(self):  # type: ignore[override]
+        conn, addr = super().get_request()
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return conn, addr
 
 
 class LowerComputerHttpServer:
@@ -46,6 +55,8 @@ class LowerComputerHttpServer:
         stop_flag.clear()
 
         class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, format: str, *args) -> None:  # noqa: A002
                 return
 

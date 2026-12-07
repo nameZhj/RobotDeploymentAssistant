@@ -110,7 +110,7 @@ class NavigationMapPage(QWidget):
 
     def _on_target_switched(self, tid: str, ip: str) -> None:
         clean = ip.strip(); self.lib_dock.active_robot_ip = clean
-        if (gt := getattr(self.state, "global_teleop", None)) is not None: gt.set_preferred_target(tid, clean)
+        if (gt := getattr(self.state, "global_teleop", None)) is not None: gt.set_mapping_target(tid, clean)
         if self.teleop_dock.is_mapping_active():
             self.live_worker.start_stream(clean) if clean else self.live_worker.stop_stream()
         else:
@@ -122,7 +122,7 @@ class NavigationMapPage(QWidget):
 
     def sync_active_robot_stream(self) -> None:
         tid, ip = self._active_target_and_ip(); self.lib_dock.active_robot_ip = ip
-        if (gt := getattr(self.state, "global_teleop", None)) is not None and ip: gt.set_preferred_target(tid, ip)
+        if (gt := getattr(self.state, "global_teleop", None)) is not None and ip: gt.set_mapping_target(tid, ip)
         self.live_worker.start_stream(ip) if (self.teleop_dock.is_mapping_active() and ip) else self.live_worker.stop_stream()
 
     def showEvent(self, event) -> None:
@@ -130,7 +130,8 @@ class NavigationMapPage(QWidget):
         if getattr(self.state, "global_teleop", None) is None and (app := QApplication.instance()) is not None: app.installEventFilter(self._key_filter)
         self.teleop_dock.sync_default_online_target()
         self._sync_live_pose_views(); self.sync_active_robot_stream()
-        if not self.state.live_poses.get_all_stage_poses(): self._ensure_live_loc_bg(self._active_robot_ip())
+        tid, ip = self._active_target_and_ip()
+        if self.state.live_poses.get_stage_pose(tid) is None: self._ensure_live_loc_bg(ip)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -138,8 +139,6 @@ class NavigationMapPage(QWidget):
         if gt is None:
             self.teleop_dock.release_all_teleop_keys(send_stop=True)
             if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
-        elif not self.teleop_dock.is_mapping_active():
-            gt.clear_preferred_target()
         if not self.teleop_dock.is_mapping_active(): self.live_worker.stop_stream()
 
     def _cleanup_page(self, _=None) -> None:
@@ -222,6 +221,7 @@ class NavigationMapPage(QWidget):
         self.map2d._live_nav.live_cloud_xy = []; self.map2d._live_nav.scan_xy = []
         self.rotation_bar.set_controls_enabled((not active) and self.state.active_map is not None)
         self.map_fleet_ops.set_mapping_active(bool(active)); self.btn_toggle_map.setEnabled(not active)
+        if (gt := getattr(self.state, "global_teleop", None)) is not None: gt.notify_mapping_state_changed(bool(active))
         self.map2d.suppress_active_map_sync = bool(active); self.vp3d.suppress_active_map_sync = bool(active)
         if active:
             self.vp3d.set_point_cloud(None, None, repaint=True); self.map2d.set_occupancy_qimage(None, 0.0, 0.0, 0.05)
@@ -239,11 +239,11 @@ class NavigationMapPage(QWidget):
 
     def _sync_live_pose_views(self) -> None:
         if self.teleop_dock.is_mapping_active(): return
-        poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf)
         tid, _ = self._active_target_and_ip()
+        poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf, include_targets=({tid} if tid else None))
         rec, stage_p = self.state.live_poses.get_record(tid), poses.get(tid) or self.state.live_poses.get_stage_pose(tid, tf=self._rot_helper.preview_tf)
-        if stage_p is not None: self.state.slam_client.state.pose = stage_p
-        if rec is not None: self.teleop_dock.update_live_telemetry({"robot_state": rec.robot_state})
+        self.state.slam_client.state.pose = stage_p if stage_p is not None else (0.0, 0.0, 0.0)
+        self.teleop_dock.update_live_telemetry({"robot_state": (rec.robot_state if rec else {}), "has_pose": stage_p is not None, "target_id": tid})
 
     def _apply_mapping_pose(self, raw_pose: Optional[Dict[str, Any]], rs: Optional[Dict[str, Any]] = None) -> Optional[Tuple[float, float, float]]:
         if not isinstance(raw_pose, dict) or "x" not in raw_pose or "y" not in raw_pose:

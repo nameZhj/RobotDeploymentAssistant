@@ -120,6 +120,7 @@ class RobotFleetRegistry:
 
     def list_robots(self, selected_only: bool = False) -> List[Dict[str, Any]]:
         with self._lock:
+            if selected_only and "NONE" in self._selected: return []
             if not selected_only or not self._selected or "ALL" in self._selected:
                 return [dict(r) for r in self._robots]
             sel = set(self._selected)

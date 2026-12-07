@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 from typing import Dict, List, Optional, Tuple
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from src.core.event_bus import StudioEvent
 from src.core.paths import get_paths
 from src.domain.action_entities import ActionEntity
+from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.common_action_pool import get_common_action_pool
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.action_lib_widgets import (
@@ -56,6 +57,11 @@ class ActionLibPanel(UPanel):
         super().__init__(title="动作库", header_widgets=[], parent=parent)
         self.state = state
         self._expanded_groups: Dict[str, bool] = {}
+        self._sync_in_flight: bool = False
+        self._sel_sync_timer = QTimer(self)
+        self._sel_sync_timer.setSingleShot(True)
+        self._sel_sync_timer.setInterval(200)
+        self._sel_sync_timer.timeout.connect(self._sync_from_http_silent)
         self.body_layout.setContentsMargins(6, 6, 6, 6)
         self.body_layout.setSpacing(6)
 
@@ -79,6 +85,10 @@ class ActionLibPanel(UPanel):
         flt.addWidget(self.search_box, 1)
         flt.addWidget(self.cat_sel)
         self.body_layout.addLayout(flt)
+
+        self.scope_lbl = QLabel("", self.body_widget)
+        self.scope_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
+        self.body_layout.addWidget(self.scope_lbl)
 
         self.scroll = QScrollArea(self.body_widget)
         self.scroll.setWidgetResizable(True)
@@ -104,17 +114,42 @@ class ActionLibPanel(UPanel):
             pass
 
     def _on_pool_changed(self, evt: object) -> None:
-        if not isinstance(evt, dict) or not evt.get("changed"):
+        if not isinstance(evt, dict) or (not evt.get("changed") and not evt.get("selection_changed")):
             return
-        if str(evt.get("trigger_reason") or "") == "studio_sync_http":
+        reason = str(evt.get("trigger_reason") or "")
+        if reason == "studio_sync_http":
+            self._refresh_scope_label(len(self.state.action_repo.list_actions(keyword="", robot_model="ALL")))
             return
         groups = list(evt.get("groups") or [])
         if groups:
             self.state.action_repo.replace_serial_actions(groups)
-            self._expanded_groups.clear()
-            self.refresh()
-        elif evt.get("uncached_robots") and evt.get("trigger_reason") == "selection_changed":
-            self._sync_from_http()
+        else:
+            self.state.action_repo.clear_serial_actions()
+        self._expanded_groups.clear()
+        self.refresh()
+        if reason == "selection_changed" and evt.get("selected_ids"):
+            self._sel_sync_timer.start()
+
+    def _sync_from_http_silent(self) -> None:
+        if self._sync_in_flight or not get_fleet_selection_store().get_selected_ids():
+            return
+        self._sync_in_flight = True
+        run_in_background(
+            self.state.sync_actions_from_http,
+            on_done=lambda _r: setattr(self, "_sync_in_flight", False),
+            on_error=lambda _e: setattr(self, "_sync_in_flight", False),
+            busy_text=None,
+        )
+
+    def _refresh_scope_label(self, action_count: int) -> None:
+        sel = get_fleet_selection_store().get_selected_ids()
+        if not sel:
+            txt = "请先在顶部机群栏选择机器人"
+        elif len(sel) == 1:
+            txt = f"当前范围: Robot {sel[0]} · {action_count} 项动作" if action_count else f"当前范围: Robot {sel[0]} · 暂无同步动作"
+        else:
+            txt = f"共有动作 [{','.join(sel)}] · {action_count} 项" if action_count else f"共有动作 [{','.join(sel)}] · 无共有动作"
+        self.scope_lbl.setText(txt)
 
     def _on_actions_updated(self, payload) -> None:
         if payload is None:
@@ -163,6 +198,7 @@ class ActionLibPanel(UPanel):
                 item.widget().deleteLater()
 
         all_actions = self.state.action_repo.list_actions(keyword="", robot_model="ALL")
+        self._refresh_scope_label(len(all_actions))
         self._sync_category_options(self._group_actions(all_actions))
 
         kw = self.search_box.text().strip()

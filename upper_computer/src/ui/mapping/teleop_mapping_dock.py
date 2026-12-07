@@ -118,7 +118,8 @@ class TeleopMappingDock(UPanel):
             if not self.is_mapping_active():
                 self.state.slam_client.state.target_id, self.state.slam_client.state.robot_ip = tid, ip
                 p = self.state.live_poses.get_stage_pose(tid)
-                self.pose_lbl.setText(f"当前位置: ({p[0]:.2f}m, {p[1]:.2f}m)" if p is not None else "当前位置: (0.00m, 0.00m)")
+                self.state.slam_client.state.pose = p if p is not None else (0.0, 0.0, 0.0)
+                self.pose_lbl.setText(f"[{tid}] 当前位置: ({p[0]:.2f}m, {p[1]:.2f}m)" if p is not None else f"[{tid}] 当前位置: 等待定位...")
             get_fleet_selection_store().set_mapping_robot_id(tid)
             self.targetChanged.emit(tid, ip)
         QTimer.singleShot(0, self.target_sel.clearFocus)
@@ -140,9 +141,7 @@ class TeleopMappingDock(UPanel):
         cur = self.target_sel.current_data()
         cur_tid = str(cur[0]).strip().upper() if isinstance(cur, tuple) and cur else ""
         if cur_tid == sole: self._last_auto_sole_tid = sole; return
-        cur_ip = str(cur[1]).strip() if isinstance(cur, tuple) and len(cur) >= 2 else ""
-        cur_on = bool(self._online_by_ip[cur_ip]) if (cur_ip and cur_ip in self._online_by_ip) else (cur_tid in set(self.state.live_poses.get_online_target_ids()))
-        if self._user_picked_target and (cur_on or sole == self._last_auto_sole_tid): return
+        if self._user_picked_target: return
         for idx in range(self.target_sel.count()):
             d = self.target_sel.itemData(idx)
             if isinstance(d, tuple) and d and str(d[0]).strip().upper() == sole:
@@ -187,7 +186,7 @@ class TeleopMappingDock(UPanel):
         if ok:
             self.targetChanged.emit(tgt, ip); self.mappingActiveChanged.emit(True)
             if (gt := getattr(self.state, "global_teleop", None)) is not None:
-                gt.set_preferred_target(tgt, ip); gt.set_active(True, silent=True)
+                gt.set_mapping_target(tgt, ip); gt.notify_mapping_state_changed(True); gt.set_active(True, silent=True)
             if pts is not None and len(pts) > 0:
                 self.slamCloudUpdated.emit(pts, None)
         self.state.notify("已开启遥控建图" if ok else f"启动建图失败: {msg}", "ok" if ok else "warn")
@@ -197,7 +196,7 @@ class TeleopMappingDock(UPanel):
         if (gt := getattr(self.state, "global_teleop", None)) is not None:
             data = self.target_sel.current_data()
             if isinstance(data, tuple) and data[1] and not self.is_mapping_active():
-                gt.set_preferred_target(str(data[0]), str(data[1]))
+                gt.set_mapping_target(str(data[0]), str(data[1]))
             gt.handle_pad_press(tok, auto_activate=True); return
         if not self.is_mapping_active():
             return self.state.notify("请先点击右上角「启动遥控」或「启动建图」", "warn")
@@ -222,9 +221,11 @@ class TeleopMappingDock(UPanel):
         self.key_bridge.release_all(send_stop=send_stop)
 
     def update_live_telemetry(self, live: Dict[str, Any]) -> None:
-        p = live.get("pose")
-        if isinstance(p, dict):
+        tid = str(live.get("target_id") or self.state.slam_client.state.target_id or "A").upper()
+        p, has_pose = live.get("pose"), live.get("has_pose")
+        if isinstance(p, dict) and "x" in p and "y" in p:
             self.state.slam_client.state.pose = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0)))
+            has_pose = True
         pose = self.state.slam_client.state.pose
         rs = live.get("robot_state") if isinstance(live.get("robot_state"), dict) else {}
         faults = [f for f in (rs.get("active_faults") or []) if isinstance(f, dict)]
@@ -235,7 +236,7 @@ class TeleopMappingDock(UPanel):
         else:
             self.status_badge.setText("未建图"); self.status_badge.set_tone("neutral")
         warn_s = " | 设备告警" if faults else ""
-        self.pose_lbl.setText(f"当前位置: ({pose[0]:.2f}m, {pose[1]:.2f}m){warn_s}")
+        self.pose_lbl.setText(f"[{tid}] 当前位置: 等待定位...{warn_s}" if has_pose is False else f"[{tid}] 当前位置: ({pose[0]:.2f}m, {pose[1]:.2f}m){warn_s}")
 
     def _sync_target_if_missing(self) -> None:
         data = self.target_sel.current_data()
@@ -267,7 +268,7 @@ class TeleopMappingDock(UPanel):
         if renamed:
             self.map_name_edit.setText(final_name)
             if raw_name:
-                self.state.notify(f"地图名称 {raw_name} 已存在，已自动调整为 {final_name}", "info")
+                self.state.notify(f"已自动生成防重名地图名称: {final_name}", "info")
         cached_pts = self._raw_cloud_provider() if self._raw_cloud_provider is not None else None
         return run_in_background(
             lambda: persist_slam_pcd_map(self.state, final_name, cached_raw_points=cached_pts),

@@ -72,12 +72,13 @@ class PreDanceCheckModal(UDialog):
         if not store.get_robots():
             return list(self.state.tracks)
         sel = set(store.get_selected_ids())
-        return [tr for tr in self.state.tracks if tr.target_id.strip().upper() in sel] or list(self.state.tracks)
+        return [tr for tr in self.state.tracks if tr.target_id.strip().upper() in sel]
 
     def _run_checks(self, health_map: Optional[Dict[str, Any]] = None):
         tracks = self._target_tracks()
         if not tracks:
-            return [("机器人轨道检查", False, "当前尚未添加任何真实机器人轨道，请先添加轨道后再检查或下发。")]
+            msg = "请先在顶部「受控机群」勾选至少一台机器人后再检查或下发。" if (get_fleet_selection_store().get_robots() and self.state.tracks) else "当前尚未添加任何真实机器人轨道，请先添加轨道后再检查或下发。"
+            return [("机器人轨道检查", False, msg)]
         missing_ip = [tr.target_id for tr in tracks if not (tr.robot_ip or "").strip()]
         tkeys = {tr.target_id.strip().upper() for tr in tracks} | {tr.name.strip().upper() for tr in tracks if tr.name}
         sel_colls = [c for c in self.state.collisions if str(c.track_a).strip().upper() in tkeys and str(c.track_b).strip().upper() in tkeys]

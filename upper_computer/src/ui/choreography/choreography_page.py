@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QWidget
 
+from src.core.event_bus import StudioEvent
 from src.services.playback_coordinator import PlaybackCoordinator
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.action_lib_panel import ActionLibPanel
@@ -97,6 +99,9 @@ class ChoreographyPage(QWidget):
             lambda t: FragmentSaveDialog(self.state, t, self).exec()
         )
         self.task_editor.lane_view.blockSelected.connect(self._on_timeline_block_selected)
+        self.track_lib.trajectorySelected.connect(self._on_lib_trajectory_selected)
+        self.preview_panel.canvas_2d.trajectoryClicked.connect(self._on_map_trajectory_clicked)
+        self.state.bus.subscribe(StudioEvent.TRAJECTORY_LIB_UPDATED, lambda _p: self._prune_stale_traj_highlight())
         self.task_editor.opbar.toolClicked.connect(
             lambda act: self.batch_drawer.setVisible(not self.batch_drawer.isVisible()) if act == "batch" else None
         )
@@ -107,10 +112,32 @@ class ChoreographyPage(QWidget):
             return
         AddTrackDialog(self.state, self).exec()
 
+    def _prune_stale_traj_highlight(self) -> None:
+        cur_id = self.preview_panel.canvas_2d.highlighted_traj_id
+        if cur_id is not None and cur_id not in self.state.trajectories:
+            self.preview_panel.set_highlighted_trajectory(None, None)
+            self.track_lib.set_selected_trajectory(None)
+            self.task_editor.lane_view.select_trajectory_block(None)
+
     def _on_timeline_block_selected(self, blk) -> None:
-        self.preview_panel.canvas_2d.highlighted_track_id = blk.track_id if blk else None
-        self.preview_panel.canvas_2d.update()
+        traj_id = blk.ref_id if (blk is not None and blk.block_type == "trajectory") else None
+        track_id = blk.track_id if blk is not None else None
+        self.preview_panel.set_highlighted_trajectory(traj_id, track_id)
+        self.track_lib.set_selected_trajectory(traj_id)
         if blk is not None:
             tr = next((t for t in self.state.tracks if t.id == blk.track_id), None)
             label = tr.target_id or tr.name if tr else f"轨道#{blk.track_id}"
             self.state.notify(f"选中 [{label}] {blk.title}", "info")
+
+    def _on_lib_trajectory_selected(self, traj_id: Optional[int]) -> None:
+        track_id = self.task_editor.lane_view.select_trajectory_block(traj_id)
+        self.preview_panel.set_highlighted_trajectory(traj_id, track_id)
+        if traj_id is not None and (traj := self.state.trajectories.get(traj_id)) is not None:
+            self.state.notify(f"已在舞台高亮轨迹「{traj.name}」", "info")
+
+    def _on_map_trajectory_clicked(self, traj_id: Optional[int]) -> None:
+        track_id = self.task_editor.lane_view.select_trajectory_block(traj_id)
+        self.preview_panel.set_highlighted_trajectory(traj_id, track_id)
+        self.track_lib.set_selected_trajectory(traj_id)
+        if traj_id is not None and (traj := self.state.trajectories.get(traj_id)) is not None:
+            self.state.notify(f"选中轨迹「{traj.name}」(#{traj.no})", "info")

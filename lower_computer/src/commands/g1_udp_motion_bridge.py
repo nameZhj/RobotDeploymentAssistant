@@ -141,7 +141,9 @@ class G1UdpMotionBridge:
         if ev_name and payload is not None:
             self._enqueue_event(ev_name, payload)
 
-    def send_command(self, target: str, command: str, wait_ack: Optional[bool] = None) -> UdpSendResult:
+    def send_command(
+        self, target: str, command: str, wait_ack: Optional[bool] = None, ack_timeout_s: Optional[float] = None,
+    ) -> UdpSendResult:
         """Validate frame, send once via UDP, and optionally wait for ACK/ERR."""
         try:
             pkt = build_motion_udp_packet(target, command)
@@ -150,7 +152,8 @@ class G1UdpMotionBridge:
         pkt_str, cmd_head = pkt.decode("ascii").rstrip(), command.strip().upper().split(",", 1)[0]
         if self._closed or self._sock is None:
             return UdpSendResult(False, pkt_str, self.endpoint, self.tracker.get_error() or "UDP socket 未就绪", error_code="SOCKET_CLOSED")
-        should_wait = (cmd_head not in _NO_ACK_CMDS and self.ack_timeout_s > 0.0) if wait_ack is None else bool(wait_ack)
+        eff_ack = self.ack_timeout_s if ack_timeout_s is None else max(0.03, float(ack_timeout_s))
+        should_wait = (cmd_head not in _NO_ACK_CMDS and eff_ack > 0.0) if wait_ack is None else bool(wait_ack)
         with self._ack_lock if should_wait else nullcontext():
             try:
                 with self._send_lock:
@@ -165,7 +168,7 @@ class G1UdpMotionBridge:
                 return UdpSendResult(False, pkt_str, self.endpoint, f"UDP 发送失败: {ex}", error_code="SEND_FAILED")
             if not should_wait:
                 return UdpSendResult(True, pkt_str, self.endpoint, f"已通过 UDP 发送至 {self.endpoint}")
-            deadline = time.monotonic() + self.ack_timeout_s
+            deadline = time.monotonic() + eff_ack
             with self._cmd_cond:
                 while not self._closed:
                     if self._cmd_reply is not None and self._cmd_reply[0] in (cmd_head, ""):
@@ -177,7 +180,7 @@ class G1UdpMotionBridge:
                         log_agent_event("UDP", f"ACK timeout for {cmd_head}", endpoint=self.endpoint, ok=False)
                         self.tracker.set_error(f"G1 运控未回复 ACK ({cmd_head})")
                         return UdpSendResult(False, pkt_str, self.endpoint, f"G1 运控未回复 ACK ({self.endpoint})", error_code="ACK_TIMEOUT")
-                    self._cmd_cond.wait(timeout=min(0.05, rem))
+                    self._cmd_cond.wait(timeout=min(0.02, rem))
         return UdpSendResult(False, pkt_str, self.endpoint, "UDP 运控桥已关闭", error_code="SOCKET_CLOSED")
 
     def probe(self, target: str = "A", timeout_s: Optional[float] = None) -> Dict[str, Any]:

@@ -255,19 +255,19 @@ class LiveRobotPoseStore:
         return use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q"))
 
     @staticmethod
-    def _selected_set(selected_only: bool) -> Optional[Set[str]]:
-        if not selected_only: return None
-        store = get_fleet_selection_store()
-        return set(store.get_selected_ids()) if store.get_robots() else None
+    def _selected_set(selected_only: bool, include_targets: Optional[Iterable[str]] = None) -> Optional[Set[str]]:
+        if not selected_only or not (store := get_fleet_selection_store()).get_robots(): return None
+        sel = set(store.get_selected_ids())
+        return sel | {str(t).strip().upper() for t in include_targets if str(t).strip()} if include_targets else sel
 
-    def get_all_stage_poses(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Tuple[float, float, float]]:
-        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only)
+    def get_all_stage_poses(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True, include_targets: Optional[Iterable[str]] = None) -> Dict[str, Tuple[float, float, float]]:
+        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only, include_targets)
         with self._lock:
             items = [(tid, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.online and not rec.needs_relocalization and rec.raw_pose is not None and (sel is None or tid in sel)]
         return {tid: use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q")) for tid, rp in items}
 
-    def get_all_viewport_states(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Dict[str, object]]:
-        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only)
+    def get_all_viewport_states(self, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True, include_targets: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, object]]:
+        use_tf, sel = tf or self._state.get_map_stage_transform(), self._selected_set(selected_only, include_targets)
         with self._lock:
             snap = [(tid, rec.motion_state, rec.active_dance, rec.dance_start_s, rec.fault, rec.needs_relocalization, dict(rec.raw_pose)) for tid, rec in self._records.items() if rec.online and not rec.needs_relocalization and rec.raw_pose is not None and (sel is None or tid in sel)]
         return {tid: {"pose": use_tf.ros_pose_to_stage(rp["x"], rp["y"], rp.get("z", 0.0), rp.get("yaw", 0.0), rp.get("q")), "motion_state": ms, "active_dance": dance, "dance_start_s": t0, "fault": fault, "needs_relocalization": nrel} for tid, ms, dance, t0, fault, nrel, rp in snap}
@@ -287,10 +287,10 @@ class LiveRobotPoseStore:
             "robot_state": rs, "localization_confidence": conf, "local_nav_status": nav_st, "ros_available": ros_ok,
         }
 
-    def sync_stage_views(self, canvas_2d=None, viewport_3d=None, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True) -> Dict[str, Tuple[float, float, float]]:
+    def sync_stage_views(self, canvas_2d=None, viewport_3d=None, tf: Optional[MapStageTransform] = None, *, selected_only: bool = True, include_targets: Optional[Iterable[str]] = None) -> Dict[str, Tuple[float, float, float]]:
         use_tf = tf or self._state.get_map_stage_transform()
-        poses = self.get_all_stage_poses(tf=use_tf, selected_only=selected_only)
-        states = self.get_all_viewport_states(tf=use_tf, selected_only=selected_only)
+        poses = self.get_all_stage_poses(tf=use_tf, selected_only=selected_only, include_targets=include_targets)
+        states = self.get_all_viewport_states(tf=use_tf, selected_only=selected_only, include_targets=include_targets)
         if canvas_2d is not None:
             canvas_2d._live_nav.pose = None; canvas_2d.set_live_robot_poses(poses)
         if viewport_3d is not None:

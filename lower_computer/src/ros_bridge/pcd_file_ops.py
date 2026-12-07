@@ -1,6 +1,6 @@
 # @file: src/ros_bridge/pcd_file_ops.py
 # @brief: Low-level PCD file hashing, atomic hardlink/copy, localization data dir resolution, and flush checks.
-# @exports: sanitize_map_stem, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, detach_hardlink_in_place, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable
+# @exports: sanitize_map_stem, generate_map_ts_uuid, ensure_unique_map_stem, file_sha256, link_or_copy_pcd, resolve_loc_data_dir, detach_hardlink_in_place, unlink_shared_primary_pcds, snapshot_primary_pcds, is_primary_pcd_fresh, wait_fresh_pcd_stable
 
 from __future__ import annotations
 
@@ -17,17 +17,32 @@ _DEFAULT_LOC_DATA_DIRS: Tuple[str, ...] = (
     "/home/ubuntu/zzm_ros/ws_loc/src/FAST_LIO_LOCALIZATION_HUMANOID/data",
 )
 _DETACH_MARGIN_BYTES = 256 * 1024 * 1024
+_B36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
+_B36_MOD = 36 ** 6
+_TS_UID_RE = re.compile(r"_[0-9a-z]{6}$")
+_MAX_MAP_BASE_LEN = 57
+
+
+def generate_map_ts_uuid(ts_sec: Optional[int] = None) -> str:
+    """Encode Unix seconds modulo 36^6 into a fixed 6-char lowercase Base36 UUID."""
+    val = (int(time.time()) if ts_sec is None else int(ts_sec)) % _B36_MOD
+    chars = []
+    for _ in range(6):
+        val, rem = divmod(val, 36)
+        chars.append(_B36_CHARS[rem])
+    return "".join(reversed(chars))
 
 
 def sanitize_map_stem(raw_name: str, default: str = "slam_scan") -> str:
-    stem = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "_", Path(raw_name or default).name.replace(".pcd", "")).strip("_")
+    stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(raw_name or default).name.replace(".pcd", ""))
+    stem = re.sub(r"_+", "_", stem).strip("_")[:64].rstrip("_")
     return stem or default
 
 
 def ensure_unique_map_stem(
     raw_name: str, search_dirs: Sequence[Path], reserved: Sequence[str] = (),
 ) -> str:
-    """Return a filesystem-safe stem guaranteed not to collide with existing .pcd maps."""
+    """Return a CAS-safe stem with <=6-char second-level Base36 timestamp UUID without double-appending."""
     stem = sanitize_map_stem(raw_name)
     taken = {sanitize_map_stem(str(r)).lower() for r in reserved if str(r).strip()}
     for d in search_dirs:
@@ -37,13 +52,14 @@ def ensure_unique_map_stem(
                     taken.add(fp.stem.lower())
         except OSError:
             continue
-    if stem.lower() not in taken:
+    if _TS_UID_RE.search(stem) and len(stem) <= 64 and stem.lower() not in taken:
         return stem
-    base = re.sub(r"_\d+$", "", stem) or stem
-    idx = 2
-    while f"{base}_{idx:02d}".lower() in taken:
-        idx += 1
-    return f"{base}_{idx:02d}"
+    base = stem[:-7] if _TS_UID_RE.search(stem) else stem
+    base = (base[:_MAX_MAP_BASE_LEN].rstrip("_") or "slam_scan")
+    ts = int(time.time())
+    while f"{base}_{generate_map_ts_uuid(ts)}".lower() in taken:
+        ts += 1
+    return f"{base}_{generate_map_ts_uuid(ts)}"
 
 
 def file_sha256(path: Path) -> str:

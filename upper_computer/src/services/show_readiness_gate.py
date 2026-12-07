@@ -8,6 +8,7 @@ import math
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from src.core.settings import get_settings
+from src.domain.show_dag import validate_show_dag
 from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.studio_http_ops import _endpoint_for_track
 
@@ -47,6 +48,9 @@ def evaluate_show_readiness(
         return {"ok": False, "blockers": blockers, "warnings": warnings, "target_ids": []}
 
     sel_set = {str(s or "").strip().upper() for s in (selected_ids or []) if str(s or "").strip() and str(s).upper() != "ALL"}
+    if selected_ids is not None and not sel_set and get_fleet_selection_store().get_robots():
+        blockers.append("请先在顶部受控机群选择至少一台参演机器人")
+        return {"ok": False, "blockers": blockers, "warnings": warnings, "target_ids": []}
     if sel_set:
         target_tracks = [tr for tr in active_tracks if tr.target_id.strip().upper() in sel_set]
         if not target_tracks:
@@ -56,6 +60,12 @@ def evaluate_show_readiness(
         target_tracks = active_tracks
 
     target_ids = [tr.target_id.strip().upper() for tr in target_tracks]
+    active_tids = {tr.id for tr in target_tracks if tr.id is not None}
+    if not any(not b.is_ignored and b.track_id in active_tids for b in state.blocks):
+        blockers.append("所选机器人任务链均为空，请先向轨道拖入轨迹或动作节点")
+    ok_dag, err_dag = validate_show_dag(state.blocks, target_tracks)
+    if not ok_dag and err_dag:
+        blockers.append(err_dag)
     target_set = set(target_ids)
     conflicts = get_fleet_selection_store().get_all_identity_conflicts()
     cb_map = state.callback_listener.latest_by_target

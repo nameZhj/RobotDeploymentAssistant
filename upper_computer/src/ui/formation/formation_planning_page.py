@@ -63,7 +63,7 @@ class FormationPlanningPage(QWidget):
         self._fleet_cb = lambda _s: self._emit_fleet_changed()
         get_fleet_selection_store().subscribe(self._fleet_cb)
         self.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(self._fleet_cb))
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_from_tracks())
+        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self._on_fleet_changed())
         self.sync_from_tracks()
         self.generate_targets()
 

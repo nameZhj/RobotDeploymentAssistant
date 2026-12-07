@@ -32,11 +32,13 @@ class GlobalTeleopManager(QObject):
         self._host = host_window
         self._active = False
         self._mapping_exclusive = False
+        self._mapping_tid = ""
+        self._mapping_ip = ""
         self._single_exclusive = False
+        self._single_tid = ""
+        self._single_ip = ""
         self._solo_tid = ""
         self._solo_scope_active = True
-        self._preferred_tid = ""
-        self._preferred_ip = ""
 
         self.controller = UnifiedQtTeleopController(
             http_client=state.http_rpc,
@@ -65,22 +67,26 @@ class GlobalTeleopManager(QObject):
 
     def _resolve_bundle(self) -> Tuple[str, str, Dict[str, Any]]:
         sc = self.state.slam_client.state
-        m_active = bool(getattr(sc, "active", False))
+        if bool(getattr(sc, "active", False)):
+            return resolve_teleop_targets(
+                preferred_tid=self._mapping_tid, preferred_ip=self._mapping_ip,
+                mapping_active=True, mapping_tid=str(getattr(sc, "target_id", "") or ""),
+                mapping_ip=str(getattr(sc, "robot_ip", "") or ""), tracks=self.state.tracks, mapping_exclusive=True,
+            )
+        if self._mapping_exclusive:
+            return resolve_teleop_targets(
+                preferred_tid=self._mapping_tid, preferred_ip=self._mapping_ip,
+                tracks=self.state.tracks, mapping_exclusive=True,
+            )
+        if self._single_exclusive:
+            return resolve_teleop_targets(
+                preferred_tid=self._single_tid, preferred_ip=self._single_ip,
+                tracks=self.state.tracks, single_exclusive=True,
+            )
         eff_solo = self._solo_tid if self._solo_scope_active else ""
-        if self._single_exclusive and not self.is_mapping_exclusive():
-            eff_tid, eff_ip = self._preferred_tid, self._preferred_ip
-        else:
-            eff_tid = self._preferred_tid if self.is_mapping_exclusive() else (self._preferred_tid or eff_solo)
-            eff_ip = self._preferred_ip if self._preferred_tid else ""
         return resolve_teleop_targets(
-            preferred_tid=eff_tid,
-            preferred_ip=eff_ip,
-            mapping_active=m_active,
-            mapping_tid=(str(getattr(sc, "target_id", "") or "") if m_active else ""),
-            mapping_ip=(str(getattr(sc, "robot_ip", "") or "") if m_active else ""),
-            tracks=self.state.tracks,
-            mapping_exclusive=self._mapping_exclusive,
-            single_exclusive=bool(self._single_exclusive and not self.is_mapping_exclusive()),
+            preferred_tid=eff_solo, preferred_ip="", tracks=self.state.tracks,
+            mapping_exclusive=False, single_exclusive=False,
         )
 
     def _resolve_target(self) -> Tuple[str, str]:
@@ -91,7 +97,18 @@ class GlobalTeleopManager(QObject):
         return bool(self._active)
 
     def set_mapping_exclusive(self, enabled: bool) -> None:
-        self._mapping_exclusive = bool(enabled)
+        want = bool(enabled)
+        if want == self._mapping_exclusive:
+            return
+        if self._active and not getattr(self.state.slam_client.state, "active", False):
+            self.release_all(send_stop=True)
+        self._mapping_exclusive = want
+        self.targetChanged.emit()
+
+    def notify_mapping_state_changed(self, active: bool) -> None:
+        """Stop motion on transition back to fleet mode when mapping exits outside mapping page."""
+        if not bool(active) and self._active and not self._mapping_exclusive:
+            self.release_all(send_stop=True)
         self.targetChanged.emit()
 
     def set_solo_target(self, target_id: str) -> None:
@@ -123,23 +140,35 @@ class GlobalTeleopManager(QObject):
         tstr, ip, _ = self._resolve_bundle()
         if conflicts:
             return f"身份冲突: {','.join(sorted(conflicts.keys()))}", "danger"
+        if bool(getattr(self.state.slam_client.state, "active", False)):
+            return (f"建图单控: G1-{tstr}", "warn") if ip else ("建图单控: 未配置目标", "neutral")
+        if self._mapping_exclusive:
+            return (f"建图页单控: G1-{tstr}", "warn") if ip else ("建图页单控: 未配置目标", "neutral")
+        if self._single_exclusive:
+            return (f"单控锁定: G1-{tstr}", "warn") if ip else ("单控锁定: 未配置目标", "neutral")
         if not ip:
-            return "受控: 未配置目标", "neutral"
-        if self.is_mapping_exclusive():
-            return f"建图单控: {tstr}", "warn"
-        if self._preferred_tid or (self._solo_tid and self._solo_scope_active):
+            return ("未勾选受控机器人" if store.get_robots() else "受控: 未配置目标"), "neutral"
+        if self._solo_tid and self._solo_scope_active:
             return f"单控: {tstr}", "warn"
         cnt = len([x for x in tstr.split(",") if x.strip()])
-        return (f"受控: {tstr} ({cnt}台)" if cnt > 1 else f"受控: {tstr}"), "ok"
+        return (f"群控: {tstr} ({cnt}台)" if cnt > 1 else f"单机: {tstr}"), "ok"
 
-    def set_preferred_target(self, target_id: str, robot_ip: str = "") -> None:
-        ntid, nip = str(target_id or "A").strip().upper(), str(robot_ip or "").strip()
-        changed = (ntid != self._preferred_tid) or (nip != self._preferred_ip)
-        self._preferred_tid, self._preferred_ip = ntid, nip
-        if self.is_mapping_exclusive():
-            get_fleet_selection_store().set_mapping_robot_id(self._preferred_tid)
+    def set_mapping_target(self, target_id: str, robot_ip: str = "") -> None:
+        """Bind mapping-mode single-robot target without ever affecting non-mapping group teleop."""
+        raw = str(target_id or "").strip().upper()
+        ntid = "" if raw == "ALL" else (raw.split(",", 1)[0].strip() if "," in raw else raw)
+        nip = str(robot_ip or "").strip() if ntid else ""
+        changed = (ntid != self._mapping_tid) or (nip != self._mapping_ip)
+        if changed and self._active and self.is_mapping_exclusive() and not getattr(self.state.slam_client.state, "active", False):
+            self.release_all(send_stop=True)
+        self._mapping_tid, self._mapping_ip = ntid, nip
+        if ntid:
+            get_fleet_selection_store().set_mapping_robot_id(ntid)
         if changed:
             self.targetChanged.emit()
+
+    def set_preferred_target(self, target_id: str, robot_ip: str = "") -> None:
+        self.set_mapping_target(target_id, robot_ip)
 
     def set_single_robot_lock(self, enabled: bool, target_id: str = "", robot_ip: str = "") -> None:
         """Strictly lock global teleop to one robot (or release the lock), stopping active motion first."""
@@ -151,18 +180,18 @@ class GlobalTeleopManager(QObject):
             if clean_tid == "ALL":
                 clean_tid = ""
             self._single_exclusive = True
-            self._preferred_tid = clean_tid
-            self._preferred_ip = str(robot_ip or "").strip() if clean_tid else ""
+            self._single_tid = clean_tid
+            self._single_ip = str(robot_ip or "").strip() if clean_tid else ""
         else:
             self._single_exclusive = False
-            self._preferred_tid = ""
-            self._preferred_ip = ""
+            self._single_tid = ""
+            self._single_ip = ""
         self.targetChanged.emit()
 
     def clear_preferred_target(self) -> None:
-        changed = bool(self._preferred_tid or self._preferred_ip)
-        self._preferred_tid = ""
-        self._preferred_ip = ""
+        changed = bool(self._mapping_tid or self._mapping_ip)
+        self._mapping_tid = ""
+        self._mapping_ip = ""
         if changed:
             self.targetChanged.emit()
 
@@ -176,6 +205,8 @@ class GlobalTeleopManager(QObject):
         """Re-arm controller pool and clear stale target overrides when reusing a closed Studio window."""
         self.controller.rearm()
         self._single_exclusive = False
+        self._single_tid = ""
+        self._single_ip = ""
         self.clear_preferred_target()
         self._solo_tid = ""
         self._active = False
@@ -197,7 +228,12 @@ class GlobalTeleopManager(QObject):
                 self._active = False
                 self.activeChanged.emit(False)
                 self.state.bus.publish(StudioEvent.GLOBAL_TELEOP_CHANGED, False)
-                self.state.notify("请先在主页或设备总览添加并配置机器人 IP 后再启动遥控", "warn")
+                msg = (
+                    "请先在顶部「受控机群」栏勾选至少一台机器人后再启动遥控"
+                    if (get_fleet_selection_store().get_robots() and not self.is_mapping_exclusive() and not self._single_exclusive)
+                    else "请先在主页或设备总览添加并配置机器人 IP 后再启动遥控"
+                )
+                self.state.notify(msg, "warn")
                 return False
             already = self._active
             self._active = True

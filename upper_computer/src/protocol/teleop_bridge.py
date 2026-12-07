@@ -85,10 +85,14 @@ def resolve_teleop_targets(
             return "", "", {}
 
     selected = reg.get_selected()
+    if "NONE" in selected:
+        return "", "", {}
     if not selected or "ALL" in selected:
         chosen = list(reg_by_id.values())
     else:
-        chosen = [reg_by_id[sid] for sid in selected if sid in reg_by_id] or list(reg_by_id.values())
+        chosen = [reg_by_id[sid] for sid in selected if sid in reg_by_id]
+        if robots and not chosen:
+            return "", "", {}
 
     if chosen:
         tmap = {

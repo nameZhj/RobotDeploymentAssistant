@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 import json
-from typing import Dict, List
-from PySide6.QtCore import Qt
+from typing import Dict, List, Optional
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -29,9 +29,13 @@ BLOCK_MIME_TYPE = "application/x-studio-block"
 class TrackLibPanel(UPanel):
     """Right-top Trajectory Library panel (category groups, 2D draw modal, JSON import)."""
 
+    trajectorySelected = Signal(object)
+
     def __init__(self, state: StudioStateService, parent=None) -> None:
         super().__init__(title="轨迹库", header_widgets=[], parent=parent)
         self.state = state
+        self._selected_traj_id: Optional[int] = None
+        self._row_widgets: Dict[int, TrajectoryRowWidget] = {}
         self.body_layout.setContentsMargins(6, 6, 6, 6)
 
         add_b = UIconButton("plus", tooltip="新建 2D 轨迹", size=24, parent=self)
@@ -63,6 +67,7 @@ class TrackLibPanel(UPanel):
         self.refresh()
 
     def refresh(self) -> None:
+        self._row_widgets.clear()
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
             if item.widget():
@@ -90,12 +95,26 @@ class TrackLibPanel(UPanel):
             card.deleteClicked.connect(self._delete_group)
             for tr in items:
                 row = TrajectoryRowWidget(tr, BLOCK_MIME_TYPE, card)
+                row.set_selected(tr.id is not None and tr.id == self._selected_traj_id)
+                row.clicked.connect(self._on_row_clicked)
                 row.editRequested.connect(self.open_edit_trajectory)
                 row.deleteRequested.connect(self._delete_trajectory)
                 row.visibilityToggled.connect(self._toggle_traj_visibility)
+                if tr.id is not None:
+                    self._row_widgets[tr.id] = row
                 card.content_layout.addWidget(row)
             self.list_layout.addWidget(card)
         self.list_layout.addStretch(1)
+
+    def _on_row_clicked(self, traj_id: int) -> None:
+        next_id = None if self._selected_traj_id == traj_id else traj_id
+        self.set_selected_trajectory(next_id)
+        self.trajectorySelected.emit(next_id)
+
+    def set_selected_trajectory(self, traj_id: Optional[int]) -> None:
+        self._selected_traj_id = traj_id
+        for tid, row in self._row_widgets.items():
+            row.set_selected(traj_id is not None and tid == traj_id)
 
     def _toggle_traj_visibility(self, traj_id: int, visible: bool) -> None:
         self.state.set_trajectory_visibility(traj_id, visible)

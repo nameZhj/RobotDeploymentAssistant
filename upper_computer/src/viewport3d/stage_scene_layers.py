@@ -1,18 +1,20 @@
 # @file: src/viewport3d/stage_scene_layers.py
 # @brief: Static environment layers for StageViewport3D: calibrated PCD loading, spline trajectories, live/choreo robot collection, and nav overlay.
-# @exports: load_calibrated_map_cloud, draw_trajectories, draw_live_nav_3d, collect_viewport_robots
+# @exports: load_calibrated_map_cloud, draw_trajectories, draw_trajectory_3d_labels, draw_live_nav_3d, collect_viewport_robots
 
 from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen
 
 from src.core.settings import get_settings
 from src.domain.track_entities import pick_track_color
 from src.math.map_stage_transform import resolve_active_map_transform
-from src.viewport3d.robot_render_style import draw_ground_positioning_ring
+from src.viewport3d.robot_render_style import draw_ground_positioning_ring, project_to_screen
 
 
 def load_calibrated_map_cloud(active_map) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
@@ -29,30 +31,107 @@ def load_calibrated_map_cloud(active_map) -> Tuple[Optional[np.ndarray], Optiona
     return pts, cloud.colors_rgb
 
 
-def draw_trajectories(gl, state, hex_to_rgb: Callable[[str], Tuple[float, float, float]]) -> None:
-    """Render visible 2D spline trajectories onto stage ground plane z=0.02m."""
+def _draw_marker_disc_3d(gl, x: float, y: float, z: float, rad: float, rgb: Tuple[float, float, float], alpha: float) -> None:
+    gl.glColor4f(rgb[0], rgb[1], rgb[2], alpha)
+    gl.glBegin(gl.GL_TRIANGLE_FAN)
+    gl.glVertex3f(x, y, z)
+    for i in range(17):
+        a = 2.0 * math.pi * i / 16.0
+        gl.glVertex3f(x + rad * math.cos(a), y + rad * math.sin(a), z)
+    gl.glEnd()
+
+
+def _draw_chevrons_3d(gl, wpts: Sequence[Tuple[float, float]], z: float, size: float, rgb: Tuple[float, float, float], alpha: float) -> None:
+    seg_lens = [math.hypot(wpts[i + 1][0] - wpts[i][0], wpts[i + 1][1] - wpts[i][1]) for i in range(len(wpts) - 1)]
+    total = sum(seg_lens)
+    if total < 0.25:
+        return
+    step = max(0.85, min(2.2, total / max(1, int(total / 1.4))))
+    next_m, acc = step * 0.5, 0.0
+    gl.glColor4f(rgb[0], rgb[1], rgb[2], min(1.0, alpha + 0.08))
+    gl.glBegin(gl.GL_TRIANGLES)
+    for i, sl in enumerate(seg_lens):
+        if sl <= 1e-4:
+            continue
+        ux, uy = (wpts[i + 1][0] - wpts[i][0]) / sl, (wpts[i + 1][1] - wpts[i][1]) / sl
+        nx, ny = -uy, ux
+        while next_m <= acc + sl and next_m < total - 0.18:
+            d = next_m - acc
+            cx, cy = wpts[i][0] + ux * d, wpts[i][1] + uy * d
+            gl.glVertex3f(cx + ux * size, cy + uy * size, z)
+            gl.glVertex3f(cx - ux * size * 0.8 + nx * size * 0.72, cy - uy * size * 0.8 + ny * size * 0.72, z)
+            gl.glVertex3f(cx - ux * size * 0.8 - nx * size * 0.72, cy - uy * size * 0.8 - ny * size * 0.72, z)
+            next_m += step
+        acc += sl
+    gl.glEnd()
+
+
+def draw_trajectories(
+    gl, state, hex_to_rgb: Callable[[str], Tuple[float, float, float]],
+    highlighted_traj_id: Optional[int] = None, label_store: Optional[List[Tuple]] = None, dpr: float = 1.0,
+) -> None:
+    """Render visible trajectories on z=0.025..0.04m with direction chevrons, S/E markers, and highlight dimming."""
+    from src.ui.choreography.stage_traj_painter import build_trajectory_visual_meta
+    meta_map = build_trajectory_visual_meta(state)
+    if not meta_map:
+        return
+    has_hi = highlighted_traj_id is not None and highlighted_traj_id in meta_map
+    ordered = sorted(meta_map.values(), key=lambda m: (1 if m["traj_id"] == highlighted_traj_id else 0, m["traj_id"]))
     gl.glDisable(gl.GL_LIGHTING)
-    gl.glLineWidth(2.2)
-    for tid, pts in state.sampled_trajs.items():
-        if len(pts) < 2:
-            continue
-        traj = state.trajectories.get(tid)
-        if traj is not None and not traj.visible_on_map:
-            continue
-        track_match = next(
-            (t for t in state.tracks if any(b.track_id == t.id and b.block_type == "trajectory" and b.ref_id == tid for b in state.blocks)),
-            None,
-        )
-        gl.glColor3f(*hex_to_rgb(track_match.color_hex if track_match else "#60A5FA"))
+    gl.glEnable(gl.GL_BLEND)
+    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+    for meta in ordered:
+        tid = meta["traj_id"]
+        is_hi = has_hi and tid == highlighted_traj_id
+        dimmed = has_hi and not is_hi
+        alpha = 0.30 if dimmed else (1.0 if is_hi else 0.90)
+        r, g, b = hex_to_rgb(meta["color_hex"])
+        if is_hi:
+            r, g, b = min(1.0, r + 0.16), min(1.0, g + 0.16), min(1.0, b + 0.16)
+        z = 0.036 if is_hi else 0.025
+        gl.glLineWidth(4.5 if is_hi else 2.4)
+        gl.glColor4f(r, g, b, alpha)
         gl.glBegin(gl.GL_LINE_STRIP)
-        if traj and len(traj.control_points) >= 2:
-            for cp in traj.control_points:
-                gl.glVertex3f(float(cp.x), float(cp.y), 0.02)
-        else:
-            for row in pts[::max(1, len(pts) // 80)]:
-                gl.glVertex3f(float(row[1]), float(row[2]), 0.02)
-            gl.glVertex3f(float(pts[-1, 1]), float(pts[-1, 2]), 0.02)
+        for wx, wy in meta["world_pts"]:
+            gl.glVertex3f(wx, wy, z)
         gl.glEnd()
+        _draw_chevrons_3d(gl, meta["world_pts"], z + 0.004, 0.14 if is_hi else 0.10, (r, g, b), alpha)
+        wpts = meta["world_pts"]
+        _draw_marker_disc_3d(gl, wpts[0][0], wpts[0][1], z + 0.006, 0.13 if is_hi else 0.095, (0.06, 0.72, 0.51), alpha)
+        _draw_marker_disc_3d(gl, wpts[-1][0], wpts[-1][1], z + 0.006, 0.13 if is_hi else 0.095, (0.94, 0.63, 0.16), alpha)
+        if is_hi and label_store is not None:
+            mx, my = meta["mid"]
+            scr = project_to_screen(mx, my, 0.08, dpr=dpr)
+            if scr is not None:
+                label_store.append((meta["label"], scr[0], scr[1], (r, g, b), is_hi, dimmed))
+    gl.glDisable(gl.GL_BLEND)
+
+
+def draw_trajectory_3d_labels(painter: QPainter, labels: Sequence[Tuple]) -> None:
+    """Render trajectory pill labels onto the already-active QPainter after GL pass."""
+    if not labels or not painter.isActive():
+        return
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont("Microsoft YaHei UI", 8, QFont.Weight.Bold)
+        painter.setFont(font)
+        fm = QFontMetricsF(font)
+        for text, sx, sy, rgb, is_hi, dimmed in labels:
+            painter.setOpacity(0.35 if dimmed else 1.0)
+            tw = fm.horizontalAdvance(text)
+            bw, bh = tw + 18.0, 18.0
+            rect = QRectF(float(sx) - bw * 0.5, float(sy) - bh * 0.5, bw, bh)
+            accent = QColor(int(min(255, rgb[0] * 255)), int(min(255, rgb[1] * 255)), int(min(255, rgb[2] * 255)))
+            painter.setPen(QPen(accent.lighter(125) if is_hi else accent, 1.8 if is_hi else 1.2))
+            painter.setBrush(QBrush(QColor(11, 15, 24, 224)))
+            painter.drawRoundedRect(rect, 9.0, 9.0)
+            painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(QBrush(accent))
+            painter.drawEllipse(QRectF(rect.left() + 5.5, rect.center().y() - 3.0, 6.0, 6.0))
+            painter.setPen(QColor(242, 246, 252))
+            painter.drawText(QRectF(rect.left() + 13.0, rect.top(), bw - 15.0, bh), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+    finally:
+        painter.restore()
 
 
 def draw_live_nav_3d(gl, live_pose: Optional[Tuple[float, float, float]], live_path: Sequence[Tuple[float, float]]) -> None:

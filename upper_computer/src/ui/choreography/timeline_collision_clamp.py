@@ -1,20 +1,23 @@
 # @file: src/ui/choreography/timeline_collision_clamp.py
 # @brief: Collision clamps, visual rect layout, hysteresis-free insert index, and non-overlapping chain packing helpers.
-# @exports: CHAIN_BLOCK_GAP_PX, compute_chain_block_width, same_type_siblings, clamp_move_start, clamp_resize_duration, resolve_non_overlapping_slot, compute_track_visual_rects, compute_insert_index, pack_track_chain, reorder_track_blocks
+# @exports: CHAIN_BLOCK_GAP_PX, compute_chain_block_width, same_type_siblings, clamp_move_start, clamp_resize_duration, resolve_non_overlapping_slot, compute_track_visual_rects, compute_all_tracks_visual_rects, resolve_cross_track_dep_anchor, compute_insert_index, pack_track_chain, reorder_track_blocks, repack_all_with_dag
 
 from __future__ import annotations
 
 import copy
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from src.domain.show_dag import (
+    compute_dag_layout, ensure_block_uids, get_block_depends_on, get_block_sync_group, get_block_uid, validate_show_dag,
+)
 from src.domain.timeline_entities import TimelineBlockEntity
 
 CHAIN_BLOCK_GAP_PX = 10.0
 
 
-def compute_chain_block_width(title: str, duration: float, pps: float) -> float:
-    """Compute legible task-chain node width guaranteeing Chinese/ASCII action names never clip."""
-    est_text_w = sum(13.0 if ord(ch) > 127 else 7.5 for ch in (title or "")) + 20.0
+def compute_chain_block_width(title: str, duration: float, pps: float, badge_extra_px: float = 0.0) -> float:
+    """Compute legible task-chain node width guaranteeing Chinese/ASCII names and DAG badges never clip."""
+    est_text_w = sum(13.0 if ord(ch) > 127 else 7.5 for ch in (title or "")) + 20.0 + float(badge_extra_px)
     return max(56.0, est_text_w, duration * pps - CHAIN_BLOCK_GAP_PX)
 
 
@@ -27,13 +30,99 @@ def compute_track_visual_rects(
     prev_right: Optional[float] = None
     for blk in ordered:
         bx0 = x0 + blk.start_time * pps - scroll_x
-        bw = compute_chain_block_width(blk.title, blk.duration, pps)
+        badge_px = (38.0 if get_block_sync_group(blk) else 0.0) + (38.0 if get_block_depends_on(blk) else 0.0)
+        bw = compute_chain_block_width(blk.title, blk.duration, pps, badge_extra_px=badge_px)
         if prev_right is not None and bx0 < prev_right + CHAIN_BLOCK_GAP_PX:
             bx0 = prev_right + CHAIN_BLOCK_GAP_PX
         bx1 = bx0 + bw
         rects.append((blk, bx0, bx1))
         prev_right = bx1
     return rects
+
+
+def compute_all_tracks_visual_rects(
+    blocks: Sequence[TimelineBlockEntity], tracks: Sequence[Any], x0: float, pps: float, scroll_x: int,
+) -> Dict[int, List[Tuple[TimelineBlockEntity, float, float]]]:
+    """Compute cross-track visual (left_px, right_px) honoring intra-track order, depends_on, and sync_group."""
+    track_ids = [tr.id for tr in tracks if tr.id is not None]
+    by_track: Dict[int, List[TimelineBlockEntity]] = {tid: [] for tid in track_ids}
+    for blk in blocks:
+        if blk.track_id in by_track:
+            by_track[blk.track_id].append(blk)
+    key_of = lambda b: get_block_uid(b) or f"__tmp_{id(b)}"
+    prev_key: Dict[str, str] = {}
+    all_blks: List[TimelineBlockEntity] = []
+    for tid, lst in by_track.items():
+        lst.sort(key=lambda b: (round(b.start_time, 4), b.id or 0))
+        for i, b in enumerate(lst):
+            all_blks.append(b)
+            if i > 0:
+                prev_key[key_of(b)] = key_of(lst[i - 1])
+    uid_set = {get_block_uid(b) for b in all_blks if get_block_uid(b)}
+    left_of: Dict[str, float] = {}
+    right_of: Dict[str, float] = {}
+    for _pass in range(max(2, len(all_blks) + 1)):
+        changed = False
+        sync_max: Dict[str, float] = {}
+        for b in all_blks:
+            k = key_of(b)
+            bx0 = x0 + b.start_time * pps - scroll_x
+            if (pk := prev_key.get(k)) in right_of:
+                bx0 = max(bx0, right_of[pk] + CHAIN_BLOCK_GAP_PX)
+            for du in get_block_depends_on(b):
+                if du in uid_set and du in right_of:
+                    bx0 = max(bx0, right_of[du] + CHAIN_BLOCK_GAP_PX)
+            sg = get_block_sync_group(b)
+            if sg and not b.is_ignored:
+                sync_max[sg] = max(sync_max.get(sg, float("-inf")), bx0)
+            badge_px = (38.0 if sg else 0.0) + (38.0 if get_block_depends_on(b) else 0.0)
+            bw = compute_chain_block_width(b.title, b.duration, pps, badge_extra_px=badge_px)
+            if abs(left_of.get(k, -1e9) - bx0) > 0.05 or abs(right_of.get(k, -1e9) - (bx0 + bw)) > 0.05:
+                left_of[k], right_of[k], changed = bx0, bx0 + bw, True
+        for b in all_blks:
+            sg = get_block_sync_group(b)
+            if sg and not b.is_ignored and sg in sync_max and sync_max[sg] > left_of[key_of(b)] + 0.05:
+                k, bx0 = key_of(b), sync_max[sg]
+                bw = right_of[k] - left_of[k]
+                left_of[k], right_of[k], changed = bx0, bx0 + bw, True
+        if not changed:
+            break
+    return {tid: [(b, left_of[key_of(b)], right_of[key_of(b)]) for b in lst] for tid, lst in by_track.items()}
+
+
+def resolve_cross_track_dep_anchor(
+    drag_left_x: float, target_track_id: int, all_blocks: Sequence[TimelineBlockEntity], tracks: Sequence[Any],
+    x0: float, pps: float, scroll_x: int, moving_block: Optional[TimelineBlockEntity] = None,
+    own_prev_right_x: Optional[float] = None,
+) -> Optional[Tuple[TimelineBlockEntity, float]]:
+    """Find best upstream block (and its visual right_px) on another track when dragging right of it."""
+    rects_by_track = compute_all_tracks_visual_rects(all_blocks, tracks, x0, pps, scroll_x)
+    prev_edge = float(own_prev_right_x) if own_prev_right_x is not None else float(x0 - scroll_x)
+    if drag_left_x <= prev_edge + 14.0:
+        return None
+    ensure_block_uids(all_blocks)
+    cands: List[Tuple[float, TimelineBlockEntity]] = []
+    for tid, rects in rects_by_track.items():
+        if tid == target_track_id:
+            continue
+        for cand_blk, _cx0, cx1 in rects:
+            if cand_blk.is_ignored or cand_blk is moving_block:
+                continue
+            if moving_block is not None and moving_block.id is not None and cand_blk.id == moving_block.id:
+                continue
+            if cx1 > prev_edge + 6.0 and cx1 <= drag_left_x + 28.0:
+                cands.append((cx1, cand_blk))
+    cands.sort(key=lambda item: item[0], reverse=True)
+    for cx1, cand_blk in cands:
+        if moving_block is None:
+            return (cand_blk, cx1)
+        sim = [copy.deepcopy(b) for b in all_blocks]
+        target_sim = next((b for b in sim if (moving_block.id is not None and b.id == moving_block.id) or get_block_uid(b) == get_block_uid(moving_block)), None)
+        if target_sim is not None:
+            target_sim.extra["depends_on"] = [get_block_uid(cand_blk)]
+        if validate_show_dag(sim, tracks)[0]:
+            return (cand_blk, cx1)
+    return None
 
 
 def compute_insert_index(
@@ -83,6 +172,25 @@ def reorder_track_blocks(
     clamped_idx = max(0, min(len(others), int(target_idx)))
     others.insert(clamped_idx, moved)
     return pack_track_chain(others)
+
+
+def repack_all_with_dag(
+    blocks: Sequence[TimelineBlockEntity], tracks: Sequence[Any],
+) -> List[TimelineBlockEntity]:
+    """Recompute start_times across all tracks honoring sync_groups & depends_on; fallback cleanly if cyclic."""
+    all_blks = list(blocks)
+    ensure_block_uids(all_blks)
+    try:
+        compute_dag_layout(all_blks, tracks)
+        return all_blks
+    except ValueError:
+        by_track: dict[int, List[TimelineBlockEntity]] = {}
+        for b in all_blks:
+            by_track.setdefault(b.track_id, []).append(b)
+        for t_blks in by_track.values():
+            t_blks.sort(key=lambda x: (round(x.start_time, 4), x.id or 0))
+            pack_track_chain(t_blks)
+        return all_blks
 
 
 def same_type_siblings(

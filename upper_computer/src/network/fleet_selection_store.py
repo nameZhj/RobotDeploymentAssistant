@@ -59,6 +59,8 @@ class GlobalFleetSelectionStore:
         robots = reg.get_robots()
         all_ids = [str(r["id"]).strip().upper() for r in robots if str(r.get("id") or "").strip()]
         raw_sel = reg.get_selected()
+        if "NONE" in raw_sel:
+            return []
         if not raw_sel or "ALL" in raw_sel:
             return all_ids
         chosen = [sid for sid in raw_sel if sid in set(all_ids)]
@@ -77,7 +79,8 @@ class GlobalFleetSelectionStore:
                 break
             if tok in valid and tok not in clean:
                 clean.append(tok)
-        reg.save_fleet(robots, clean, sync_studio_db=True)
+        persist_sel = clean if clean else (["NONE"] if robots else [])
+        reg.save_fleet(robots, persist_sel, sync_studio_db=True)
         return self.get_selected_ids()
 
     def get_mapping_robot_id(self) -> str:

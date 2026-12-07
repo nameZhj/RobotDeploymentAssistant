@@ -1,12 +1,13 @@
 # @file: src/ui/mapping/pcd_remote_sync.py
 # @brief: Wi-Fi HTTP PCD helpers: discovery, download/push, unique map naming, rotation save, stage sync, and dense 2D grid build.
-# @exports: list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, find_linked_local_map, load_pcd_with_grid, sync_robot_active_map, save_map_rotation_calibration, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
+# @exports: list_remote_pcds, download_remote_pcd, push_pcd_to_robot, import_pcd_entity, find_linked_local_map, load_pcd_with_grid, sync_robot_active_map, save_map_rotation_calibration, generate_map_ts_uuid, suggest_unique_map_name, resolve_unique_map_name, sync_and_activate_stage_map
 
 from __future__ import annotations
 
 from pathlib import Path
 import re
 import shutil
+import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.core.paths import get_paths
@@ -18,6 +19,30 @@ from src.protocol.robot_http_client import RobotHttpClient, RobotHttpResponse
 
 _GRID_SUFFIX = "_grid_v3.png"
 _ONBOARD_META_KEYS = ("onboard_map_name", "onboard_remote_path", "onboard_preview_only", "onboard_sha256", "onboard_robot_ip")
+_B36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
+_B36_MOD = 36 ** 6
+_TS_UID_RE = re.compile(r"_[0-9a-z]{6}$")
+_MAX_MAP_BASE_LEN = 57
+
+
+def generate_map_ts_uuid(ts_sec: Optional[int] = None) -> str:
+    """Encode Unix seconds modulo 36^6 into a fixed 6-char lowercase Base36 UUID."""
+    val = (int(time.time()) if ts_sec is None else int(ts_sec)) % _B36_MOD
+    chars = []
+    for _ in range(6):
+        val, rem = divmod(val, 36); chars.append(_B36_CHARS[rem])
+    return "".join(reversed(chars))
+
+
+def _has_recent_ts_uid(stem: str) -> bool:
+    if not _TS_UID_RE.search(stem): return False
+    diff = abs(int(stem[-6:], 36) - (int(time.time()) % _B36_MOD))
+    return min(diff, _B36_MOD - diff) <= 30 * 86400
+
+
+def _sanitize_cas_base(raw: str, default: str = "slam_scan") -> str:
+    cleaned = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_-]", "_", (raw or "").replace(".pcd", "").strip())).strip("_")
+    return cleaned or default
 
 
 def _collect_existing_map_names(state, extra_names: Iterable[str] = ()) -> set[str]:
@@ -34,25 +59,29 @@ def _collect_existing_map_names(state, extra_names: Iterable[str] = ()) -> set[s
 
 
 def suggest_unique_map_name(state, prefix: str = "slam_scan", extra_names: Iterable[str] = ()) -> str:
-    """Return the next unused map stem like slam_scan_01, slam_scan_02, ..."""
+    """Return an unused CAS-safe map stem with a <=6-char second-level Base36 timestamp UUID."""
     taken = _collect_existing_map_names(state, extra_names)
-    clean_prefix = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "_", prefix).strip("_") or "slam_scan"
-    base = re.sub(r"_\d+$", "", clean_prefix) or clean_prefix
-    idx = 1
-    while f"{base}_{idx:02d}".lower() in taken:
-        idx += 1
-    return f"{base}_{idx:02d}"
+    base = _sanitize_cas_base(prefix)
+    if _has_recent_ts_uid(base):
+        base = base[:-7] or "slam_scan"
+    else:
+        base = re.sub(r"_\d{1,3}$", "", base) or base
+    base = base[:_MAX_MAP_BASE_LEN].rstrip("_") or "slam_scan"
+    ts = int(time.time())
+    while f"{base}_{generate_map_ts_uuid(ts)}".lower() in taken:
+        ts += 1
+    return f"{base}_{generate_map_ts_uuid(ts)}"
 
 
 def resolve_unique_map_name(state, requested: str, extra_names: Iterable[str] = ()) -> Tuple[str, bool]:
-    """Sanitize a requested map name and deduplicate it against existing maps if needed."""
-    clean = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "_", (requested or "").replace(".pcd", "").strip()).strip("_")
-    if not clean:
+    """Sanitize requested map name and ensure a unique <=6-char timestamp UUID suffix without double-appending."""
+    raw = _sanitize_cas_base(requested, default="")
+    if not raw:
         return suggest_unique_map_name(state, extra_names=extra_names), True
     taken = _collect_existing_map_names(state, extra_names)
-    if clean.lower() not in taken:
-        return clean, False
-    return suggest_unique_map_name(state, prefix=clean, extra_names=extra_names), True
+    if _has_recent_ts_uid(raw) and len(raw) <= 64 and raw.lower() not in taken:
+        return raw, False
+    return suggest_unique_map_name(state, prefix=raw, extra_names=extra_names), True
 
 
 def list_remote_pcds(client: RobotHttpClient, robot_ip: str) -> Tuple[RobotHttpResponse, List[Dict[str, Any]]]:
@@ -142,35 +171,23 @@ def import_pcd_entity(
             "onboard_robot_ip": str(meta.get("robot_ip") or ""),
         }
     if existing_entity is not None and existing_entity.grid_png_path and existing_entity.grid_png_path != grid.png_path:
-        try:
-            Path(existing_entity.grid_png_path).unlink(missing_ok=True)
-        except OSError:
-            pass
+        try: Path(existing_entity.grid_png_path).unlink(missing_ok=True)
+        except OSError: pass
     ent = PcdMapEntity(
         id=(existing_entity.id if existing_entity is not None else None),
         name=((existing_entity.name or dst.stem) if existing_entity is not None else dst.stem),
-        file_path=str(dst),
-        file_size=int(meta.get("original_size_bytes") or dst.stat().st_size),
+        file_path=str(dst), file_size=int(meta.get("original_size_bytes") or dst.stat().st_size),
         point_count=int(meta.get("original_point_count") or cloud.header.points),
-        grid_png_path=grid.png_path,
-        resolution=grid.resolution,
-        origin_x=grid.origin_x,
-        origin_y=grid.origin_y,
-        calib_matrix=calib,
+        grid_png_path=grid.png_path, resolution=grid.resolution, origin_x=grid.origin_x, origin_y=grid.origin_y, calib_matrix=calib,
     )
-    saved = state.map_repo.upsert_map(ent)
-    return saved, cloud
+    return state.map_repo.upsert_map(ent), cloud
 
 
 def load_pcd_with_grid(state, map_id: int | None, fallback: PcdMapEntity) -> Tuple[PcdMapEntity, PcdPointCloud]:
     """Load PCD cloud and generate/refresh dense v2 occupancy PNG off the GUI thread."""
     cur = (state.map_repo.get_map(map_id) if map_id is not None else None) or fallback
     cloud = load_pcd(Path(cur.file_path), max_points=250000)
-    needs_regen = (
-        not cur.grid_png_path
-        or not Path(cur.grid_png_path).exists()
-        or not str(cur.grid_png_path).endswith(_GRID_SUFFIX)
-    )
+    needs_regen = not cur.grid_png_path or not Path(cur.grid_png_path).exists() or not str(cur.grid_png_path).endswith(_GRID_SUFFIX)
     if needs_regen:
         png = get_paths().pcd_cache_dir / f"{Path(cur.file_path).stem}{_GRID_SUFFIX}"
         lvl = resolve_pcd_floor_leveling(cur.file_path)

@@ -17,6 +17,12 @@ def _resolve_local_ip_for(peer_ip: str) -> str:
     return resolve_local_ip_for_peer(peer_ip)
 
 
+class _ThreadedCallbackServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class HttpCallbackListener:
     """Receives lower-computer HTTP callbacks and publishes live events onto StudioEventBus."""
 
@@ -72,7 +78,7 @@ class HttpCallbackListener:
                     self.end_headers()
                     self.wfile.write(b'{"ok":true}')
 
-            self._httpd = ThreadingHTTPServer((self.host, self.port), _Handler)
+            self._httpd = _ThreadedCallbackServer((self.host, self.port), _Handler)
             self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True, name="UpperCallbackHTTP")
             self._thread.start()
             return self.bound_port

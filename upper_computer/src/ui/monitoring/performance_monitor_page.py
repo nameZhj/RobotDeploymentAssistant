@@ -163,6 +163,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self._sync_live_3d_poses()
         self._sync_live_nav_overlay_from_store()
         self._refresh_table()
+        self._ensure_live_localization_bg()
 
     def _on_http_callback(self, evt: object) -> None:
         if isinstance(evt, dict):

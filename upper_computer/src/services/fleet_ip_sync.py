@@ -1,6 +1,6 @@
 # @file: src/services/fleet_ip_sync.py
 # @brief: Bidirectional fleet-to-studio track & IP sync facade backed by canonical RobotFleetRegistry.
-# @exports: load_http_fleet_ip_map, sync_studio_tracks_from_fleet, sync_db_path_from_fleet_map, sync_fleet_from_studio_track, upsert_missing_fleet_tracks, sync_fleet_track_deletion
+# @exports: load_http_fleet_ip_map, sync_studio_tracks_from_fleet, sync_db_path_from_fleet_map, sync_fleet_from_studio_track, upsert_missing_fleet_tracks, sync_fleet_track_deletion, delete_studio_tracks_for_robot
 
 from __future__ import annotations
 
@@ -89,6 +89,19 @@ def sync_studio_tracks_from_fleet(db: Any, fleet_file: Optional[Path] = None) ->
 def sync_fleet_from_studio_track(target_id: str, robot_ip: str, fleet_file: Optional[Path] = None) -> None:
     """Persist an added or edited Studio track endpoint back into the shared fleet registry."""
     _registry_for(fleet_file).upsert_endpoint(target_id, robot_ip, sync_studio_db=False)
+
+
+def delete_studio_tracks_for_robot(svc: Any, target_id: str) -> int:
+    """Delete Studio tracks matching target_id when a robot is removed from the fleet."""
+    tid = str(target_id or "").strip().upper()
+    if not tid:
+        return 0
+    deleted = 0
+    for tr in list(getattr(svc, "tracks", ()) or ()):
+        if str(getattr(tr, "target_id", "") or "").strip().upper() == tid and tr.id is not None:
+            svc.scene_repo.delete_track(tr.id)
+            deleted += 1
+    return deleted
 
 
 def sync_fleet_track_deletion(svc: Any, snap_track: Any, restore: bool) -> None:

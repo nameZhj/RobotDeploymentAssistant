@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import math
 import threading
 import time
@@ -15,26 +15,8 @@ from src.commands.motion_command_executor import MotionCommandExecutor
 from src.config.agent_logger import log_agent_event
 from src.config.ros_env_config import RosEnvConfig
 from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
+from src.task_chain.task_chain_state import TaskChainState
 from src.task_chain.webhook_dispatcher import WebhookDispatcher
-
-
-@dataclass
-class TaskChainState:
-    status: str = "IDLE"
-    plan_id: str = ""
-    run_id: str = ""
-    target_id: str = ""
-    current_step_index: int = 0
-    current_node_title: str = ""
-    total_nodes: int = 0
-    waiting_barrier_id: str = ""
-    origin_pose: Dict[str, float] = field(default_factory=lambda: {"x": 0.0, "y": 0.0, "yaw": 0.0})
-    last_error: str = ""
-    sha256: str = ""
-    saved_path: str = ""
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
 
 
 def wait_while_paused(pause_event: threading.Event, stop_event: threading.Event) -> bool:
@@ -237,26 +219,28 @@ def execute_nav_node(
     node: Dict[str, Any],
     slam_tap: Optional[Any] = None,
     on_nav_cleanup: Optional[Callable[[], None]] = None,
+    pre_prepared: bool = False,
 ) -> Tuple[bool, str]:
-    """Ensure localization is up first, switch to GAIT, and traverse trajectory waypoints."""
-    if ensure_loc_fn is not None:
-        need_switch = not ros_bridge.is_ros_master_reachable()
-        if need_switch:
-            webhook.emit_async(callback_url, "STEP_STATUS", {
-                "step_index": idx, "title": title, "target_id": target_id,
-                "phase": "nav_switching", "message": "正在切换至导航模式（定位与规划初始化中）...", "state": state_dict_fn(),
-            })
-        ok_loc, err_loc = ensure_loc_fn()
-        if not ok_loc or stop_event.is_set():
-            return False, (err_loc if not ok_loc else "任务已中止")
-        if need_switch:
-            webhook.emit_async(callback_url, "STEP_STATUS", {
-                "step_index": idx, "title": title, "target_id": target_id,
-                "phase": "nav_ready", "message": "导航模式已就绪，开始前往目标点", "state": state_dict_fn(),
-            })
-    ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
-    if not ok_g:
-        return False, f"导航前切换 GAIT 失败: {err_g}"
+    """Ensure localization is up first (unless pre_prepared), switch to GAIT, and traverse trajectory waypoints."""
+    if not pre_prepared:
+        if ensure_loc_fn is not None:
+            need_switch = not ros_bridge.is_ros_master_reachable()
+            if need_switch:
+                webhook.emit_async(callback_url, "STEP_STATUS", {
+                    "step_index": idx, "title": title, "target_id": target_id,
+                    "phase": "nav_switching", "message": "正在切换至导航模式（定位与规划初始化中）...", "state": state_dict_fn(),
+                })
+            ok_loc, err_loc = ensure_loc_fn()
+            if not ok_loc or stop_event.is_set():
+                return False, (err_loc if not ok_loc else "任务已中止")
+            if need_switch:
+                webhook.emit_async(callback_url, "STEP_STATUS", {
+                    "step_index": idx, "title": title, "target_id": target_id,
+                    "phase": "nav_ready", "message": "导航模式已就绪，开始前往目标点", "state": state_dict_fn(),
+                })
+        ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=True)
+        if not ok_g:
+            return False, f"导航前切换 GAIT 失败: {err_g}"
 
     raw_wps = node.get("waypoints") if isinstance(node.get("waypoints"), list) else []
     targets = [

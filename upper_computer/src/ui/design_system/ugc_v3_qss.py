@@ -284,4 +284,10 @@ QToolTip {{
     padding: 4px 8px;
     font-size: 12px;
 }}
+
+QMenu {{ background-color: {C_FLOAT_2}; color: {C_TEXT_1}; border: 1px solid {C_FLOAT_EDGE}; border-radius: {R_CTRL}px; padding: 4px; }}
+QMenu::item {{ padding: 6px 14px; border-radius: {R_BTN}px; font-size: 12px; }}
+QMenu::item:selected {{ background-color: {C_ACCENT_DIM}; color: {C_TEXT_1}; }}
+QMenu::item:disabled {{ color: {C_TEXT_3}; background-color: transparent; }}
+QMenu::separator {{ height: 1px; background: {LINE}; margin: 4px 8px; }}
 """

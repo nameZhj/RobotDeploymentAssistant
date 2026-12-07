@@ -14,7 +14,7 @@ from src.network.robot_discovery import auto_rebind_stale_robots
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.robot_http_client import RobotHttpClient, RobotHttpResponse
 from src.services.common_action_pool import get_common_action_pool
-from src.services.task_chain_normalizer import compile_track_chain_payload
+from src.services.show_dag_compiler import compile_multi_robot_show
 
 if TYPE_CHECKING:
     from src.services.studio_state_service import StudioStateService
@@ -65,22 +65,30 @@ def _maybe_auto_rebind(svc: StudioStateService, missing_ids: Optional[List[str]]
     return rebound
 
 
+def _selected_unmuted_tracks(svc: StudioStateService) -> List[Any]:
+    store = get_fleet_selection_store()
+    sel = set(store.get_selected_ids()) if (_is_canonical_db(svc) and store.get_robots()) else None
+    return [tr for tr in svc.tracks if not tr.muted and (sel is None or tr.target_id.strip().upper() in sel)]
+
+
 def sync_actions_from_http_op(svc: StudioStateService) -> Tuple[bool, int, str]:
-    """Fetch onboard action registry across active fleet targets and build common intersection pool."""
-    if not svc.tracks:
-        msg = "请先添加至少一台机器人轨道并配置其无线 Wi-Fi IP"
+    """Fetch onboard action registry across selected fleet targets and build common intersection pool."""
+    target_specs: List[Tuple[str, str, int]] = []
+    if _is_canonical_db(svc) and (reg := get_fleet_registry()).get_robots():
+        by_id = {r["id"]: r for r in reg.get_robots()}
+        for tid in get_fleet_selection_store().get_selected_ids():
+            if tid in by_id:
+                ip, port = reg.resolve_endpoint(tid, str(by_id[tid].get("ip") or ""), by_id[tid].get("port"), allow_active_fallback=False)
+                target_specs.append((tid, ip, port))
+    if not target_specs:
+        target_specs = [(tr.target_id.upper(), *_endpoint_for_track(svc, tr)) for tr in svc.tracks]
+    if not target_specs:
+        msg = "请先添加至少一台机器人并配置其无线 Wi-Fi IP"
         svc.notify(msg, "warn"); return False, 0, msg
 
-    sel_ids = set(get_fleet_selection_store().get_selected_ids()) if _is_canonical_db(svc) else set()
-    active_tracks = [tr for tr in svc.tracks if (not sel_ids or tr.target_id.upper() in sel_ids)] or list(svc.tracks)
     online_ids, pool_engine, stale_ids = set(), get_common_action_pool(), []
-
-    def _fetch_one(tr: Any) -> Tuple[str, Optional[RobotHttpResponse]]:
-        ip, port = _endpoint_for_track(svc, tr)
-        return (tr.target_id.upper(), svc.http_rpc.fetch_actions(ip, port=port) if ip else None)
-
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(active_tracks)))) as pool:
-        fetched = list(pool.map(_fetch_one, active_tracks))
+    with ThreadPoolExecutor(max_workers=min(32, max(1, len(target_specs)))) as pool:
+        fetched = list(pool.map(lambda s: (s[0], svc.http_rpc.fetch_actions(s[1], port=s[2]) if s[1] else None), target_specs))
     for tid, resp in fetched:
         if resp is not None and resp.ok and resp.data.get("groups"):
             online_ids.add(tid); pool_engine.update_robot_actions(tid, list(resp.data.get("groups") or []))
@@ -88,16 +96,15 @@ def sync_actions_from_http_op(svc: StudioStateService) -> Tuple[bool, int, str]:
             stale_ids.append(tid)
 
     if stale_ids and _maybe_auto_rebind(svc, stale_ids):
-        for tr in active_tracks:
-            tid = tr.target_id.upper()
+        for tid, _old_ip, _old_port in target_specs:
             if tid in online_ids: continue
-            ip, port = _endpoint_for_track(svc, tr)
+            ip, port = get_fleet_registry().resolve_endpoint(tid, allow_active_fallback=False) if _is_canonical_db(svc) else _robot_endpoint_of(svc, tid)
             if not ip: continue
             resp = svc.http_rpc.fetch_actions(ip, port=port)
             if resp.ok and resp.data.get("groups"):
                 online_ids.add(tid); pool_engine.update_robot_actions(tid, list(resp.data.get("groups") or []))
 
-    target_ids = [tr.target_id.upper() for tr in active_tracks]
+    target_ids = [s[0] for s in target_specs]
     pool_res = pool_engine.compute_common_pool(target_ids, online_ids=online_ids, trigger_reason="studio_sync_http")
     groups = pool_res["groups"]
     if not groups:
@@ -173,45 +180,40 @@ def compile_and_upload_chains_http_op(
     run_id: str = "9001",
     prep: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Upload sequential task chains and optionally PREP each active track via Wi-Fi HTTP."""
-    actions_by_id = {a.id: a for a in svc.action_repo.list_actions() if a.id is not None}
-    store = get_fleet_selection_store()
-    sel = set(store.get_selected_ids()) if store.get_robots() else None
+    """Validate show DAG and upload compiled node_id/barrier_id payloads (optionally PREP) via Wi-Fi HTTP."""
+    tracks = _selected_unmuted_tracks(svc)
+    try:
+        show = compile_multi_robot_show(svc, tracks, _endpoint_for_track, plan_id=plan_id, run_id=run_id)
+    except ValueError as ex:
+        msg = str(ex)
+        return [{"target_id": tr.target_id, "robot_ip": "", "upload_ok": False, "prep_ok": False, "status_code": 400, "message": msg} for tr in tracks] or [
+            {"target_id": "ALL", "robot_ip": "", "upload_ok": False, "prep_ok": False, "status_code": 400, "message": msg}
+        ]
     results: List[Dict[str, Any]] = []
-    for tr in svc.tracks:
-        if tr.muted or (sel is not None and tr.target_id.strip().upper() not in sel):
-            continue
-        ip, port = _endpoint_for_track(svc, tr)
-        if not ip:
+    for chain in show.chains.values():
+        if not chain.robot_ip:
             results.append({
-                "target_id": tr.target_id, "robot_ip": "", "upload_ok": False,
-                "prep_ok": False, "status_code": 0, "message": _missing_ip_msg(tr.target_id),
+                "target_id": chain.target_id, "robot_ip": "", "upload_ok": False,
+                "prep_ok": False, "status_code": 0, "message": _missing_ip_msg(chain.target_id),
             })
             continue
-        payload = compile_track_chain_payload(
-            tr, svc.blocks, svc.trajectories, svc.sampled_trajs, actions_by_id,
-            scene_id=svc.scene.id or 1, plan_id=plan_id,
-            stage_to_ros=lambda x, y, yaw, lz=None, tid=tr.target_id: svc.stage_pose_to_ros(x, y, yaw, target_id=tid, leveled_z=lz),
-        )
-        up = svc.http_rpc.upload_task_chain(ip, tr.target_id, payload, port=port)
+        up = svc.http_rpc.upload_task_chain(chain.robot_ip, chain.target_id, chain.payload, port=chain.robot_port)
         item: Dict[str, Any] = {
-            "target_id": tr.target_id, "robot_ip": ip, "upload_ok": up.ok,
+            "target_id": chain.target_id, "robot_ip": chain.robot_ip, "upload_ok": up.ok,
             "prep_ok": False, "status_code": up.status_code, "message": up.message,
         }
         if up.ok and prep:
-            cb_url = svc.callback_listener.callback_url_for(ip)
-            pr = svc.http_rpc.prep_task_chain(ip, run_id, callback_url=cb_url, port=port)
+            cb_url = svc.callback_listener.callback_url_for(chain.robot_ip)
+            pr = svc.http_rpc.prep_task_chain(chain.robot_ip, run_id, callback_url=cb_url, port=chain.robot_port)
             item["prep_ok"], item["status_code"], item["message"] = pr.ok, pr.status_code, pr.message
         results.append(item)
     return results
 
 
 def start_task_chains_http_op(svc: StudioStateService, run_id: str = "9001") -> List[Dict[str, Any]]:
-    """Start uploaded task chains on all active tracks over Wi-Fi HTTP with live callback URL."""
+    """Start uploaded task chains on selected unmuted tracks over Wi-Fi HTTP with live callback URL."""
     results: List[Dict[str, Any]] = []
-    for tr in svc.tracks:
-        if tr.muted:
-            continue
+    for tr in _selected_unmuted_tracks(svc):
         ip, port = _endpoint_for_track(svc, tr)
         if not ip:
             results.append({"target_id": tr.target_id, "robot_ip": "", "ok": False, "status_code": 0, "message": _missing_ip_msg(tr.target_id)})
@@ -223,9 +225,9 @@ def start_task_chains_http_op(svc: StudioStateService, run_id: str = "9001") -> 
 
 
 def barrier_task_chains_http_op(svc: StudioStateService, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]:
-    """Release the named barrier on every unmuted track in parallel over Wi-Fi HTTP."""
+    """Release the named barrier on selected unmuted tracks in parallel over Wi-Fi HTTP."""
     fast_client = RobotHttpClient(timeout_s=2.5)
-    targets = [tr for tr in svc.tracks if not tr.muted]
+    targets = _selected_unmuted_tracks(svc)
 
     def _release(tr):
         ip, port = _endpoint_for_track(svc, tr)
@@ -236,7 +238,7 @@ def barrier_task_chains_http_op(svc: StudioStateService, run_id: str, barrier_id
 
     if not targets:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+    with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
         return list(pool.map(_release, targets))
 
 
@@ -260,7 +262,7 @@ def dispatch_targets_http_op(
 
     if not commands:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(commands))) as pool:
+    with ThreadPoolExecutor(max_workers=min(32, len(commands))) as pool:
         return list(pool.map(_send, commands))
 
 
@@ -268,6 +270,8 @@ def stop_all_robots_to_origin_http_op(
     svc: StudioStateService, return_to_origin: bool = False, target_ids: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Send HTTP stop to robot tracks in parallel (filtered by target_ids if given)."""
+    from src.services.studio_show_ops import stop_show_coordinator
+    stop_show_coordinator(svc)
     want = {str(x).strip().upper() for x in target_ids if str(x).strip()} if target_ids is not None else None
     targets = [tr for tr in svc.tracks if want is None or tr.target_id.strip().upper() in want]
     if not targets:
@@ -286,5 +290,5 @@ def stop_all_robots_to_origin_http_op(
         res = fast_client.stop_and_return_origin(ip, origin, callback_url=cb_url, port=port, return_to_origin=return_to_origin)
         return {"target_id": tr.target_id, "robot_ip": ip, "ok": res.ok, "status_code": res.status_code, "message": res.message}
 
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
         return list(pool.map(_stop_one, targets))

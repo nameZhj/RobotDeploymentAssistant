@@ -16,13 +16,13 @@ def dispatch_sync_route(
 ) -> Optional[Tuple[int, Dict[str, Any], str]]:
     """Route /api/v1/time/sync and /api/v1/control/action/* endpoints."""
     if path == "/api/v1/time/sync" and m in ("GET", "POST"):
-        t2_ms = int(time.time() * 1000)
+        t2_ms = round(time.time_ns() / 1_000_000.0, 3)
         try:
-            t1_ms = int(data.get("t1_ms") or 0)
+            t1_ms = float(data.get("t1_ms") or 0)
         except (ValueError, TypeError):
-            t1_ms = 0
-        t3_ms = int(time.time() * 1000)
-        return 200, {"ok": True, "t1_ms": t1_ms, "t2_ms": t2_ms, "t3_ms": t3_ms, "robot_ts_ms": t3_ms}, "application/json"
+            t1_ms = 0.0
+        t3_ms = round(time.time_ns() / 1_000_000.0, 3)
+        return 200, {"ok": True, "t1_ms": t1_ms, "t2_ms": t2_ms, "t3_ms": t3_ms, "robot_ts_ms": int(t3_ms)}, "application/json"
 
     if m == "POST" and path == "/api/v1/control/action/prepare":
         code, payload = ctx.scheduled_actions.prepare(

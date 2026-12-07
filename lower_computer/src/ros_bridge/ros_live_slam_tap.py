@@ -225,11 +225,17 @@ class RosLiveSlamTap:
             return self._state_seq
 
     def set_robot_state(self, robot_state: Dict[str, Any]) -> int:
+        clean = dict(robot_state)
         with self._cond:
+            if (
+                self._latest_state.get("robot_state") == clean
+                and self._latest_state.get("needs_relocalization") == self._needs_relocalization
+            ):
+                return self._state_seq
             self._state_seq += 1
             self._latest_state["state_seq"] = self._state_seq
             self._latest_state["needs_relocalization"] = self._needs_relocalization
-            self._latest_state["robot_state"] = dict(robot_state)
+            self._latest_state["robot_state"] = clean
             self._cond.notify_all()
             return self._state_seq
 

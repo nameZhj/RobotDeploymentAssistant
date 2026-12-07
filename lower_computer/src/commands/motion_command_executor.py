@@ -63,7 +63,7 @@ class MotionCommandExecutor:
         if self._watchdog is not None: self._watchdog.disarm()
     def set_stop_nav_hook(self, hook: Optional[StopNavHook]) -> None: self._stop_nav_hook = hook
     def _robot_id(self) -> str: return str(self.config_reader.read_robot_id().get("robot_id") or "A").strip().upper() or "A"
-    def _send_udp(self, cmd_line: str) -> Optional[UdpSendResult]: return self.motion_udp.send_command(self._robot_id(), cmd_line) if self.motion_udp is not None else None
+    def _send_udp(self, cmd_line: str, ack_timeout_s: Optional[float] = None) -> Optional[UdpSendResult]: return self.motion_udp.send_command(self._robot_id(), cmd_line, ack_timeout_s=ack_timeout_s) if self.motion_udp is not None else None
 
     @staticmethod
     def _udp_fail_mode(udp_res: UdpSendResult) -> str:
@@ -216,7 +216,7 @@ class MotionCommandExecutor:
             if use_wd: self._arm_wd()
             return CommandExecutionResult(True, cmd, args, "REAL", auth, f"已映射速度指令 ({vx:.2f}, {vy:.2f}, {vyaw:.2f}, {dur:.1f}s)", {**vel_state, "ros_cmd_vel": self._vel_hook(vx, vy, vyaw, dur)})
         if self.motion_udp is not None:
-            stale, payload = self._teleop_guard.dispatch_move(teleop_session, teleop_seq, cmd, lambda: self._send_udp(udp_line))
+            stale, payload = self._teleop_guard.dispatch_move(teleop_session, teleop_seq, cmd, lambda: self._send_udp(udp_line, ack_timeout_s=0.12))
             if stale: return CommandExecutionResult(True, cmd, args, "STALE_DROPPED", auth, str(payload), {"stale_dropped": True, "teleop_session": teleop_session, "teleop_seq": teleop_seq})
             udp_res = payload
             if udp_res.ok:
@@ -241,17 +241,20 @@ class MotionCommandExecutor:
         self, cmd: str, args: List[str], auth: str, teleop_session: str = "", teleop_seq: int = 0,
     ) -> CommandExecutionResult:
         if cmd in ("STOP", "EMERGENCY"):
-            stale, payload = self._teleop_guard.dispatch_stop(teleop_session, teleop_seq, cmd == "EMERGENCY", lambda: self._send_udp("STOP"))
+            stale, payload = self._teleop_guard.dispatch_stop(teleop_session, teleop_seq, cmd == "EMERGENCY", lambda: self._send_udp("STOP", ack_timeout_s=0.15))
             if stale:
                 return CommandExecutionResult(True, cmd, args, "STALE_DROPPED", auth, str(payload), {"stale_dropped": True, "teleop_session": teleop_session, "teleop_seq": teleop_seq})
             self._disarm_wd()
             with self._motion_lock: self._active_motion = {"state": "STOP", "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
-            udp_res = payload
-            extra: Dict[str, Any] = {"ros_cancel": self.ros_bridge.cancel_planning(), "ros_cmd_vel": self.ros_bridge.stop_cmd_vel()}
+            udp_res, extra = payload, {}
+            if self.motion_udp is None:
+                extra = {"ros_cancel": self.ros_bridge.cancel_planning(), "ros_cmd_vel": self.ros_bridge.stop_cmd_vel()}
+            elif cmd == "EMERGENCY" or self._merged_motion_state().get("nav_status") == "ACTIVE":
+                extra["ros_async"] = True
+                threading.Thread(target=lambda: (self.ros_bridge.cancel_planning(), self.ros_bridge.stop_cmd_vel()), daemon=True, name="AsyncStopRos").start()
             if udp_res is not None: extra["udp"] = udp_res.to_dict()
             ok = True if udp_res is None else udp_res.ok
-            msg = ("已执行急停 STOP" if cmd == "EMERGENCY" else "已执行软停 STOP") if ok else udp_res.message
-            return CommandExecutionResult(ok, cmd, args, "REAL" if ok else self._udp_fail_mode(udp_res), auth, msg, extra)
+            return CommandExecutionResult(ok, cmd, args, "REAL" if ok else self._udp_fail_mode(udp_res), auth, ("已执行急停 STOP" if cmd == "EMERGENCY" else "已执行软停 STOP") if ok else udp_res.message, extra)
         self._disarm_wd()
         udp_res = self._send_udp(cmd)
         if udp_res is not None and not udp_res.ok:

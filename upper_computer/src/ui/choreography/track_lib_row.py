@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
 
 from src.domain.trajectory_entities import TrajectoryEntity
 from src.ui.design_system.tokens import (
+    C_ACCENT,
+    C_ACCENT_DIM,
     C_CARD,
     C_CONTROL_HOVER,
     C_TEXT_1,
@@ -34,6 +36,7 @@ class TrajectoryRowWidget(QFrame):
     editRequested = Signal(int)
     deleteRequested = Signal(int)
     visibilityToggled = Signal(int, bool)
+    clicked = Signal(int)
 
     def __init__(
         self,
@@ -47,10 +50,7 @@ class TrajectoryRowWidget(QFrame):
         self._drag_start: Optional[QPoint] = None
         self.setFixedHeight(34)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setStyleSheet(
-            f"TrajectoryRowWidget {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 4px; }}"
-            f"TrajectoryRowWidget:hover {{ background: {C_CONTROL_HOVER}; }}"
-        )
+        self.set_selected(False)
         hl = QHBoxLayout(self)
         hl.setContentsMargins(6, 0, 4, 0)
         hl.setSpacing(4)
@@ -80,9 +80,18 @@ class TrajectoryRowWidget(QFrame):
         del_b.clicked.connect(lambda: self.deleteRequested.emit(self.traj.id or 0))
         hl.addWidget(del_b)
 
+    def set_selected(self, selected: bool) -> None:
+        bg = C_ACCENT_DIM if selected else C_CARD
+        border = C_ACCENT if selected else LINE
+        self.setStyleSheet(
+            f"TrajectoryRowWidget {{ background: {bg}; border: 1px solid {border}; border-radius: 4px; }}"
+            f"TrajectoryRowWidget:hover {{ background: {C_ACCENT_DIM if selected else C_CONTROL_HOVER}; }}"
+        )
+
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
             self._drag_start = e.position().toPoint()
+            self.clicked.emit(self.traj.id or 0)
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e) -> None:

@@ -93,31 +93,12 @@ def paint_occupancy_map(
     p.setOpacity(1.0)
 
 
-def paint_trajectories(p: QPainter, state: StudioStateService, origin: QPointF, ppm: float, show_all: bool) -> None:
-    if not show_all:
-        return
-    track_colors: Dict[int, str] = {}
-    for blk in state.blocks:
-        if blk.block_type == "trajectory":
-            tr = next((t for t in state.tracks if t.id == blk.track_id), None)
-            if tr:
-                track_colors[blk.ref_id] = tr.color_hex
-
-    for tid, pts in state.sampled_trajs.items():
-        if len(pts) < 2:
-            continue
-        traj = state.trajectories.get(tid)
-        if traj is not None and not traj.visible_on_map:
-            continue
-        col = QColor(track_colors.get(tid, "") or "#60a5fa")
-        p.setPen(QPen(col, 2.0))
-        if traj and len(traj.control_points) >= 2:
-            poly = QPolygonF([world_to_screen(cp.x, cp.y, origin, ppm) for cp in traj.control_points])
-        else:
-            step = max(1, len(pts) // 80)
-            poly = QPolygonF([world_to_screen(float(r[1]), float(r[2]), origin, ppm) for r in pts[::step]])
-            poly.append(world_to_screen(float(pts[-1, 1]), float(pts[-1, 2]), origin, ppm))
-        p.drawPolyline(poly)
+def paint_trajectories(
+    p: QPainter, state: StudioStateService, origin: QPointF, ppm: float, show_all: bool,
+    highlighted_traj_id: Optional[int] = None, highlighted_track_id: Optional[int] = None,
+) -> None:
+    from src.ui.choreography.stage_traj_painter import paint_trajectories_enhanced
+    paint_trajectories_enhanced(p, state, origin, ppm, show_all, highlighted_traj_id, highlighted_track_id)
 
 
 def _draw_robot_marker(
