@@ -47,31 +47,42 @@ class AiLogReporter:
 
     def start(self) -> None:
         with self._lock:
-            if self._started and self._thread is not None and self._thread.is_alive(): return
+            if self._started and self._thread is not None and self._thread.is_alive():
+                return
             self._started = True
-        self._stop_ev.clear(); get_receipt_bus().subscribe(self._on_receipt); set_diag_log_listener(self._on_diag_event)
+        self._stop_ev.clear()
+        get_receipt_bus().subscribe(self._on_receipt)
+        set_diag_log_listener(self._on_diag_event)
         self._thread = threading.Thread(target=self._worker_loop, daemon=True, name="UpperAiLogReporter")
         self._thread.start()
 
     def stop(self) -> None:
-        with self._lock: self._started = False
-        get_receipt_bus().unsubscribe(self._on_receipt); set_diag_log_listener(None); self._stop_ev.set()
-        if self._thread is not None and self._thread.is_alive(): self._thread.join(timeout=0.3)
+        with self._lock:
+            self._started = False
+        get_receipt_bus().unsubscribe(self._on_receipt)
+        set_diag_log_listener(None)
+        self._stop_ev.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=0.3)
 
     def has_any_online(self) -> bool:
-        with self._lock: return any(st.get("state") == "ONLINE" for st in self._robot_conn.values())
-
-    def _endpoint_meta_unlocked(self) -> Tuple[Dict[str, str], Dict[str, str]]:
-        return ({rid: str(st.get("ip") or "") for rid, st in self._robot_conn.items() if st.get("ip")}, {rid: str(st.get("state") or "") for rid, st in self._robot_conn.items()})
+        with self._lock:
+            return any(st.get("state") == "ONLINE" for st in self._robot_conn.values())
 
     def _online_targets(self) -> List[Tuple[str, str, int, int]]:
         with self._lock:
-            return [(rid, str(st.get("ip") or ""), int(st.get("port") or 8090), int(st.get("last_digest_seq") or 0)) for rid, st in self._robot_conn.items() if st.get("state") == "ONLINE" and st.get("ip")]
+            return [
+                (rid, str(st.get("ip") or ""), int(st.get("port") or 8090), int(st.get("last_digest_seq") or 0))
+                for rid, st in self._robot_conn.items()
+                if st.get("state") == "ONLINE" and st.get("ip")
+            ]
 
     def update_fleet_connectivity(self, health_map: Dict[str, Any], targets_map: Dict[str, Any]) -> None:
         """Track ONLINE -> MUTED_OFFLINE transitions and stop logging immediately after final disconnect notice."""
-        try: self._update_fleet_connectivity_inner(health_map, targets_map)
-        except Exception: pass
+        try:
+            self._update_fleet_connectivity_inner(health_map, targets_map)
+        except Exception:
+            pass
 
     def _update_fleet_connectivity_inner(self, health_map: Dict[str, Any], targets_map: Dict[str, Any]) -> None:
         now_s, now_m, now_w = datetime.now().strftime("%H:%M:%S"), time.monotonic(), time.time()
@@ -92,7 +103,7 @@ class AiLogReporter:
                     st["mode"] = str(h.get("motion_state") or h.get("mode") or st.get("mode") or "")
                     st["dance"] = str(h.get("active_dance") or "")
                     if prev_st == "MUTED_OFFLINE":
-                        self._timeline.append({"ts": now_s, "source": "upper", "robot_id": rid, "level": "INFO", "category": "RECONNECTED", "message": f"下位机重连恢复记录: {rid}@{ip}"})
+                        self._timeline.append({"ts": now_s, "source": f"upper:{rid}", "level": "INFO", "category": "RECONNECTED", "message": f"下位机重连恢复记录: {rid}@{ip}"})
                 elif st["state"] == "UNKNOWN":
                     st["state"] = "MUTED_OFFLINE"
                 elif st["state"] == "ONLINE":
@@ -100,7 +111,7 @@ class AiLogReporter:
                     if st["miss"] >= 2:
                         st["state"], st["miss"] = "MUTED_OFFLINE", 0
                         msg = f"下位机网络断开: {rid}@{ip or '-'}（已停止该机日志记录，待重连后恢复）"
-                        self._timeline.append({"ts": now_s, "source": "upper", "robot_id": rid, "level": "ERROR", "category": "DISCONNECTED", "message": msg})
+                        self._timeline.append({"ts": now_s, "source": f"upper:{rid}", "level": "ERROR", "category": "DISCONNECTED", "message": msg})
                         self._disconnect_notices.append({"robot_id": rid, "ip": ip or "-", "ts": now_s, "message": msg})
             now_online = any(st.get("state") == "ONLINE" for st in self._robot_conn.values())
             if not was_online and now_online and self._period_start_wall <= 0.0:
@@ -118,15 +129,8 @@ class AiLogReporter:
         return bool(known) and all(s != "ONLINE" for s in known)
 
     def _on_receipt(self, rec: CommandReceipt) -> None:
-        try:
-            rid_one = str(rec.robot_id or "").strip().upper()
-            if rid_one and "," not in rid_one and rec.robot_ip:
-                with self._lock:
-                    if rid_one in self._robot_conn and not self._robot_conn[rid_one].get("ip"):
-                        self._robot_conn[rid_one]["ip"] = str(rec.robot_ip).strip()
-            self._ingest("upper", rec.robot_id, rec.category, rec.level, rec.code, rec.message)
-        except Exception:
-            pass
+        try: self._ingest("upper", rec.robot_id, rec.category, rec.level, rec.code, rec.message)
+        except Exception: pass
 
     def _on_diag_event(self, category: str, message: str, fields: Dict[str, Any]) -> None:
         try:
@@ -164,7 +168,7 @@ class AiLogReporter:
                     if self._pending_incident_at <= 0.0:
                         self._pending_incident_at = now_m
                     self._last_incident_meta = (robot_id or "FLEET", code or cat)
-            self._timeline.append({"ts": ts_s, "source": source, "robot_id": robot_id or "-", "level": lvl, "category": cat, "message": clean_msg})
+            self._timeline.append({"ts": ts_s, "source": source, "level": lvl, "category": cat, "message": clean_msg})
 
     def _pull_lower_digests(self, targets: List[Tuple[str, str, int, int]]) -> List[Dict[str, Any]]:
         if not targets:
@@ -210,10 +214,8 @@ class AiLogReporter:
                     dt = datetime.now()
                     rids = "_".join(slugify_code(n["robot_id"]) for n in notices)[:24]
                     errs = [{"source": "upper", "robot_id": n["robot_id"], "category": "DISCONNECTED", "code": "NET_OFFLINE", "count": 1, "last_ts": n["ts"], "message": n["message"]} for n in notices]
-                    with self._lock:
-                        tl, sup = list(self._timeline)[-30:], self._suppressed
-                        r_ips, r_states = self._endpoint_meta_unlocked()
-                    md = format_incident_markdown({"title": f"Disconnect {rids}", "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "trigger": "DISCONNECTED", "robots": ",".join(n["robot_id"] for n in notices), "robot_ips": r_ips, "robot_states": r_states, "version": self._app_version, "suppressed_duplicates": sup}, errs, tl)
+                    with self._lock: tl, sup = list(self._timeline)[-30:], self._suppressed
+                    md = format_incident_markdown({"title": f"Disconnect {rids}", "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "trigger": "DISCONNECTED", "robots": rids, "version": self._app_version, "suppressed_duplicates": sup}, errs, tl)
                     self._do_upload(f"RobotLog/incidents/{dt.strftime('%Y-%m-%d')}/{dt.strftime('%H%M%S')}_upper_{rids}_DISCONNECTED.md", md, f"log(disconnect): {rids} offline")
                 if configured and online:
                     if do_inc: self._flush_incident(online)
@@ -228,11 +230,10 @@ class AiLogReporter:
             errs, tl, sup = list(self._incident_errors.values()), list(self._timeline)[-30:], self._suppressed
             self._incident_errors.clear()
             rids, code = self._last_incident_meta
-            r_ips, r_states = self._endpoint_meta_unlocked()
         if not errs:
             return
         r_slug, c_slug = slugify_code(rids), slugify_code(code)
-        md = format_incident_markdown({"title": f"{r_slug} / {c_slug}", "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "trigger": "ERROR_INCIDENT", "robots": ",".join(t[0] for t in online), "robot_ips": r_ips, "robot_states": r_states, "version": self._app_version, "suppressed_duplicates": sup}, errs, tl, digests)
+        md = format_incident_markdown({"title": f"{r_slug} / {c_slug}", "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "trigger": "ERROR_INCIDENT", "robots": ",".join(t[0] for t in online), "version": self._app_version, "suppressed_duplicates": sup}, errs, tl, digests)
         self._do_upload(f"RobotLog/incidents/{dt.strftime('%Y-%m-%d')}/{dt.strftime('%H%M%S')}_upper_{r_slug}_{c_slug}.md", md, f"log(incident): {r_slug} {c_slug}")
 
     def _flush_periodic(self, online: List[Tuple[str, str, int, int]]) -> None:
@@ -244,8 +245,8 @@ class AiLogReporter:
             self._periodic_errors.clear(); self._suppressed = 0
             self._last_periodic_mono, self._period_start_wall = now_m, time.time()
             robots_sum = [{"robot_id": rid, "ip": ip, "mode": self._robot_conn.get(rid, {}).get("mode", "-"), "active_dance": self._robot_conn.get(rid, {}).get("dance", "-"), "uptime_s": self._robot_conn.get(rid, {}).get("uptime_s", 0), "lower_total_errors": self._robot_conn.get(rid, {}).get("lower_total_errors", 0)} for rid, ip, _p, _s in online]
-            hrs, (r_ips, _r_st) = self._cfg.periodic_hours, self._endpoint_meta_unlocked()
-        md = format_periodic_markdown({"window_hours": hrs, "period_start": start_s, "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "online_robots": ",".join(t[0] for t in online), "robot_ips": r_ips, "suppressed_duplicates": sup}, robots_sum, errs, tl)
+            hrs = self._cfg.periodic_hours
+        md = format_periodic_markdown({"window_hours": hrs, "period_start": start_s, "time": dt.strftime("%Y-%m-%d %H:%M:%S"), "online_robots": ",".join(t[0] for t in online), "suppressed_duplicates": sup}, robots_sum, errs, tl)
         self._do_upload(f"RobotLog/periodic/{dt.strftime('%Y-%m-%d')}/fleet_{dt.strftime('%H%M')}.md", md, f"log(periodic): {dt.strftime('%Y-%m-%d %H:%M')}")
 
     def get_status(self) -> Dict[str, Any]:
