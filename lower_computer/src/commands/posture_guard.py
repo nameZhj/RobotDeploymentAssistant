@@ -1,6 +1,6 @@
 # @file: src/commands/posture_guard.py
 # @brief: Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait.
-# @exports: wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
+# @exports: wait_posture_settled, recover_stand_from_standing, recover_posture_from_wrong_mode, ensure_gait_for_nav, wait_dance_settled
 
 from __future__ import annotations
 
@@ -76,6 +76,72 @@ def recover_stand_from_standing(
     if motion_exec._dds_hook is not None:
         extra["dds"] = motion_exec._dds_hook("STAND", [], {})
     return res_cls(True, "STAND", [], "REAL", auth, "已自动从 STANDING 复位 PASSIVE 并切换至 STAND", extra)
+
+
+def _wait_leave_busy_mode(udp: Any, rid: str, timeout_s: float, stop_event: Optional[threading.Event]) -> Tuple[bool, str]:
+    deadline, last_err = time.monotonic() + max(0.3, float(timeout_s)), ""
+    pred = lambda t: (t.mode or "").upper() not in ("DANCE", "DANCING", "NAV_ACTIVE") and not (t.active_dance or "").strip() and (t.nav_input or "").upper() != "ACTIVE"
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return False, "任务已中止"
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            return False, last_err or "等待退出当前动作超时"
+        ok, err = udp.wait_for_state(pred, min(0.45, rem), stop_event)
+        if ok:
+            return True, ""
+        last_err = err
+        if udp.tracker.is_safety_locked or (stop_event is not None and stop_event.is_set()) or time.monotonic() >= deadline:
+            return False, err
+        udp.send_command(rid, "QUERY_STATE", wait_ack=False)
+
+
+def _ok_posture_res(motion_exec: Any, cmd: str, auth: str, res_cls: Any, msg: str, extra_fields: Dict[str, Any]) -> Any:
+    st = {"state": cmd, "vx": 0.0, "vy": 0.0, "vyaw": 0.0, "active_dance": ""}
+    motion_exec._set_motion(st)
+    extra: Dict[str, Any] = {**st, **extra_fields}
+    if motion_exec._dds_hook is not None:
+        extra["dds"] = motion_exec._dds_hook(cmd, [], {})
+    return res_cls(True, cmd, [], "REAL", auth, msg, extra)
+
+
+def recover_posture_from_wrong_mode(
+    motion_exec: Any, cmd: str, auth: str, failed_res: Any, stop_event: Optional[threading.Event] = None,
+) -> Any:
+    """When GAIT or STAND fails with WRONG_MODE in DANCING/NAV_ACTIVE, stop first and retry posture."""
+    udp = motion_exec.motion_udp
+    if cmd not in ("GAIT", "STAND") or udp is None:
+        return failed_res
+    rid, res_cls = motion_exec._robot_id(), type(failed_res)
+    udp.sync_state(rid, timeout_s=0.4)
+    tr = udp.tracker
+    motion_exec.arbiter.set_safety_lock(tr.is_safety_locked, tr.safety_lock_reason())
+    if tr.is_safety_locked:
+        return failed_res
+    mode, active_dance, nav_in = (tr.mode or "").upper(), (tr.active_dance or "").strip(), (tr.nav_input or "").upper()
+    if (cmd == "GAIT" and mode == "GAIT" and (not tr.has_nav_input or nav_in != "ACTIVE")) or (cmd == "STAND" and mode == "STAND"):
+        return _ok_posture_res(motion_exec, cmd, auth, res_cls, f"机器人已处于 {cmd} 状态", {"recovered": f"ALREADY_{cmd}"})
+    if mode not in ("DANCE", "DANCING", "NAV_ACTIVE") and not active_dance and nav_in != "ACTIVE":
+        return failed_res
+
+    log_agent_event("POSTURE_RECOVER", f"{cmd} rejected with WRONG_MODE in {mode}({active_dance}); interrupting via STOP")
+    motion_exec._send_udp("STOP", ack_timeout_s=0.35)
+    ok_exit, err_exit = _wait_leave_busy_mode(udp, rid, min(4.0, float(motion_exec._transition_timeout_s)), stop_event)
+    if tr.is_safety_locked:
+        motion_exec.arbiter.set_safety_lock(True, tr.safety_lock_reason())
+        return res_cls(False, cmd, [], "REJECTED", auth, tr.safety_lock_reason())
+    if not ok_exit:
+        return res_cls(False, cmd, [], "REJECTED", auth, f"打断当前动作切换 {cmd} 失败: {err_exit}")
+    if (tr.mode or "").upper() == "STANDING":
+        udp.wait_for_state(lambda t: (t.mode or "").upper() in ("STAND", "GAIT"), 1.5, stop_event)
+    if (tr.mode or "").upper() == cmd and (cmd != "GAIT" or not tr.has_nav_input or (tr.nav_input or "").upper() != "ACTIVE"):
+        return _ok_posture_res(motion_exec, cmd, auth, res_cls, f"已中止当前动作并切换至 {cmd}", {"interrupted_via_stop": True})
+    res2 = motion_exec._send_udp(cmd)
+    if res2 is not None and res2.ok:
+        return _ok_posture_res(motion_exec, cmd, auth, res_cls, f"已中断当前动作并切换运动状态至 {cmd}", {"interrupted_via_stop": True, "udp": res2.to_dict()})
+    if res2 is None:
+        return res_cls(False, cmd, [], "UNAVAILABLE", auth, f"{cmd} 下发失败")
+    return res_cls(False, cmd, [], motion_exec._udp_fail_mode(res2), auth, res2.message, {"udp": res2.to_dict()})
 
 
 def _finish(trace: Dict[str, Any], tr: Any, ok: bool, msg: str) -> Tuple[bool, str, Dict[str, Any]]:

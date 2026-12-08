@@ -226,7 +226,7 @@ class RobotHttpSystemMixin:
         return self._request_json(
             "POST", robot_ip, "/api/v1/control/action/prepare",
             payload={"batch_id": batch_id, "alias": alias, "expected_version": expected_version},
-            port=port, timeout_override=3.0,
+            port=port, timeout_override=12.0,
         )
 
     def commit_scheduled_action(
@@ -251,4 +251,20 @@ class RobotHttpSystemMixin:
         return self._request_json(
             "POST", robot_ip, "/api/v1/control/action/abort",
             payload={"batch_id": batch_id, "reason": reason}, port=port, timeout_override=2.0,
+        )
+
+    def get_log_digest(
+        self, robot_ip: str, since_seq: int = 0, port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "GET", robot_ip, f"/api/v1/system/log_digest?since_seq={int(since_seq)}",
+            port=port, timeout_override=2.5,
+        )
+
+    def push_log_upload_config(
+        self, robot_ip: str, payload: Dict[str, Any], port: int | None = None,
+    ) -> RobotHttpResponse:
+        return self._request_json(
+            "POST", robot_ip, "/api/v1/system/log_upload_config",
+            payload=dict(payload or {}), port=port, timeout_override=3.0,
         )

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from backend.http_lower_bridge import http_lower_bridge
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.home_conn_ops import confirm_fleet_identity_op, get_fleet_snapshot_op, save_fleet_op
+from src.services.ai_log_reporter import get_ai_log_reporter
 from src.services.robot_ip_discovery_service import format_robot_upsert_feedback
 from src.services.studio_launcher import notify_studio_fleet_updated
 from src.ui.common.async_task import run_in_background
@@ -232,6 +233,7 @@ class FleetTargetBanner(QFrame):
             if changed: self.fleetChanged.emit([dict(r) for r in self._state.fleet])
             if sel_changed: self.selectionChanged.emit(self.get_effective_selected_robots())
         self._state.health_map = dict(res["robots"]); self.render_target_cards()
+        get_ai_log_reporter().update_fleet_connectivity(self._state.health_map, self.get_targets_map())
         online_cnt = sum(1 for h in self._state.health_map.values() if isinstance(h, dict) and h.get("online"))
         self.healthUpdated.emit(online_cnt, len(self._state.fleet))
         if not silent:

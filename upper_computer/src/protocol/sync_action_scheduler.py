@@ -39,7 +39,7 @@ class SyncActionScheduler:
         use_client = client or self._client
         bus = get_receipt_bus()
 
-        sync_map = self._clock_sync.ensure_synced_multi(targets, max_age_s=30.0)
+        sync_map = self._clock_sync.ensure_synced_multi(targets, max_age_s=10.0)
         if any(not s.supported for s in sync_map.values()):
             bus.emit(
                 robot_id=",".join(t[0] for t in targets), category="SYNC_DANCE", level="WARN",
@@ -93,15 +93,20 @@ class SyncActionScheduler:
                 "msg": f"群舞预备失败已中止齐步起跳: {fail_msg}",
             }
 
+        fresh_sync = self._clock_sync.ensure_synced_multi(targets, force=True)
+        if fresh_sync and all(s.supported and s.min_rtt_ms < 900.0 for s in fresh_sync.values()):
+            sync_map = fresh_sync
+
         max_rtt = max((s.min_rtt_ms for s in sync_map.values() if s.min_rtt_ms < 800.0), default=25.0)
-        lead_ms = max(400, min(1500, int(round(3.0 * max_rtt + 250.0))))
-        exec_at_ms = int(time.time() * 1000) + lead_ms
+        lead_ms = max(600, min(1800, int(round(4.0 * max_rtt + 450.0))))
+        exec_at_f = time.time_ns() / 1_000_000.0 + lead_ms
+        exec_at_ms = int(round(exec_at_f))
 
         def _commit_one(item: Tuple[str, str, int]) -> Dict[str, Any]:
             rid, ip, port = item
             sample = sync_map.get(rid)
             offset = sample.offset_ms if sample is not None else 0.0
-            local_target_ms = int(round(exec_at_ms + offset))
+            local_target_ms = int(round(exec_at_f + offset))
             resp = use_client.commit_scheduled_action(
                 ip, batch_id, clean_alias, local_target_ms=local_target_ms,
                 exec_at_ms=exec_at_ms, max_late_tolerance_ms=80, port=port,

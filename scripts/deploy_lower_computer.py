@@ -52,6 +52,15 @@ def build_lower_tar_bytes(lower_root: Path = LOWER_DIR) -> Tuple[bytes, int]:
             info.mode = 0o755 if rel.suffix == ".sh" else 0o644
             tf.addfile(info, io.BytesIO(raw))
             count += 1
+        for tok_cand in (lower_root.parent / "gitea_log_token.local", lower_root / "gitea_log_token.local"):
+            if tok_cand.is_file():
+                tok_raw = tok_cand.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                tok_info = tarfile.TarInfo(name="runtime_cache/gitea_log_token.local")
+                tok_info.size = len(tok_raw)
+                tok_info.mode = 0o600
+                tf.addfile(tok_info, io.BytesIO(tok_raw))
+                count += 1
+                break
     return buf.getvalue(), count
 
 

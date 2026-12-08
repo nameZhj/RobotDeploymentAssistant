@@ -221,6 +221,8 @@ class LowerComputerHttpServer:
         if getattr(self.ctx, "watchdog", None) is not None:
             self.ctx.watchdog.stop()
         self.ctx.scheduled_actions.abort_all("SHUTDOWN")
+        if getattr(self.ctx, "log_reporter", None) is not None:
+            self.ctx.log_reporter.stop()
         self.ctx.slam_tap.stop()
         if self.ctx.motion_udp is not None:
             self.ctx.motion_udp.close()

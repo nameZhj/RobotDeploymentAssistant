@@ -1,6 +1,6 @@
 # @file: src/commands/motion_action_helpers.py
 # @brief: Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor.
-# @exports: parse_velocity_args, settle_exit_nav_active, dispatch_reserved_slot
+# @exports: parse_velocity_args, settle_exit_nav_active, prepare_dance_posture, fire_prepared_dance_slot, dispatch_reserved_slot
 
 from __future__ import annotations
 
@@ -135,6 +135,96 @@ def _prepare_and_send_dance(
     if prep["steps"]:
         log_agent_event("DANCE_MODE_PREP", f"{canonical}: ok={udp_res.ok}", ok=udp_res.ok, steps=",".join(prep["steps"]))
     return udp_res, prep, ""
+
+
+def prepare_dance_posture(
+    motion_udp: Any,
+    send_udp: Callable[..., Any],
+    robot_id: str,
+    stop_event: Optional[threading.Event] = None,
+    transition_timeout_s: float = 6.0,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Pre-converge G1 to ready posture (STOP active dance/nav, settle STANDING, STAND if needed) during PREPARE."""
+    trace: Dict[str, Any] = {"steps": [], "initial_mode": "", "final_mode": ""}
+    if motion_udp is None:
+        trace["steps"].append("UDP_DISABLED")
+        return True, "UDP未启用", trace
+    motion_udp.sync_state(robot_id, timeout_s=0.4)
+    tr = motion_udp.tracker
+    if _aborted_or_locked(stop_event, tr):
+        return False, tr.safety_lock_reason() or "任务已中止", trace
+    mode = (tr.mode or "").upper()
+    nav_in = (tr.nav_input or "").upper()
+    active_dance = (tr.active_dance or "").strip()
+    trace["initial_mode"] = mode
+
+    if mode in ("DANCE", "DANCING", "NAV_ACTIVE") or bool(active_dance) or nav_in == "ACTIVE":
+        trace["steps"].append("STOP_ACTIVE_MODE")
+        send_udp("STOP", ack_timeout_s=0.35)
+        ok_w, err_w = _wait_mode_with_poll(
+            motion_udp, robot_id,
+            lambda t: _is_dance_ready_from_nav(t) and not (t.active_dance or "").strip(),
+            min(4.5, float(transition_timeout_s)), stop_event,
+        )
+        if not ok_w:
+            return False, err_w or "退出当前动作/导航状态超时", trace
+        mode = (tr.mode or "").upper()
+
+    if mode == "STANDING":
+        trace["steps"].append("WAIT_STANDING")
+        _wait_mode_with_poll(motion_udp, robot_id, _is_dance_ready_from_nav, min(1.5, float(transition_timeout_s)), stop_event)
+        mode = (tr.mode or "").upper()
+
+    if mode not in ("STAND", "GAIT"):
+        if mode == "STANDING":
+            trace["steps"].append("RESET_PASSIVE")
+            res_p = send_udp("PASSIVE")
+            if res_p is not None and res_p.ok:
+                _wait_mode_with_poll(motion_udp, robot_id, lambda t: (t.mode or "").upper() == "PASSIVE", min(3.0, float(transition_timeout_s)), stop_event)
+        trace["steps"].append("SEND_STAND")
+        res_st = send_udp("STAND")
+        if res_st is None or not res_st.ok:
+            motion_udp.sync_state(robot_id, timeout_s=0.35)
+            if not _is_dance_ready_from_nav(tr):
+                return False, f"齐步预备站立失败: {res_st.message if res_st else 'STAND失败'}", trace
+        else:
+            ok_s, err_s = _wait_mode_with_poll(motion_udp, robot_id, _is_dance_ready_from_nav, min(5.0, float(transition_timeout_s)), stop_event)
+            if not ok_s:
+                return False, err_s or "齐步预备等待站立就绪超时", trace
+
+    if _aborted_or_locked(stop_event, tr):
+        return False, tr.safety_lock_reason() or "任务已中止", trace
+    trace["final_mode"] = (tr.mode or "").upper()
+    return True, f"已就绪 ({trace['final_mode'] or 'READY'})", trace
+
+
+def fire_prepared_dance_slot(
+    canonical: str,
+    mapped_keys: List[str],
+    auth: str,
+    active_motion: Dict[str, Any],
+    dds_hook: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]],
+    motion_udp: Any,
+    send_udp: Callable[..., Any],
+    fail_mode: Callable[[Any], str],
+    result_cls: Any,
+) -> Any:
+    """Zero-overhead fast path firing DANCE,<canonical> at target_ms with zero disk/ROS/navctl blocking."""
+    if dds_hook is not None:
+        active_motion["active_dance"] = canonical
+        return result_cls(True, "DANCE", [canonical], "REAL", auth, f"已同步触发舞蹈 {canonical}", dict(dds_hook("DANCE", [canonical], {"alias": canonical}) or {}))
+    if motion_udp is not None:
+        udp_res = send_udp(f"DANCE,{canonical}")
+        if udp_res.ok:
+            active_motion["state"] = "DANCE"
+            active_motion["active_dance"] = canonical
+        return result_cls(
+            udp_res.ok, "DANCE", [canonical], "REAL" if udp_res.ok else fail_mode(udp_res), auth,
+            f"已同步触发舞蹈 {canonical}" if udp_res.ok else udp_res.message,
+            {"alias": canonical, "mapped_keys": mapped_keys, "udp": udp_res.to_dict(), "fast_path": True},
+        )
+    active_motion["active_dance"] = canonical
+    return result_cls(True, "DANCE", [canonical], "RESERVED_SLOT", auth, f"舞蹈 [{canonical}] 已同步进入执行槽位", {"alias": canonical, "mapped_keys": mapped_keys, "slot_status": "RESERVED", "fast_path": True})
 
 
 def dispatch_reserved_slot(

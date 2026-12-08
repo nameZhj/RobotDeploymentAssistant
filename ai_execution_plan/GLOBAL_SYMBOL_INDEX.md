@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (230 modules)
+## upper_computer (235 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -11,7 +11,7 @@ upper_computer/src/algorithms/target_assignment.py | Greedy nearest-neighbor + 2
 upper_computer/src/algorithms/text_formation.py | Character/text glyph bitmap sampler converting any Chinese or ASCII text into evenly spaced 2D targets. | generate_text_formation
 upper_computer/src/algorithms/timeline_collision_worker.py | Multi-robot timeline collision detector sampling every 0.05s and outputting red warning intervals. | CollisionInterval, detect_timeline_collisions
 upper_computer/src/core/__init__.py | Core infrastructure exports for paths, settings, logging, event bus, and undo stack. | WorkspacePaths, get_paths, StudioSettings, get_settings, StudioEvent, StudioEventBus, get_event_bus, StudioUndoStack
-upper_computer/src/core/diag_logger.py | Rotating structured diagnostic logger for upper-computer mapping, navigation, and HTTP control. | get_diag_log_path, log_diag_event
+upper_computer/src/core/diag_logger.py | Rotating structured diagnostic logger for upper-computer mapping, navigation, and HTTP control. | get_diag_log_path, set_diag_log_listener, log_diag_event
 upper_computer/src/core/event_bus.py | Thread-safe decoupled pub/sub event bus coordinating domain services and desktop v3 UI panels with cross-thread marshalling. | StudioEvent, StudioEventBus, get_event_bus
 upper_computer/src/core/logger.py | Isolated logging configurator directing Studio logs strictly under .agent_workspace/runtime/logs/. | get_studio_logger, configure_studio_logging
 upper_computer/src/core/paths.py | Centralized workspace, asset, runtime, and database path resolver preventing root directory pollution. | WorkspacePaths, get_paths
@@ -73,9 +73,13 @@ upper_computer/src/protocol/timeline_lrmp_compiler.py | Compiles multi-track tim
 upper_computer/src/protocol/virtual_robot_server.py | Local virtual robot HTTP receiver simulating robot-side choreography upload verification and storage. | HttpUploadReceipt, VirtualRobotServer
 upper_computer/src/protocol/virtual_slam_generator.py | Virtual SLAM scan synthesizer generating realistic ASCII PCD files driven by teleop pose integration. | VirtualSlamGenerator
 upper_computer/src/services/__init__.py | Public exports for StudioStateService and PlaybackCoordinator. | StudioStateService, PlaybackCoordinator
+upper_computer/src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters and error fingerprint normalizer for GitHub log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
+upper_computer/src/services/ai_log_reporter.py | Fleet-aware deduplicated log collector, disconnect-silence gate, lower-computer relay, and 8h/incident GitHub uploader. | AiLogReporter, get_ai_log_reporter
 upper_computer/src/services/cas_hmd_dispatcher.py | Pure star Host-Hub CAS map distribution with weak-network adaptive chunk/concurrency & codec negotiation. | CasHmdDispatcher, get_cas_hmd_dispatcher
 upper_computer/src/services/common_action_pool.py | Multi-robot common action intersection engine with version/duration compatibility warnings and offline snapshot cache. | CommonActionPoolEngine, get_common_action_pool
 upper_computer/src/services/fleet_ip_sync.py | Bidirectional fleet-to-studio track & IP sync facade backed by canonical RobotFleetRegistry. | load_http_fleet_ip_map, sync_studio_tracks_from_fleet, sync_db_path_from_fleet_map, sync_fleet_from_studio_track, upsert_missing_fleet_tracks, sync_fleet_track_deletion, delete_studio_tracks_for_robot
+upper_computer/src/services/git_http_pusher.py | Pure-Python stdlib Git Smart HTTP (upload-pack/receive-pack) file pusher for Gogs/Gitea servers. | push_file_via_git_http
+upper_computer/src/services/github_log_client.py | Stdlib Gitea/GitHub REST Contents uploader for upper-computer automated log reporting. | GithubLogConfig, load_github_log_config, save_github_log_config, GithubLogUploader
 upper_computer/src/services/home_conn_ops.py | In-process Python service ops for robot connection, fleet sync, CH341 driver checks, and Qt file pickers. | should_return_http_result, get_status_snapshot_op, connect_robot_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
 upper_computer/src/services/home_deploy_ops.py | In-process Python service ops for precheck, environment repair, SFTP/Docker image management, and process control. | run_precheck_op, run_fix_lora_stream_op, run_fix_docker_stream_op, list_images_op, list_containers_op, upload_image_sftp_op, cancel_upload_op, get_upload_progress_op, run_load_image_stream_op, get_container_status_op, run_start_container_stream_op, stop_container_op, restart_container_op, config_autostart_op, ensure_autostart_and_start_op, run_check_robot_env_stream_op, get_robot_process_status_op, start_robot_processes_op, stop_robot_processes_op
 upper_computer/src/services/home_license_dance_ops.py | In-process Python service ops for License verification/deployment, dance folder/zip packaging & hot update, and logs. | get_license_status_op, get_machine_id_op, parse_and_verify_license_op, deploy_license_op, package_dance_source, run_dance_update_stream_op, fetch_logs_op
@@ -145,6 +149,7 @@ upper_computer/src/ui/home/dance_library_card.py | Dance library panel with 200m
 upper_computer/src/ui/home/fleet_robot_card.py | Individual robot card widget displaying selection state, hover remove button, status pills, identity rebind, and E-Stop reset. | MOTION_STATE_LABELS, format_motion_state_cn, FleetRobotCard
 upper_computer/src/ui/home/fleet_state_model.py | Pure-Python fleet list, multi-select >=1 invariant, backend rebound sync, and summary formatting model. | FleetStateModel
 upper_computer/src/ui/home/fleet_target_banner.py | Top fleet target banner with multi-select anti-race barrier, 4s health polling, Ctrl+1..9/A shortcuts, and Studio sync. | FleetTargetBanner
+upper_computer/src/ui/home/github_log_dialog.py | Compact Ops Center dialog for Gitea/Git automated log upload configuration, branch check, and status. | GitHubLogConfigDialog
 upper_computer/src/ui/home/home_console_strip.py | Hover-copy overlay wrapper and collapsible Ops console strip with persisted expansion state. | load_ops_console_expanded, save_ops_console_expanded, ConsoleCopyOverlay, ExpandableConsoleStrip
 upper_computer/src/ui/home/home_license_popover.py | Settings dropdown popup rendering 4-state License authorization card and Ops Center entry. | SettingsLicensePopover
 upper_computer/src/ui/home/home_main_window.py | Pure-Python top-level HomeMainWindow shell hosting HomeNavbar, workspace container, overlays, and 4s status monitor. | HomeMainWindow
@@ -232,7 +237,7 @@ upper_computer/src/viewport3d/stage_scene_layers.py | Static environment layers 
 upper_computer/src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport rendering G1 robots with VBOs, GLSL shader, ground halo rings & IDs. | StageViewport3D
 upper_computer/src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 
-## lower_computer (57 modules)
+## lower_computer (60 modules)
 lower_computer/src/__init__.py | Lower computer package root for ROS 1.17.4 navigation bridge, LRMP command executor, task chain engine, and HTTP server. | __version__
 lower_computer/src/api/__init__.py | Exports for lower computer standard HTTP REST router and threaded server. | LowerComputerContext, dispatch_http_request, dispatch_wifi_route, LowerComputerHttpServer
 lower_computer/src/api/cas_map_routes.py | CAS map inventory, probe, chunked upload, Peer seeding, atomic switch, and relocalization HTTP endpoints. | dispatch_cas_map_route
@@ -253,9 +258,9 @@ lower_computer/src/commands/g1_udp_protocol.py | Wire packet builder, 8-type G1 
 lower_computer/src/commands/host_bridge_client.py | Loopback HTTP client allowing containerized lower_computer to delegate host nmcli/docker operations. | HostBridgeClient
 lower_computer/src/commands/lora_serial_daemon.py | Onboard LoRa serial listener receiving TARGET|WIFI_* provisioning frames and replying with WIFI_ACK JSON. | discover_lora_serial_port, LoraSerialWifiDaemon
 lower_computer/src/commands/lora_wifi_agent.py | Dual-mode onboard Wi-Fi manager (HTTP :8090 & LoRa serial) with strict wired-interface read-only locks. | LoraWifiAgent
-lower_computer/src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, settle_exit_nav_active, dispatch_reserved_slot
+lower_computer/src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, settle_exit_nav_active, prepare_dance_posture, fire_prepared_dance_slot, dispatch_reserved_slot
 lower_computer/src/commands/motion_command_executor.py | Dispatches G1 LRMP/ROS/UDP commands, enforces transition convergence, and executes sequential chain actions. | CommandExecutionResult, MotionCommandExecutor
-lower_computer/src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
+lower_computer/src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, recover_posture_from_wrong_mode, ensure_gait_for_nav, wait_dance_settled
 lower_computer/src/commands/scheduled_action.py | Two-phase PREPARE/COMMIT scheduled dance coordinator with non-blocking exec_at_ms trigger and deadline guard. | ScheduledActionCoordinator
 lower_computer/src/commands/system_ops_service.py | Onboard system service for machine ID, license deployment, dance package hot-update, processes, and logs. | SystemOpsService
 lower_computer/src/commands/teleop_order_guard.py | Monotonic session sequence guard preventing stale delayed teleop HTTP requests from overriding STOP. | extract_teleop_meta, TeleopOrderGuard
@@ -263,7 +268,10 @@ lower_computer/src/commands/teleop_watchdog.py | Independent onboard cmd_vel dea
 lower_computer/src/commands/wifi_nmcli_ops.py | Resilient nmcli shell command builders for onboard Wi-Fi connect and IPv4 modification. | build_connect_script, build_configure_ipv4_script
 lower_computer/src/commands/wifi_nmcli_parser.py | Pure nmcli/ip parsers, saved-profile extractors, and wired-protection validators for onboard Wi-Fi management. | WIRED_DEFAULT_SUBNET, is_forbidden_iface_name, parse_device_state, parse_wired_interfaces, parse_saved_wifi_profiles, parse_scan_networks, validate_wifi_static_ipv4
 lower_computer/src/config/__init__.py | Exports for lower computer ROS environment constants and onboard configuration readers. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig, RobotConfigReader
-lower_computer/src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, log_agent_event
+lower_computer/src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, set_agent_log_listener, log_agent_event
+lower_computer/src/config/git_http_pusher.py | Pure-Python stdlib Git Smart HTTP (upload-pack/receive-pack) file pusher for lower-computer Gogs/Gitea uploads. | push_file_via_git_http
+lower_computer/src/config/github_log_client.py | Stdlib Gitea/GitHub REST Contents uploader for lower-computer fallback log reporting. | GithubLogConfig, load_github_log_config, save_github_log_config, GithubLogUploader
+lower_computer/src/config/log_digest_reporter.py | Deduplicated key-event digest buffer and 8h/incident standalone GitHub fallback uploader for lower computer. | LowerLogDigestReporter
 lower_computer/src/config/robot_config_reader.py | Reads authentic onboard robot_id, lora_recv_group.yaml dance_map, license, and hardware machine ID. | RobotConfigReader
 lower_computer/src/config/ros_env_config.py | Authoritative ROS 1.17.4, navctl, topic/service, and G1 deploy path definitions from 下位机ros信息. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig
 lower_computer/src/config/shell_utils.py | Process-group-safe shell runner preventing orphaned ROS/CLI child processes on timeout. | run_shell_command

@@ -49,7 +49,7 @@ class ClockSyncService:
         self._cache: Dict[str, ClockSyncSample] = {}
 
     def sync_robot(
-        self, robot_id: str, robot_ip: str, port: Optional[int] = None, samples: int = 5,
+        self, robot_id: str, robot_ip: str, port: Optional[int] = None, samples: int = 7,
     ) -> ClockSyncSample:
         rid = str(robot_id or "A").strip().upper()
         ip = str(robot_ip or "").strip()
@@ -58,24 +58,30 @@ class ClockSyncService:
 
         best: Optional[Tuple[float, float]] = None  # (rtt_ms, offset_ms)
         supported = True
-        for _ in range(max(1, int(samples))):
-            t1 = time.time() * 1000.0
-            resp = self._client.time_sync(ip, int(round(t1)), port=port)
-            t4 = time.time() * 1000.0
-            if resp.status_code == 404:
-                supported = False
-                break
-            if not resp.ok:
-                continue
-            try:
-                t2 = float(resp.data.get("t2_ms") or t1)
-                t3 = float(resp.data.get("t3_ms") or t2)
-            except (ValueError, TypeError):
-                continue
-            rtt = max(0.0, (t4 - t1) - max(0.0, t3 - t2))
-            offset = ((t2 - t1) + (t3 - t4)) / 2.0
-            if best is None or rtt < best[0]:
-                best = (rtt, offset)
+        warm = self._client.time_sync(ip, int(time.time_ns() // 1_000_000), port=port)
+        if warm.status_code == 404:
+            supported = False
+        if supported:
+            for _ in range(max(1, int(samples))):
+                t1_ms = time.time_ns() / 1_000_000.0
+                p1_ns = time.perf_counter_ns()
+                resp = self._client.time_sync(ip, int(round(t1_ms)), port=port)
+                elapsed_ms = (time.perf_counter_ns() - p1_ns) / 1_000_000.0
+                t4_ms = t1_ms + elapsed_ms
+                if resp.status_code == 404:
+                    supported = False
+                    break
+                if not resp.ok:
+                    continue
+                try:
+                    t2 = float(resp.data.get("t2_ms") or t1_ms)
+                    t3 = float(resp.data.get("t3_ms") or t2)
+                except (ValueError, TypeError):
+                    continue
+                rtt = max(0.0, elapsed_ms - max(0.0, t3 - t2))
+                offset = ((t2 - t1_ms) + (t3 - t4_ms)) / 2.0
+                if best is None or rtt < best[0]:
+                    best = (rtt, offset)
 
         now_mono = time.monotonic()
         if not supported:

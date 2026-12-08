@@ -63,6 +63,20 @@ def dispatch_system_route(
     if m == "GET" and path == "/api/v1/system/clock":
         return 200, ctx.system_ops.clock_status(), "application/json"
 
+    if m == "GET" and path == "/api/v1/system/log_digest":
+        try:
+            since_seq = int(query.get("since_seq", ["0"])[0] or "0")
+        except (ValueError, TypeError):
+            since_seq = 0
+        ctx.log_reporter.mark_upper_polled()
+        return 200, ctx.log_reporter.get_digest_snapshot(since_seq=since_seq), "application/json"
+
+    if m == "GET" and path == "/api/v1/system/log_upload_status":
+        return 200, ctx.log_reporter.get_upload_status(), "application/json"
+
+    if m == "POST" and path == "/api/v1/system/log_upload_config":
+        return 200, ctx.log_reporter.update_config(data), "application/json"
+
     if m == "GET" and path == "/api/v1/license/status":
         lic = ctx.config_reader.read_license_summary()
         return 200, {"ok": lic["present"], **lic}, "application/json"

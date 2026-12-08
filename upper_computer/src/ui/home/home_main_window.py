@@ -11,6 +11,7 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QGuiApplication, QIcon
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QScrollArea, QVBoxLayout, QWidget
 
+from src.services.ai_log_reporter import get_ai_log_reporter
 from src.services.home_conn_ops import get_status_snapshot_op
 from src.services.home_license_dance_ops import get_license_status_op
 from src.ui.common.async_task import run_in_background
@@ -94,6 +95,7 @@ class HomeMainWindow(QMainWindow):
         self._build_control_workspace(auto_start=auto_start_monitor)
         if auto_start_monitor:
             self.start_status_monitor()
+            get_ai_log_reporter().start()
 
     def _build_control_workspace(self, auto_start: bool) -> None:
         ws = QWidget(self.content_container)
@@ -282,7 +284,7 @@ class HomeMainWindow(QMainWindow):
         self.settings_popover.update_license_display(res); self.licenseStatusUpdated.emit(dict(res))
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self._closing = True; self.stop_status_monitor()
+        self._closing = True; self.stop_status_monitor(); get_ai_log_reporter().stop()
         self.teleop_binder.cleanup(); self.dance_card.cleanup(); self.fleet_banner.cleanup()
         self.settings_popover.hide(); self.settings_popover.close()
         self.blocking_overlay.cleanup(); self.toast_manager.cleanup()

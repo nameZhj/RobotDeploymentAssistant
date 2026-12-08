@@ -22,9 +22,9 @@ src/commands/g1_udp_protocol.py | Wire packet builder, 8-type G1 UDP reply parse
 src/commands/host_bridge_client.py | Loopback HTTP client allowing containerized lower_computer to delegate host nmcli/docker operations. | HostBridgeClient
 src/commands/lora_serial_daemon.py | Onboard LoRa serial listener receiving TARGET|WIFI_* provisioning frames and replying with WIFI_ACK JSON. | discover_lora_serial_port, LoraSerialWifiDaemon
 src/commands/lora_wifi_agent.py | Dual-mode onboard Wi-Fi manager (HTTP :8090 & LoRa serial) with strict wired-interface read-only locks. | LoraWifiAgent
-src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, settle_exit_nav_active, dispatch_reserved_slot
+src/commands/motion_action_helpers.py | Pure velocity normalization and reserved dance/action dispatch helpers for MotionCommandExecutor. | parse_velocity_args, settle_exit_nav_active, prepare_dance_posture, fire_prepared_dance_slot, dispatch_reserved_slot
 src/commands/motion_command_executor.py | Dispatches G1 LRMP/ROS/UDP commands, enforces transition convergence, and executes sequential chain actions. | CommandExecutionResult, MotionCommandExecutor
-src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, ensure_gait_for_nav, wait_dance_settled
+src/commands/posture_guard.py | Live-synced posture convergence, STANDING->PASSIVE->STAND recovery, GAIT guard, and dance completion wait. | wait_posture_settled, recover_stand_from_standing, recover_posture_from_wrong_mode, ensure_gait_for_nav, wait_dance_settled
 src/commands/scheduled_action.py | Two-phase PREPARE/COMMIT scheduled dance coordinator with non-blocking exec_at_ms trigger and deadline guard. | ScheduledActionCoordinator
 src/commands/system_ops_service.py | Onboard system service for machine ID, license deployment, dance package hot-update, processes, and logs. | SystemOpsService
 src/commands/teleop_order_guard.py | Monotonic session sequence guard preventing stale delayed teleop HTTP requests from overriding STOP. | extract_teleop_meta, TeleopOrderGuard
@@ -32,7 +32,10 @@ src/commands/teleop_watchdog.py | Independent onboard cmd_vel dead-man watchdog 
 src/commands/wifi_nmcli_ops.py | Resilient nmcli shell command builders for onboard Wi-Fi connect and IPv4 modification. | build_connect_script, build_configure_ipv4_script
 src/commands/wifi_nmcli_parser.py | Pure nmcli/ip parsers, saved-profile extractors, and wired-protection validators for onboard Wi-Fi management. | WIRED_DEFAULT_SUBNET, is_forbidden_iface_name, parse_device_state, parse_wired_interfaces, parse_saved_wifi_profiles, parse_scan_networks, validate_wifi_static_ipv4
 src/config/__init__.py | Exports for lower computer ROS environment constants and onboard configuration readers. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig, RobotConfigReader
-src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, log_agent_event
+src/config/agent_logger.py | Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle. | get_agent_logger, configure_agent_logger, set_agent_log_listener, log_agent_event
+src/config/git_http_pusher.py | Pure-Python stdlib Git Smart HTTP (upload-pack/receive-pack) file pusher for lower-computer Gogs/Gitea uploads. | push_file_via_git_http
+src/config/github_log_client.py | Stdlib Gitea/GitHub REST Contents uploader for lower-computer fallback log reporting. | GithubLogConfig, load_github_log_config, save_github_log_config, GithubLogUploader
+src/config/log_digest_reporter.py | Deduplicated key-event digest buffer and 8h/incident standalone GitHub fallback uploader for lower computer. | LowerLogDigestReporter
 src/config/robot_config_reader.py | Reads authentic onboard robot_id, lora_recv_group.yaml dance_map, license, and hardware machine ID. | RobotConfigReader
 src/config/ros_env_config.py | Authoritative ROS 1.17.4, navctl, topic/service, and G1 deploy path definitions from 下位机ros信息. | ROS_COMPONENTS, ROS_LAUNCH_COMMANDS, NAVCTL_BIN, NAVCTL_ACTIONS, ROS_TOPICS, ROS_SERVICES, RosEnvConfig
 src/config/shell_utils.py | Process-group-safe shell runner preventing orphaned ROS/CLI child processes on timeout. | run_shell_command

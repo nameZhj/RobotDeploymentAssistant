@@ -1,16 +1,17 @@
 # @file: src/config/agent_logger.py
 # @brief: Rotating structured diagnostic logger for lower-computer HTTP/UDP/ROS/navctl lifecycle.
-# @exports: get_agent_logger, configure_agent_logger, log_agent_event
+# @exports: get_agent_logger, configure_agent_logger, set_agent_log_listener, log_agent_event
 
 from __future__ import annotations
 
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, Optional
 
 _LOGGER_NAME = "lower_computer.agent"
 _CURRENT_PATH: str = ""
+_LISTENER: Optional[Callable[[str, str, Dict[str, Any]], None]] = None
 
 
 def configure_agent_logger(log_path: Path) -> logging.Logger:
@@ -45,8 +46,19 @@ def get_agent_logger() -> logging.Logger:
     return logging.getLogger(_LOGGER_NAME)
 
 
+def set_agent_log_listener(listener: Optional[Callable[[str, str, Dict[str, Any]], None]]) -> None:
+    """Register optional structured event sink for digest/cloud reporting."""
+    global _LISTENER
+    _LISTENER = listener
+
+
 def log_agent_event(category: str, message: str, **fields: Any) -> None:
     """Write one compact structured line to the lower-computer agent diagnostic log."""
+    if _LISTENER is not None:
+        try:
+            _LISTENER(category, message, dict(fields))
+        except Exception:
+            pass
     logger = get_agent_logger()
     if not logger.handlers:
         return

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from src.services.home_deploy_ops import list_containers_op
 from src.services.home_license_dance_ops import fetch_logs_op
 from src.ui.common.async_task import run_in_background
+from src.ui.home.github_log_dialog import GitHubLogConfigDialog
 from src.ui.home.home_theme import copy_text_to_clipboard
 from src.ui.home.log_parser_diag import build_diag_alert_model, build_export_filename, parse_log_entries, render_logs_html
 
@@ -109,7 +110,7 @@ class OpsTabLogs(QWidget):
         for w in (self.filter_input, self.chk_wordwrap, self.chk_timestamp, self.chk_autoscroll, self.chk_autorefresh):
             r2.addWidget(w)
         r2.addStretch(1)
-        for b in (_btn("复制全部", self.main_card, slot=self.copy_all_logs), _btn("导出", self.main_card, slot=self.download_logs), self.btn_fullscreen, _btn("清空", self.main_card, slot=self.clear_logs)):
+        for b in (_btn("云日志配置", self.main_card, slot=self.open_cloud_log_config), _btn("复制全部", self.main_card, slot=self.copy_all_logs), _btn("导出", self.main_card, slot=self.download_logs), self.btn_fullscreen, _btn("清空", self.main_card, slot=self.clear_logs)):
             r2.addWidget(b)
         return r2
 
@@ -208,6 +209,9 @@ class OpsTabLogs(QWidget):
         self.btn_fullscreen.setText("还原" if self.is_fullscreen else "全屏")
         self.diag_box.setVisible(not self.is_fullscreen)
         self.fullscreenToggled.emit(self.is_fullscreen)
+
+    def open_cloud_log_config(self) -> None:
+        GitHubLogConfigDialog(toast_mgr=self._toast_mgr, parent=self).exec()
 
     def copy_all_logs(self) -> None:
         txt = self.last_raw_text or self.console.toPlainText()

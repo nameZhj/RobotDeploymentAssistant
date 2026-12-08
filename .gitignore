@@ -67,6 +67,12 @@ preview/.initialized
 **/preview/.initialized
 upper_computer/configs/user_settings.yaml
 lower_computer/runtime_cache/
+github_log_token.local
+**/github_log_token.local
+gitea_log_token.local
+**/gitea_log_token.local
+github_log_config.json
+**/github_log_config.json
 
 # Large archives & runtime logs
 *.tar.gz

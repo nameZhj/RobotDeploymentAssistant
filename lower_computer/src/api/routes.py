@@ -24,7 +24,8 @@ from src.commands.scheduled_action import ScheduledActionCoordinator
 from src.commands.system_ops_service import SystemOpsService
 from src.commands.teleop_order_guard import extract_teleop_meta
 from src.commands.teleop_watchdog import TeleopDeadmanWatchdog
-from src.config.agent_logger import configure_agent_logger, log_agent_event
+from src.config.agent_logger import configure_agent_logger, log_agent_event, set_agent_log_listener
+from src.config.log_digest_reporter import LowerLogDigestReporter
 from src.config.robot_config_reader import RobotConfigReader
 from src.config.ros_env_config import ROS_LAUNCH_COMMANDS, ROS_SERVICES, ROS_TOPICS, RosEnvConfig
 from src.ros_bridge.cas_map_engine import CasMapEngine
@@ -54,6 +55,9 @@ class LowerComputerContext:
         self.cfg = cfg or RosEnvConfig()
         configure_agent_logger(self.cfg.cache_dir / "lower_computer_agent.log")
         self.config_reader = RobotConfigReader(self.cfg)
+        self.log_reporter = LowerLogDigestReporter(self.cfg, self.config_reader)
+        set_agent_log_listener(self.log_reporter.record_event)
+        self.log_reporter.start()
         self.navctl = navctl or NavctlRunner(navctl_bin=self.cfg.navctl_bin)
         self.ros_bridge = ros_bridge or RosTopicServiceBridge(self.cfg)
         self.discovery = self.ros_bridge.discovery
@@ -185,7 +189,10 @@ def dispatch_http_request(
 
     if m == "POST" and path == "/api/v1/control/posture":
         posture_str = str(data.get("posture", ""))
-        if bool(data.get("exit_nav", False)) and posture_str.strip().upper() in ("STAND", "GAIT") and not ctx.arbiter.is_estop_locked and ctx.navctl.active_mode != "mapping" and not (ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock()):
+        p_up = posture_str.strip().upper()
+        if p_up in ("STAND", "GAIT", "PASSIVE"):
+            ctx.scheduled_actions.abort_all(f"POSTURE_{p_up}")
+        if bool(data.get("exit_nav", False)) and p_up in ("STAND", "GAIT") and not ctx.arbiter.is_estop_locked and ctx.navctl.active_mode != "mapping" and not (ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock()):
             ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER"); ctx.stop_navigation_for_dance("teleop")
         res = ctx.motion_exec.execute_posture(posture_str, wait_ready=bool(data.get("wait_ready", False)))
         ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
@@ -242,6 +249,8 @@ def dispatch_http_request(
         cu = cmd.upper(); nav_stop = None; ts, tq = extract_teleop_meta(data)
         if ctx.navctl.active_mode == "mapping" and cu == "DANCE":
             return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "遥控建图进行中，禁止启动舞蹈动作"}, "application/json"
+        if cu in ("STAND", "GAIT", "PASSIVE"):
+            ctx.scheduled_actions.abort_all(f"POSTURE_{cu}")
         if bool(data.get("exit_nav", False)) and cu in ("STAND", "GAIT") and not ctx.arbiter.is_estop_locked and ctx.navctl.active_mode != "mapping" and not (ctx.arbiter.is_safety_locked and ctx.motion_exec.refresh_safety_lock()):
             ctx.task_chain.abort_running_chain(reason="TELEOP_TAKEOVER"); nav_stop = ctx.stop_navigation_for_dance("teleop")
         elif cu in ("STOP", "EMERGENCY"):
