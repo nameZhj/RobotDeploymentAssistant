@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime
 import re
+import socket
 import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -69,6 +70,31 @@ class LowerLogDigestReporter:
         except Exception:
             return "A"
 
+    def _robot_ip(self) -> str:
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(("180.201.6.137", 3000))
+            ip = str(sock.getsockname()[0] or "").strip()
+            if ip and not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+        try:
+            for addr in (self._config_reader.read_network_summary().get("ipv4_addresses") or []):
+                ip = str(addr or "").strip()
+                if ip and not ip.startswith("127."):
+                    return ip
+        except Exception:
+            pass
+        return "-"
+
     def record_event(self, category: str, message: str, fields: Optional[Dict[str, Any]] = None) -> None:
         try:
             self._record_event_inner(category, message, fields)
@@ -122,7 +148,7 @@ class LowerLogDigestReporter:
             self._last_upper_pull_mono = time.monotonic()
 
     def get_digest_snapshot(self, since_seq: int = 0) -> Dict[str, Any]:
-        rid = self._robot_id()
+        rid, rip = self._robot_id(), self._robot_ip()
         with self._lock:
             evs = [dict(e) for e in self._events if int(e["seq"]) > int(since_seq)][-40:]
             errs = sorted(self._dedup.values(), key=lambda x: float(x["last_mono"]), reverse=True)[:20]
@@ -130,6 +156,7 @@ class LowerLogDigestReporter:
             return {
                 "ok": True,
                 "robot_id": rid,
+                "robot_ip": rip,
                 "uptime_s": int(max(0.0, time.time() - self._started_at)),
                 "latest_seq": self._seq,
                 "total_errors": self._total_errors,
@@ -139,11 +166,12 @@ class LowerLogDigestReporter:
             }
 
     def get_upload_status(self) -> Dict[str, Any]:
-        rid = self._robot_id()
+        rid, rip = self._robot_id(), self._robot_ip()
         with self._lock:
             return {
                 "ok": True,
                 "robot_id": rid,
+                "robot_ip": rip,
                 "config": self._gh_cfg.public_dict(),
                 "upper_relay_active": (time.monotonic() - self._last_upper_pull_mono) <= _UPPER_RELAY_GRACE_S,
                 "last_upload_ok": self._last_upload_ok,
@@ -172,27 +200,28 @@ class LowerLogDigestReporter:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=0.3)
 
-    def _format_md(self, title: str, rid: str, errs: List[Dict[str, Any]], evs: List[Dict[str, Any]], sup: int, max_bytes: int) -> str:
+    def _format_md(self, title: str, rid: str, rip: str, errs: List[Dict[str, Any]], evs: List[Dict[str, Any]], sup: int, max_bytes: int) -> str:
         now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        rtag = f"{rid}@{rip}" if rip and rip != "-" else rid
         lines = [
             f"# {title}", "",
             f"- **Origin**: `lower_computer` (standalone offline fallback)",
-            f"- **Robot**: `{rid}`", f"- **Time**: `{now_s}`",
+            f"- **Robot**: `{rtag}`", f"- **RobotIP**: `{rip}`", f"- **Time**: `{now_s}`",
             f"- **UptimeSec**: {int(max(0.0, time.time() - self._started_at))}",
             f"- **SuppressedDuplicates**: {sup}", "",
             "## Deduplicated Errors", "",
-            "| Level | Category | Count | Last | Message |",
-            "|---|---|---|---|---|",
+            "| Level | Robot@IP | Category | Count | Last | Message |",
+            "|---|---|---|---|---|---|",
         ]
         if errs:
             for e in errs[:20]:
                 msg = str(e.get("message") or "").replace("|", "/").replace("\n", " ")[:160]
-                lines.append(f"| {e.get('level','ERR')} | {e.get('category','')} | {e.get('count',1)} | {e.get('last_ts','')} | {msg} |")
+                lines.append(f"| {e.get('level','ERR')} | {rtag} | {e.get('category','')} | {e.get('count',1)} | {e.get('last_ts','')} | {msg} |")
         else:
-            lines.append("| INFO | SYSTEM | 1 | - | No errors recorded in window |")
+            lines.append(f"| INFO | {rtag} | SYSTEM | 1 | - | No errors recorded in window |")
         lines.extend(["", "## Key Timeline (Recent)", "", "```text"])
         for ev in evs[-30:]:
-            lines.append(f"{ev['ts']} [{ev['level']}] [{ev['category']}] {ev['message']}")
+            lines.append(f"{ev['ts']} [{rtag}] [{ev['level']}] [{ev['category']}] {ev['message']}")
         if not evs:
             lines.append("(no key events)")
         lines.append("```")
@@ -222,17 +251,18 @@ class LowerLogDigestReporter:
                         self._pending_incident_at = 0.0
                     if do_per:
                         self._last_periodic_mono = now_m
-                rid = self._robot_id()
+                rid, rip = self._robot_id(), self._robot_ip()
+                rtag = f"{rid}@{rip}" if rip and rip != "-" else rid
                 dt = datetime.now()
                 day, hm, hms = dt.strftime("%Y-%m-%d"), dt.strftime("%H%M"), dt.strftime("%H%M%S")
                 if do_inc:
-                    md = self._format_md(f"Lower Incident: {rid} / {cat_slug}", rid, errs, evs, sup, 14336)
-                    ok, msg = uploader.upload_markdown(f"RobotLog/incidents/{day}/{hms}_lower_{rid}_{cat_slug}.md", md, f"log(incident): lower {rid} {cat_slug}")
+                    md = self._format_md(f"Lower Incident: {rtag} / {cat_slug}", rid, rip, errs, evs, sup, 14336)
+                    ok, msg = uploader.upload_markdown(f"RobotLog/incidents/{day}/{hms}_lower_{rid}_{cat_slug}.md", md, f"log(incident): lower {rtag} {cat_slug}")
                     with self._lock:
                         self._last_upload_ok, self._last_upload_msg, self._last_upload_at = ok, msg, dt.strftime("%H:%M:%S")
                 if do_per:
-                    md = self._format_md(f"Lower Periodic 8h Summary: {rid}", rid, errs, evs, sup, 32768)
-                    ok, msg = uploader.upload_markdown(f"RobotLog/periodic/{day}/lower_{rid}_{hm}.md", md, f"log(periodic): lower {rid} {day} {hm}")
+                    md = self._format_md(f"Lower Periodic 8h Summary: {rtag}", rid, rip, errs, evs, sup, 32768)
+                    ok, msg = uploader.upload_markdown(f"RobotLog/periodic/{day}/lower_{rid}_{hm}.md", md, f"log(periodic): lower {rtag} {day} {hm}")
                     with self._lock:
                         self._last_upload_ok, self._last_upload_msg, self._last_upload_at = ok, msg, dt.strftime("%H:%M:%S")
             except Exception:

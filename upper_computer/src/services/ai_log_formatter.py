@@ -1,5 +1,5 @@
 # @file: src/services/ai_log_formatter.py
-# @brief: Compact AI-readable Markdown formatters and error fingerprint normalizer for GitHub log uploads.
+# @brief: Compact AI-readable Markdown formatters (robot ID@IP tagged) and error fingerprint normalizer for log uploads.
 # @exports: normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
 
 from __future__ import annotations
@@ -33,6 +33,15 @@ def _cell(val: Any, limit: int = 160) -> str:
     return str(val or "").replace("|", "/").replace("\r", " ").replace("\n", " ").strip()[:limit]
 
 
+def _tag(robot_id: Any, ips: Optional[Dict[str, str]]) -> str:
+    """Render 'A' or 'B,A' as 'A@192.168.31.34' / 'B@ip,A@ip' using the known endpoint map."""
+    toks = [t.strip().upper() for t in str(robot_id or "").split(",") if t.strip() and t.strip() != "-"]
+    if not toks:
+        return "-"
+    m = ips or {}
+    return ",".join(f"{t}@{m[t]}" if m.get(t) else t for t in toks)
+
+
 def _cap_utf8(text: str, max_bytes: int) -> str:
     raw = text.encode("utf-8")
     if len(raw) <= max_bytes:
@@ -42,10 +51,27 @@ def _cap_utf8(text: str, max_bytes: int) -> str:
     return cut + suffix
 
 
-def _append_error_table(lines: List[str], errors: List[Dict[str, Any]], empty_msg: str) -> None:
+def _ev_line(ev: Dict[str, Any], ips: Dict[str, str]) -> str:
+    src = str(ev.get("source") or "upper").split(":", 1)[0]
+    rid = str(ev.get("robot_id") or "")
+    rtag = f" [{_tag(rid, ips)}]" if rid and rid != "-" else ""
+    return f"{ev.get('ts', '')} [{src}]{rtag} [{ev.get('level', 'INFO')}] [{ev.get('category', '')}] {_cell(ev.get('message', ''), 180)}"
+
+
+def _append_endpoint_table(lines: List[str], ips: Dict[str, str], states: Dict[str, str]) -> None:
+    lines.extend(["## Robot Endpoints", "", "| Robot | IP | LinkState |", "|---|---|---|"])
+    rids = sorted(set(ips) | set(states))
+    for rid in rids:
+        lines.append(f"| {_cell(rid, 12)} | {_cell(ips.get(rid) or '-', 24)} | {_cell(states.get(rid) or '-', 16)} |")
+    if not rids:
+        lines.append("| - | - | - |")
+    lines.append("")
+
+
+def _append_error_table(lines: List[str], errors: List[Dict[str, Any]], empty_msg: str, ips: Dict[str, str]) -> None:
     lines.extend([
         "## Deduplicated Errors", "",
-        "| Source | Robot | Category | Code | Count | Last | Message |",
+        "| Source | Robot@IP | Category | Code | Count | Last | Message |",
         "|---|---|---|---|---|---|---|",
     ])
     if not errors:
@@ -53,7 +79,7 @@ def _append_error_table(lines: List[str], errors: List[Dict[str, Any]], empty_ms
         return
     for e in errors[:25]:
         lines.append(
-            f"| {_cell(e.get('source', 'upper'), 16)} | {_cell(e.get('robot_id', '-'), 16)} "
+            f"| {_cell(str(e.get('source', 'upper')).split(':', 1)[0], 16)} | {_cell(_tag(e.get('robot_id'), ips), 64)} "
             f"| {_cell(e.get('category', ''), 24)} | {_cell(e.get('code', ''), 24)} "
             f"| {int(e.get('count', 1))} | {_cell(e.get('last_ts', ''), 16)} "
             f"| {_cell(e.get('message', ''), 160)} |"
@@ -67,38 +93,38 @@ def format_incident_markdown(
     lower_digests: Optional[List[Dict[str, Any]]] = None,
     max_bytes: int = 16384,
 ) -> str:
-    """Format an AI-friendly compact incident report (< 16KB default)."""
+    """Format an AI-friendly compact incident report (< 16KB default) with robot ID@IP annotations."""
+    ips: Dict[str, str] = {str(k).upper(): str(v) for k, v in dict(meta.get("robot_ips") or {}).items() if v}
+    for d in (lower_digests or []):
+        rid_d, ip_d = str(d.get("robot_id") or "").upper(), str(d.get("robot_ip") or "")
+        if rid_d and ip_d and ip_d != "-":
+            ips.setdefault(rid_d, ip_d)
+    states = {str(k).upper(): str(v) for k, v in dict(meta.get("robot_states") or {}).items()}
     lines: List[str] = [
         f"# Incident Report: {_cell(meta.get('title') or meta.get('trigger', 'FAULT'), 80)}",
         "",
         f"- **Time**: `{meta.get('time', '')}`",
         f"- **Trigger**: `{meta.get('trigger', 'ERROR_BATCH')}`",
-        f"- **Robots**: `{meta.get('robots', '-')}`",
+        f"- **Robots**: `{_tag(meta.get('robots', ''), ips)}`",
         f"- **AppVersion**: `{meta.get('version', 'unknown')}`",
         f"- **SuppressedDuplicates**: {int(meta.get('suppressed_duplicates', 0))}",
         "",
     ]
-    _append_error_table(lines, errors, "No errors recorded")
+    _append_endpoint_table(lines, ips, states)
+    _append_error_table(lines, errors, "No errors recorded", ips)
 
     merged_events: List[Dict[str, Any]] = list(timeline)
     for d in (lower_digests or []):
-        rid = str(d.get("robot_id") or "?")
+        rid = str(d.get("robot_id") or "?").upper()
         for ev in (d.get("events") or []):
             merged_events.append({
-                "ts": ev.get("ts", ""),
-                "source": f"lower:{rid}",
-                "level": ev.get("level", "INFO"),
-                "category": ev.get("category", "AGENT"),
-                "message": ev.get("message", ""),
+                "ts": ev.get("ts", ""), "source": "lower", "robot_id": rid,
+                "level": ev.get("level", "INFO"), "category": ev.get("category", "AGENT"), "message": ev.get("message", ""),
             })
     merged_events = merged_events[-35:]
 
     lines.extend(["", "## Key Timeline (Recent)", "", "```text"])
-    for ev in merged_events:
-        lines.append(
-            f"{ev.get('ts', '')} [{ev.get('source', 'upper')}] [{ev.get('level', 'INFO')}] "
-            f"[{ev.get('category', '')}] {_cell(ev.get('message', ''), 180)}"
-        )
+    lines.extend(_ev_line(ev, ips) for ev in merged_events)
     if not merged_events:
         lines.append("(no key timeline events)")
     lines.append("```")
@@ -112,13 +138,17 @@ def format_periodic_markdown(
     timeline: List[Dict[str, Any]],
     max_bytes: int = 49152,
 ) -> str:
-    """Format an AI-friendly 8-hour periodic fleet summary (< 48KB default)."""
+    """Format an AI-friendly 8-hour periodic fleet summary (< 48KB default) with robot ID@IP annotations."""
+    ips: Dict[str, str] = {str(k).upper(): str(v) for k, v in dict(meta.get("robot_ips") or {}).items() if v}
+    for r in robots_summary:
+        if r.get("robot_id") and r.get("ip"):
+            ips.setdefault(str(r["robot_id"]).upper(), str(r["ip"]))
     lines: List[str] = [
         f"# Periodic Summary ({meta.get('window_hours', 8)}h): {meta.get('time', '')}",
         "",
         f"- **PeriodStart**: `{meta.get('period_start', '')}`",
         f"- **PeriodEnd**: `{meta.get('time', '')}`",
-        f"- **OnlineRobots**: `{meta.get('online_robots', '-')}`",
+        f"- **OnlineRobots**: `{_tag(meta.get('online_robots', ''), ips)}`",
         f"- **UniqueErrors**: {len(errors)}",
         f"- **SuppressedDuplicates**: {int(meta.get('suppressed_duplicates', 0))}",
         "",
@@ -137,13 +167,9 @@ def format_periodic_markdown(
         lines.append("| - | - | - | - | 0 | 0 |")
 
     lines.append("")
-    _append_error_table(lines, errors, "Healthy window (0 errors)")
+    _append_error_table(lines, errors, "Healthy window (0 errors)", ips)
     lines.extend(["", "## Key Events Window", "", "```text"])
-    for ev in timeline[-45:]:
-        lines.append(
-            f"{ev.get('ts', '')} [{ev.get('source', 'upper')}] [{ev.get('level', 'INFO')}] "
-            f"[{ev.get('category', '')}] {_cell(ev.get('message', ''), 180)}"
-        )
+    lines.extend(_ev_line(ev, ips) for ev in timeline[-45:])
     if not timeline:
         lines.append("(no key events in window)")
     lines.append("```")
