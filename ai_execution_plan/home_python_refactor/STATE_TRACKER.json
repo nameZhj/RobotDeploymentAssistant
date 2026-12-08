@@ -1,0 +1,269 @@
+{
+  "branch": "refactor/pure-python-home-ui",
+  "base_commit": "1b28ecbfe36d7021592fedd74d8fd00ae14c7dac",
+  "steps": [
+    {
+      "step_id": "01",
+      "title": "主题令牌、阻塞遮罩、Toast 过滤与通用控件原语",
+      "doc_file": "STEP_01_THEME_AND_OVERLAY_PRIMITIVES.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/css/style.css",
+        "upper_computer/web/js/api.js",
+        "upper_computer/web/components/modals.html",
+        "upper_computer/web/js/app.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/home_theme.py",
+        "upper_computer/src/ui/home/home_overlays.py",
+        "upper_computer/src/ui/home/home_console_strip.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "02",
+      "title": "进程内后端服务门面与异步流式任务总线",
+      "doc_file": "STEP_02_BACKEND_SERVICE_FACADE_AND_STREAMING.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/app.py",
+        "upper_computer/web/js/api.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/services/home_task_stream.py",
+        "upper_computer/src/services/home_conn_ops.py",
+        "upper_computer/src/services/home_deploy_ops.py",
+        "upper_computer/src/services/home_wifi_ops.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "03",
+      "title": "后端服务线程安全加固与模块化卫生整理",
+      "doc_file": "STEP_03_BACKEND_MODULAR_HYGIENE_REFACTOR.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/backend/g1_wifi_service.py",
+        "upper_computer/backend/network_manager.py",
+        "upper_computer/backend/lora_wifi_tunnel.py",
+        "upper_computer/backend/serial_manager.py",
+        "upper_computer/backend/ssh_client.py"
+      ],
+      "target_modules": [
+        "upper_computer/backend/g1_wifi_service.py",
+        "upper_computer/backend/network_manager.py",
+        "upper_computer/backend/lora_wifi_tunnel.py",
+        "upper_computer/backend/serial_manager.py",
+        "upper_computer/backend/ssh_client.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "04",
+      "title": "首页主框架 HomeMainWindow、导航栏与授权浮窗",
+      "doc_file": "STEP_04_HOME_SHELL_AND_NAVBAR.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/index.html",
+        "upper_computer/web/components/navbar.html",
+        "upper_computer/web/js/app.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/home_main_window.py",
+        "upper_computer/src/ui/home/home_navbar.py",
+        "upper_computer/src/ui/home/home_license_popover.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "05",
+      "title": "顶部控制目标编队横幅、设备卡片与全局弹窗",
+      "doc_file": "STEP_05_FLEET_BANNER_AND_ADD_ROBOT_MODAL.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/tab_robot_control.html",
+        "upper_computer/web/components/modals.html",
+        "upper_computer/web/js/robot_control.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/fleet_target_banner.py",
+        "upper_computer/src/ui/home/fleet_robot_card.py",
+        "upper_computer/src/ui/home/home_modals.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "06",
+      "title": "左栏基础姿态卡片、十字方向盘与双轨 5Hz 遥控绑定",
+      "doc_file": "STEP_06_POSTURE_DPAD_5HZ_TELEOP.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/tab_robot_control.html",
+        "upper_computer/web/js/robot_control.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/posture_motion_cards.py",
+        "upper_computer/src/ui/home/home_teleop_binder.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "07",
+      "title": "右栏动作库（共有交集/同步日志）与命令终端监视器",
+      "doc_file": "STEP_07_DANCE_LIBRARY_AND_TERMINAL_MONITOR.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/tab_robot_control.html",
+        "upper_computer/web/js/robot_control.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/dance_library_card.py",
+        "upper_computer/src/ui/home/command_log_monitor.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "08",
+      "title": "一键部署向导外壳及 Step 1 连接发现、Step 2 环境预检",
+      "doc_file": "STEP_08_WIZARD_SHELL_AND_STEPS_1_2.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/wizard_modal.html",
+        "upper_computer/web/js/wizard.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/wizard_modal.py",
+        "upper_computer/src/ui/home/wizard_step1_connect.py",
+        "upper_computer/src/ui/home/wizard_step2_precheck.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "09",
+      "title": "一键部署向导 Step 3 镜像自启、Step 4 授权与 Step 5 就绪",
+      "doc_file": "STEP_09_WIZARD_STEPS_3_4_5.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/wizard_modal.html",
+        "upper_computer/web/js/wizard.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/wizard_step3_image.py",
+        "upper_computer/src/ui/home/wizard_step4_license.py",
+        "upper_computer/src/ui/home/wizard_step5_ready.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "10",
+      "title": "运维与调试中心 7 页签框架及设备管理、License、环境预检页签",
+      "doc_file": "STEP_10_OPS_MODAL_SHELL_AND_ROBOTS_PRECHECK_LICENSE.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/ops_modal.html",
+        "upper_computer/web/components/ops_tabs/tab_robots.html",
+        "upper_computer/web/components/ops_tabs/tab_license.html",
+        "upper_computer/web/components/ops_tabs/tab_precheck.html",
+        "upper_computer/web/js/tab_robots.js",
+        "upper_computer/web/js/tab_panels.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/ops_center_modal.py",
+        "upper_computer/src/ui/home/ops_tab_robots.py",
+        "upper_computer/src/ui/home/ops_tab_license.py",
+        "upper_computer/src/ui/home/ops_tab_precheck.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "11",
+      "title": "运维中心「网络管理」页签与 5G 优先 Wi-Fi 列表",
+      "doc_file": "STEP_11_OPS_TAB_NETWORK_PROVISIONING.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/ops_tabs/tab_network.html",
+        "upper_computer/web/js/tab_panels.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/ops_tab_network.py",
+        "upper_computer/src/ui/home/ops_wifi_ap_list.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "12",
+      "title": "运维中心「舞蹈与镜像管理」页签（热更新与容器管理）",
+      "doc_file": "STEP_12_OPS_TAB_IMAGE_AND_DANCE_HOT_UPDATE.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/ops_tabs/tab_image.html",
+        "upper_computer/web/components/ops_tabs/tab_dance_update.html",
+        "upper_computer/web/js/tab_panels.js",
+        "upper_computer/web/js/app.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/ops_tab_image.py",
+        "upper_computer/src/ui/home/ops_dance_hot_update_card.py",
+        "upper_computer/src/ui/home/ops_docker_cards.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "13",
+      "title": "运维中心「实时日志与诊断」与「使用教程与图解」页签",
+      "doc_file": "STEP_13_OPS_TAB_LOGS_AND_TUTORIAL.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/web/components/ops_tabs/tab_logs.html",
+        "upper_computer/web/components/ops_tabs/tab_tutorial.html",
+        "upper_computer/web/assets/remote_guide.svg",
+        "upper_computer/web/js/log_viewer.js"
+      ],
+      "target_modules": [
+        "upper_computer/src/ui/home/ops_tab_logs.py",
+        "upper_computer/src/ui/home/log_parser_diag.py",
+        "upper_computer/src/ui/home/ops_tab_tutorial.py"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    },
+    {
+      "step_id": "14",
+      "title": "单 QApplication 切流、全量等价终审与旧 Web/Flask 下线",
+      "doc_file": "STEP_14_SINGLE_QAPP_CUTOVER_PACKAGING_AND_PARITY_AUDIT.md",
+      "status": "pending",
+      "legacy_sources": [
+        "upper_computer/main.py",
+        "upper_computer/app.py",
+        "upper_computer/src/services/studio_launcher.py",
+        "upper_computer/requirements.txt",
+        "upper_computer/build.bat",
+        "upper_computer/build.ps1",
+        "upper_computer/ChoreoNexus.spec",
+        "upper_computer/web/"
+      ],
+      "target_modules": [
+        "upper_computer/main.py",
+        "upper_computer/src/services/studio_launcher.py",
+        "upper_computer/requirements.txt",
+        "upper_computer/build.bat",
+        "upper_computer/build.ps1",
+        "upper_computer/ChoreoNexus.spec"
+      ],
+      "verified_closure": false,
+      "notes": ""
+    }
+  ]
+}
