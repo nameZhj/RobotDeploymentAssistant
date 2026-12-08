@@ -1,0 +1,297 @@
+# @file: src/ui/home/wizard_step3_image.py
+# @brief: Deployment Wizard Step 3 container self-heal, SFTP upload, 5-stage docker load, and Robot ID autostart.
+# @exports: WizardStep3Image
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from src.services.home_conn_ops import pick_local_file_qt
+from src.services.home_deploy_ops import (
+    cancel_upload_op, config_autostart_op, ensure_autostart_and_start_op, get_container_status_op,
+    get_upload_progress_op, list_images_op, restart_container_op, run_load_image_stream_op, upload_image_sftp_op,
+)
+from src.services.home_task_stream import QtTaskStreamEmitter
+from src.services.studio_launcher import notify_studio_fleet_updated
+from src.ui.common.async_task import run_in_background
+from src.ui.home.home_theme import copy_text_to_clipboard, validate_robot_id
+
+_DEFAULT_REMOTE_TAR = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
+_ROBOT_ID_CHIPS = ("A", "B", "C", "D", "R1", "G1_02")
+_LOAD_STAGES = (("[STEP 1/]", 8.0, "正在检查板载镜像压缩包..."), ("[STEP 2/]", 25.0, "正在传输解压并执行 Docker Load (耗时约 3~5 分钟)..."), ("[STEP 3/]", 75.0, "正在校验并提取镜像名称..."), ("[STEP 4/]", 85.0, "正在更新 docker-compose 并拉起容器..."), ("[STEP 5/]", 92.0, "正在等待容器内部节点彻底激活..."))
+
+
+def _btn(text: str, parent: QWidget, variant: str = "", on_click: Optional[Callable[[], Any]] = None) -> QPushButton:
+    b = QPushButton(text, parent); b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    if variant: b.setProperty("homeBtn", variant)
+    if on_click is not None: b.clicked.connect(on_click)
+    return b
+
+
+def _lbl(text: str, parent: QWidget, css: str = "color: #9ca3af; font-size: 11px;") -> QLabel:
+    w = QLabel(text, parent); w.setStyleSheet(css); return w
+
+
+def _card(parent: QWidget, title: str, badge_text: str, badge_css: str) -> Tuple[QFrame, QVBoxLayout, QLabel]:
+    f = QFrame(parent); f.setProperty("homeCard", True); vl = QVBoxLayout(f); vl.setContentsMargins(14, 12, 14, 12); vl.setSpacing(8)
+    hdr = QHBoxLayout(); hdr.addWidget(_lbl(title, f, "font-size: 13px; font-weight: 700; color: #f9fafb;")); hdr.addStretch(1)
+    badge = _lbl(badge_text, f, badge_css); hdr.addWidget(badge); vl.addLayout(hdr)
+    return f, vl, badge
+
+
+def _progress_box(parent: QWidget, init_text: str, pct_color: str) -> Tuple[QFrame, QLabel, QLabel, QProgressBar]:
+    wrap = QFrame(parent); wrap.hide()
+    wrap.setStyleSheet("background: rgba(15,23,42,160); border: 1px solid #334155; border-radius: 6px;")
+    vl = QVBoxLayout(wrap); vl.setContentsMargins(10, 8, 10, 8); vl.setSpacing(4)
+    top = QHBoxLayout()
+    lbl = _lbl(init_text, wrap, "color: #cbd5e1; font-size: 11px;")
+    pct = _lbl("0%", wrap, f"color: {pct_color}; font-weight: 700; font-size: 11px;")
+    top.addWidget(lbl); top.addStretch(1); top.addWidget(pct)
+    bar = QProgressBar(wrap); bar.setRange(0, 100); bar.setTextVisible(False); bar.setFixedHeight(6)
+    vl.addLayout(top); vl.addWidget(bar)
+    return wrap, lbl, pct, bar
+
+
+class WizardStep3Image(QWidget):
+    """Step 3 pane mirroring #wizard-step-3 image load and Robot ID autostart."""
+
+    prevRequested, nextRequested, statusChanged = Signal(), Signal(), Signal()
+
+    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._toast_mgr, self._closing = toast_mgr, False
+        self._selected_local_path, self._active_load_task = "", None
+        self._upload_poll_inflight, self._load_triggered_on_done, self._load_pct = False, False, 0.0
+
+        self._emitter = QtTaskStreamEmitter(self)
+        self._emitter.lineReceived.connect(self._on_stream_line)
+        self._emitter.taskFinished.connect(self._on_load_finished)
+        self._upload_timer = QTimer(self); self._upload_timer.setInterval(500); self._upload_timer.timeout.connect(self._poll_upload_progress)
+        self._load_ticker = QTimer(self); self._load_ticker.setInterval(800); self._load_ticker.timeout.connect(self._tick_load_progress)
+
+        root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(10)
+        cols = QHBoxLayout(); cols.setSpacing(12)
+        cols.addWidget(self._build_left_scroll(), 1); cols.addWidget(self._build_console_panel())
+        root.addLayout(cols, 1)
+
+        footer = QHBoxLayout()
+        footer.addWidget(_btn("上一步", self, on_click=self.prevRequested.emit)); footer.addStretch(1)
+        footer.addWidget(_btn("下一步：机器码与License", self, "primary", self.nextRequested.emit))
+        root.addLayout(footer)
+
+    def _build_left_scroll(self) -> QScrollArea:
+        scroll = QScrollArea(self); scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        host = QWidget(scroll); col = QVBoxLayout(host); col.setContentsMargins(0, 0, 4, 0); col.setSpacing(10)
+
+        self._hint_banner = _lbl("", host); self._hint_banner.setWordWrap(True); self._hint_banner.hide()
+        self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", ""); col.addWidget(self._hint_banner)
+
+        ca, la, self._lbl_image_badge = _card(host, "A. 镜像管理 (.tar / .tar.gz)", "检测中...", "font-size: 11px; color: #9ca3af;")
+        pr = QHBoxLayout()
+        self.btn_pick_file = _btn("选择电脑镜像文件 (.tar/.tar.gz)", ca, on_click=self.pick_image_file)
+        self.lbl_picked_file = _lbl("尚未选择文件", ca)
+        self.btn_start_upload = _btn("开始上传", ca, "primary", self.start_image_upload); self.btn_start_upload.setEnabled(False)
+        self.btn_cancel_upload = _btn("取消上传", ca, "danger", self.cancel_image_upload); self.btn_cancel_upload.hide()
+        for w, st in ((self.btn_pick_file, 0), (self.lbl_picked_file, 1), (self.btn_start_upload, 0), (self.btn_cancel_upload, 0)): pr.addWidget(w, st)
+        la.addLayout(pr)
+
+        self.upload_wrap, self.lbl_upload_status, self.lbl_upload_pct, self.upload_bar = _progress_box(ca, "准备上传...", "#38bdf8")
+        ub = QHBoxLayout()
+        self.lbl_upload_detail = _lbl("0 MB / 0 MB", self.upload_wrap, "color: #64748b; font-size: 10px;")
+        self.lbl_upload_speed = _lbl("0.0 MB/s · 剩余 --", self.upload_wrap, "color: #64748b; font-size: 10px;")
+        ub.addWidget(self.lbl_upload_detail); ub.addStretch(1); ub.addWidget(self.lbl_upload_speed)
+        self.upload_wrap.layout().addLayout(ub); la.addWidget(self.upload_wrap)
+
+        lr = QHBoxLayout(); lr.addWidget(_lbl("板载路径:", ca))
+        self.remote_path_input = QLineEdit(_DEFAULT_REMOTE_TAR, ca); self.remote_path_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.btn_load_image = _btn("执行导入并启动", ca, "primary", self.start_docker_load)
+        lr.addWidget(self.remote_path_input, 1); lr.addWidget(self.btn_load_image); la.addLayout(lr)
+        self.load_wrap, self.lbl_load_stage, self.lbl_load_pct, self.load_bar = _progress_box(ca, "准备解压加载镜像...", "#00f0ff")
+        la.addWidget(self.load_wrap); col.addWidget(ca)
+
+        cb, lb, self.lbl_autostart_state = _card(host, "B. 机器人身份与自启配置", "未配置", "font-size: 11px; color: #fbbf24;")
+        hint_b = _lbl("填入本机物理编号（如 A、B、C、D），下位机将保存至持久化目录，并注入开机自启。", cb); hint_b.setWordWrap(True); lb.addWidget(hint_b)
+        ir = QHBoxLayout(); ir.addWidget(_lbl("机器人 ID:", cb, "color: #e5e7eb; font-size: 12px;"))
+        self.robot_id_input = QLineEdit("A", cb); self.robot_id_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.robot_id_input.setMaxLength(32); self.robot_id_input.setFixedWidth(120)
+        self.btn_write_id = _btn("写入 ID 并配置容器开机自启", cb, "primary", self.write_autostart_and_id)
+        ir.addWidget(self.robot_id_input); ir.addWidget(self.btn_write_id); ir.addStretch(1); lb.addLayout(ir)
+        cr = QHBoxLayout(); cr.setSpacing(6); cr.addWidget(_lbl("快捷编号:", cb))
+        self._id_chips = []
+        for val in _ROBOT_ID_CHIPS:
+            chip = _btn(val, cb, on_click=lambda _c=False, v=val: self.robot_id_input.setText(v))
+            chip.setStyleSheet("padding: 3px 9px; font-size: 11px; border-radius: 10px;")
+            self._id_chips.append(chip); cr.addWidget(chip)
+        cr.addStretch(1); lb.addLayout(cr); col.addWidget(cb); col.addStretch(1); scroll.setWidget(host); return scroll
+
+    def _build_console_panel(self) -> QFrame:
+        box = QFrame(self); box.setProperty("homeCard", True); box.setFixedWidth(320)
+        vl = QVBoxLayout(box); vl.setContentsMargins(10, 10, 10, 10); vl.setSpacing(8)
+        top = QHBoxLayout(); top.addWidget(_lbl("部署指令实时输出", box, "font-size: 12px; font-weight: 700; color: #f9fafb;")); top.addStretch(1)
+        top.addWidget(_btn("Copy", box, on_click=lambda: (copy_text_to_clipboard(self.console.toPlainText()), self._toast("日志已复制", "success"))))
+        top.addWidget(_btn("Clear", box, on_click=lambda: self.console.setPlainText("")))
+        self.console = QPlainTextEdit(box); self.console.setReadOnly(True); self.console.setMaximumBlockCount(400)
+        self.console.setStyleSheet("background: #050912; color: #34d399; border: 1px solid #1f2937; border-radius: 6px; font-family: Consolas, monospace; font-size: 11px;")
+        vl.addLayout(top); vl.addWidget(self.console, 1); return box
+
+    def _set_banner(self, border: str, bg: str, fg: str, text: str) -> None:
+        self._hint_banner.setStyleSheet(f"border: 1px solid {border}; background: {bg}; color: {fg}; border-radius: 6px; padding: 8px 10px; font-size: 12px;")
+        if text:
+            self._hint_banner.setText(text); self._hint_banner.show()
+
+    def _toast(self, msg: str, kind: str = "info") -> None:
+        if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
+
+    def _append_log(self, text: str) -> None:
+        if not self._closing: self.console.appendPlainText(text)
+
+    def on_enter(self, auto_trigger: bool = True) -> None:
+        if auto_trigger: self.auto_check_step3()
+
+    def stop_timers(self) -> None:
+        self._upload_timer.stop(); self._load_ticker.stop()
+
+    def cleanup(self) -> None:
+        self._closing = True; self.stop_timers()
+
+    def auto_check_step3(self) -> None:
+        self._set_banner("#38bdf8", "rgba(56,189,248,25)", "#bae6fd", "正在核对板载镜像与 vsis_dancer 容器状态...")
+        run_in_background(list_images_op, on_done=self._on_images_listed)
+        run_in_background(get_container_status_op, on_done=self._on_container_checked)
+
+    def _on_images_listed(self, res: Any) -> None:
+        if not self._closing and isinstance(res, dict):
+            imgs = res.get("available_images") or res.get("images") or []
+            self._lbl_image_badge.setText(f"已检测到 {len(imgs)} 个镜像" if imgs else "未检测到可用镜像")
+
+    def _on_container_checked(self, res: Any) -> None:
+        if self._closing or not isinstance(res, dict): return
+        data = res.get("data") if isinstance(res.get("data"), dict) else res
+        if rid := str(data.get("robot_id") or "").strip(): self.robot_id_input.setText(rid)
+        self.lbl_autostart_state.setText("已配置" if (data.get("autostart_configured") or data.get("lower_autostart_configured")) else "未配置")
+        if data.get("is_container_running") or data.get("running"):
+            self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", "容器环境已就绪，请核对上方环境与镜像状态（如已有 vsis_dancer 镜像并处于运行中，可直接点击右下角进入下一步）。")
+        else:
+            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "未检测到运行中的 vsis_dancer 容器，正在尝试自动拉起；如未导入请先在下方导入镜像。")
+            self._append_log("未检测到运行中容器，正在后台核对并尝试拉起容器...")
+            run_in_background(ensure_autostart_and_start_op, on_done=self._on_autostart_healed)
+
+    def _on_autostart_healed(self, res: Any) -> None:
+        if self._closing or not isinstance(res, dict): return
+        self._append_log(f"容器自启自检结果: {res.get('msg') or ('成功' if res.get('success') else '待导入镜像')}")
+        if res.get("success"):
+            self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", "容器环境已就绪，请核对下方环境与镜像状态。"); self.statusChanged.emit()
+
+    def pick_image_file(self) -> None:
+        res = pick_local_file_qt(self, "选择机器人 Docker 镜像文件 (.tar / .tar.gz)", "Docker Image (*.tar.gz *.tar *.gz *.tgz);;All (*.*)")
+        if res.get("success"):
+            self._selected_local_path = str(res.get("file_path") or "")
+            self.lbl_picked_file.setText(f"{res.get('filename') or self._selected_local_path} ({res.get('size_gb') or 0} GB)")
+            self.btn_start_upload.setEnabled(bool(self._selected_local_path))
+
+    def start_image_upload(self) -> None:
+        if not self._selected_local_path: self._toast("请先选择镜像文件", "warning"); return
+        self._load_triggered_on_done = False; self.btn_start_upload.setEnabled(False); self.btn_cancel_upload.show(); self.upload_wrap.show()
+        self.lbl_upload_status.setText("正在准备 SFTP 上传..."); self.lbl_upload_pct.setText("0%"); self.upload_bar.setValue(0); self._upload_timer.start()
+        remote = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
+        run_in_background(lambda: upload_image_sftp_op(self._selected_local_path, remote), on_done=self._on_upload_done, on_error=lambda e: self._on_upload_done({"success": False, "msg": str(e)}))
+
+    def _on_upload_done(self, res: Any) -> None:
+        if self._closing: return
+        self._upload_timer.stop(); self.btn_start_upload.setEnabled(True); self.btn_cancel_upload.hide()
+        if isinstance(res, dict) and res.get("success"):
+            if rp := str(res.get("remote_path") or "").strip(): self.remote_path_input.setText(rp)
+            self.upload_bar.setValue(100); self.lbl_upload_pct.setText("100%")
+            self.lbl_upload_status.setText("板载文件校验一致，跳过重传" if res.get("skipped") else "上传完成")
+            self._append_log("传输完成，正在自动触发 Docker Load 导入流程...")
+            if not self._load_triggered_on_done: self._load_triggered_on_done = True; self.start_docker_load()
+        else:
+            msg = (res.get("msg") if isinstance(res, dict) else None) or "上传失败"
+            self.lbl_upload_status.setText(msg); self._toast(msg, "error")
+
+    def cancel_image_upload(self) -> None:
+        self._upload_timer.stop(); self.btn_cancel_upload.hide(); self.btn_start_upload.setEnabled(True)
+        run_in_background(cancel_upload_op, on_done=lambda _r: self._append_log("已取消镜像上传"))
+
+    def _poll_upload_progress(self) -> None:
+        if not self._closing and not self._upload_poll_inflight:
+            self._upload_poll_inflight = True
+            run_in_background(get_upload_progress_op, on_done=self._on_upload_progress, on_error=lambda _e: setattr(self, "_upload_poll_inflight", False))
+
+    def _on_upload_progress(self, p: Any) -> None:
+        self._upload_poll_inflight = False
+        if self._closing or not isinstance(p, dict): return
+        pct = max(0, min(100, int(round(float(p.get("percent") or 0)))))
+        self.upload_bar.setValue(pct); self.lbl_upload_pct.setText(f"{pct}%")
+        eta = p.get("eta_seconds")
+        eta_str = f"{int(eta)}s" if isinstance(eta, (int, float)) and eta >= 0 else "--"
+        self.lbl_upload_detail.setText(f"{round((p.get('transferred_bytes') or 0) / 1048576, 1)} MB / {round((p.get('total_bytes') or 0) / 1048576, 1)} MB")
+        self.lbl_upload_speed.setText(f"{float(p.get('speed_mbps') or 0):.1f} MB/s · 剩余 {eta_str}")
+        if p.get("status") == "uploading": self.lbl_upload_status.setText(f"正在上传 {p.get('filename') or ''}...")
+
+    def _set_load_progress(self, pct: float, stage: Optional[str] = None) -> None:
+        self._load_pct = pct; val = int(pct); self.load_bar.setValue(val); self.lbl_load_pct.setText(f"{val}%")
+        if stage is not None: self.lbl_load_stage.setText(stage)
+
+    def start_docker_load(self) -> None:
+        rp = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
+        self.btn_load_image.setEnabled(False); self.load_wrap.show()
+        self._set_load_progress(5.0, "准备解压加载镜像..."); self._load_ticker.start()
+        self._active_load_task = run_load_image_stream_op(self._emitter, rp)
+
+    def _tick_load_progress(self) -> None:
+        if 20.0 <= self._load_pct < 91.5:
+            self._set_load_progress(min(91.5, self._load_pct + 0.6))
+
+    def parse_load_stage_line(self, line: str) -> None:
+        for tag, pct, msg in _LOAD_STAGES:
+            if tag in line:
+                self._set_load_progress(max(self._load_pct, pct), msg); break
+
+    def _on_stream_line(self, task_id: str, line: str, _is_err: bool) -> None:
+        if not self._closing and task_id == self._active_load_task:
+            self._append_log(line); self.parse_load_stage_line(line)
+
+    def _on_load_finished(self, task_id: str, ok: bool, msg: str) -> None:
+        if self._closing or task_id != self._active_load_task:
+            return
+        self._load_ticker.stop(); self.btn_load_image.setEnabled(True)
+        if ok:
+            self._set_load_progress(100.0, "镜像导入与容器启动完成")
+            self._toast("镜像导入并启动成功", "success"); self.auto_check_step3(); self.statusChanged.emit()
+        else:
+            self.lbl_load_stage.setText(f"导入失败: {msg or '请检查日志'}"); self._toast(msg or "镜像导入失败", "error")
+
+    def write_autostart_and_id(self) -> None:
+        ok_id, rid, err_msg = validate_robot_id(self.robot_id_input.text())
+        if not ok_id:
+            self._toast(err_msg or "Robot ID 格式不合法", "warning"); return
+        self.robot_id_input.setText(rid); self.btn_write_id.setEnabled(False)
+        self._append_log(f"正在写入机器人 ID [{rid}] 并配置开机自启...")
+        run_in_background(lambda: self._exec_write_and_restart(rid), on_done=self._on_write_done, on_error=lambda e: self._on_write_done({"success": False, "msg": str(e)}))
+
+    @staticmethod
+    def _exec_write_and_restart(rid: str) -> Dict[str, Any]:
+        res = config_autostart_op(robot_id=rid)
+        if not res.get("success"):
+            return res
+        rst = restart_container_op("vsis_g1"); notify_studio_fleet_updated()
+        return {"success": True, "rid": rid, "restart_ok": bool(rst.get("success")), "msg": rst.get("msg") or ""}
+
+    def _on_write_done(self, res: Any) -> None:
+        if self._closing:
+            return
+        self.btn_write_id.setEnabled(True)
+        if isinstance(res, dict) and res.get("success"):
+            rid = res.get("rid") or self.robot_id_input.text().strip()
+            self.lbl_autostart_state.setText(f"已配置 · ID={rid}")
+            self._append_log(f"Robot ID={rid} 写入并重启容器完成")
+            self._toast(f"Robot ID [{rid}] 自启配置成功", "success"); self.statusChanged.emit()
+        else:
+            self._toast((res.get("msg") if isinstance(res, dict) else None) or "写入失败", "error")

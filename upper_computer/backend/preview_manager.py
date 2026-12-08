@@ -63,8 +63,8 @@ class PreviewManager:
                 try:
                     with open(init_marker, "w", encoding="utf-8") as f:
                         f.write("initialized\n")
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"写入 preview 初始化标记失败: {e}")
             logger.info(f"PreviewManager 根目录已就绪: {self.preview_dir}")
         except Exception as e:
             logger.error(f"创建 preview 目录失败: {e}")

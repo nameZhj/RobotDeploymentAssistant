@@ -1,0 +1,200 @@
+# @file: src/ui/home/wizard_step2_precheck.py
+# @brief: Deployment Wizard Step 2 environment precheck grid with 900ms auto-advance and FixStreamModal repair hook.
+# @exports: WizardStep2Precheck
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from src.services.home_conn_ops import get_status_snapshot_op
+from src.services.home_deploy_ops import run_fix_docker_stream_op, run_fix_lora_stream_op, run_precheck_op
+from src.services.home_task_stream import QtTaskStreamEmitter
+from src.ui.common.async_task import run_in_background
+from src.ui.home.home_modals import FixStreamModal
+from src.ui.home.home_theme import copy_text_to_clipboard
+
+_BADGE_MAP = {
+    "ok": ("正常", "rgba(16,185,129,38)", "#34d399"),
+    "error": ("异常", "rgba(239,68,68,46)", "#f87171"),
+    "warning": ("关注", "rgba(245,158,11,46)", "#fbbf24"),
+    "info": ("可选", "rgba(56,189,248,41)", "#38bdf8"),
+}
+
+
+def _clear_grid(grid: QLayout) -> None:
+    while grid.count() > 0:
+        item = grid.takeAt(0)
+        if (w := item.widget()) is not None:
+            w.setParent(None)
+            w.deleteLater()
+
+
+class WizardStep2Precheck(QWidget):
+    """Step 2 pane mirroring #wizard-step-2 environment precheck grid."""
+
+    prevRequested = Signal()
+    nextRequested = Signal()
+    advanceToStepRequested = Signal(int, bool)
+
+    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._toast_mgr, self._closing = toast_mgr, False
+        self._fix_modal: Optional[FixStreamModal] = None
+        self._emitter = QtTaskStreamEmitter(self)
+        self._active_task_id: Optional[str] = None
+        self._emitter.taskFinished.connect(self._on_fix_finished)
+
+        root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(12)
+        card = QFrame(self); card.setProperty("homeCard", True)
+        cl = QVBoxLayout(card); cl.setContentsMargins(16, 14, 16, 14); cl.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        title = QLabel("环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        self.btn_recheck = QPushButton("重新检测", card); self.btn_recheck.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_recheck.clicked.connect(lambda: self.run_precheck(False))
+        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_recheck)
+        cl.addLayout(hdr)
+
+        scroll = QScrollArea(card); scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self._grid_host = QWidget(scroll)
+        self._grid = QGridLayout(self._grid_host); self._grid.setContentsMargins(0, 0, 0, 0); self._grid.setSpacing(10)
+        self._grid.addWidget(QLabel("正在检测环境指标...", self._grid_host), 0, 0)
+        scroll.setWidget(self._grid_host)
+        cl.addWidget(scroll, 1)
+        root.addWidget(card, 1)
+
+        footer = QHBoxLayout()
+        btn_prev = QPushButton("上一步", self); btn_prev.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_prev.clicked.connect(self.prevRequested.emit)
+        btn_next = QPushButton("下一步：镜像与自启配置", self); btn_next.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_next.setProperty("homeBtn", "primary"); btn_next.clicked.connect(self.nextRequested.emit)
+        footer.addWidget(btn_prev); footer.addStretch(1); footer.addWidget(btn_next)
+        root.addLayout(footer)
+
+    def _toast(self, msg: str, kind: str = "info") -> None:
+        if self._toast_mgr is not None:
+            self._toast_mgr.show_toast(msg, kind)
+
+    def on_enter(self, auto_trigger: bool = True) -> None:
+        self.run_precheck(auto_advance=auto_trigger)
+
+    def run_precheck(self, auto_advance: bool = True) -> None:
+        _clear_grid(self._grid)
+        lbl = QLabel("正在检测环境指标，请稍候...", self._grid_host)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
+        self._grid.addWidget(lbl, 0, 0, 1, 2)
+        run_in_background(
+            lambda: self._fetch_precheck_bundle(auto_advance),
+            busy_widgets=[self.btn_recheck],
+            on_done=lambda bundle: self._on_bundle_ready(bundle, auto_advance),
+            on_error=lambda err: self._show_precheck_err(f"预检异常: {err}"),
+        )
+
+    @staticmethod
+    def _fetch_precheck_bundle(auto_advance: bool) -> Dict[str, Any]:
+        st = get_status_snapshot_op()
+        net_conn = bool(st.get("connected") or st.get("ssh_connected"))
+        if auto_advance and net_conn:
+            return {"skip_to_step3": True, "net_connected": True}
+        return {"skip_to_step3": False, "net_connected": net_conn, "precheck": run_precheck_op()}
+
+    def _on_bundle_ready(self, bundle: Any, auto_advance: bool) -> None:
+        if self._closing or not isinstance(bundle, dict):
+            return
+        if bundle.get("skip_to_step3"):
+            self._toast("上位机与下位机网络已联通，跳过 LoRa 预检并进入下一步", "success")
+            return self.advanceToStepRequested.emit(3, True)
+        self.render_precheck_result(bundle.get("precheck"), bool(bundle.get("net_connected")), auto_advance)
+
+    def _show_precheck_err(self, msg: str) -> None:
+        if self._closing:
+            return
+        _clear_grid(self._grid)
+        lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
+        self._grid.addWidget(lbl, 0, 0, 1, 2)
+
+    def render_precheck_result(self, res: Any, net_connected: bool, auto_advance: bool = False) -> None:
+        if self._closing:
+            return
+        if not isinstance(res, dict) or not res.get("success") or not isinstance(res.get("data"), dict):
+            msg = res.get("msg") if isinstance(res, dict) else "未知错误"
+            return self._show_precheck_err(f"预检失败: {msg}")
+        data = res["data"]
+        items = data.get("items") or {}
+        _clear_grid(self._grid)
+        col_idx = 0
+        for key, item in items.items():
+            if (net_connected and key == "serial_ch341") or not isinstance(item, dict):
+                continue
+            card = self._build_item_card(key, item)
+            self._grid.addWidget(card, col_idx // 2, col_idx % 2)
+            col_idx += 1
+        if data.get("all_passed"):
+            if auto_advance:
+                self._toast("运行环境预检通过，进入镜像与自启配置...", "success")
+                QTimer.singleShot(900, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+        else:
+            self._toast("检测到部分环境指标异常，请处理后继续", "warning")
+
+    def _build_item_card(self, key: str, item: Dict[str, Any]) -> QFrame:
+        box = QFrame(self._grid_host)
+        box.setStyleSheet("QFrame { background: rgba(15,23,42,166); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }")
+        bl = QVBoxLayout(box); bl.setContentsMargins(12, 10, 12, 10); bl.setSpacing(5)
+        top = QHBoxLayout(); top.setSpacing(6)
+        name = str(item.get("name") or key)
+        nl = QLabel(name, box); nl.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc; background: transparent; border: none;")
+        top.addWidget(nl)
+        b_txt, b_bg, b_fg = _BADGE_MAP.get(str(item.get("status") or ""), _BADGE_MAP["ok"])
+        badge = QLabel(b_txt, box)
+        badge.setStyleSheet(f"background: {b_bg}; color: {b_fg}; border: none; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600;")
+        top.addWidget(badge); top.addStretch(1)
+
+        copy_txt = f"【{name}】状态: {item.get('status')}\n指标/版本: {item.get('version')}\n说明: {item.get('msg')}"
+        btn_cp = QPushButton("复制", box); btn_cp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_cp.setStyleSheet("padding: 2px 6px; font-size: 11px;")
+        btn_cp.clicked.connect(lambda _=False, t=copy_txt: copy_text_to_clipboard(t, self._toast_mgr, "指标信息已复制"))
+        top.addWidget(btn_cp)
+        if item.get("can_fix"):
+            btn_fix = QPushButton("修复", box); btn_fix.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_fix.setProperty("homeBtn", "primary")
+            btn_fix.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+            btn_fix.clicked.connect(lambda _=False, k=key: self.run_fix_item(k))
+            top.addWidget(btn_fix)
+        bl.addLayout(top)
+
+        ver = QLabel(str(item.get("version") or "无版本信息"), box)
+        ver.setWordWrap(True); ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ver.setStyleSheet("color: #00f0ff; font-family: Consolas, monospace; font-size: 12px; background: transparent; border: none;")
+        msg = QLabel(str(item.get("msg") or ""), box)
+        msg.setWordWrap(True); msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        msg.setStyleSheet("color: #9ca3af; font-size: 11.5px; background: transparent; border: none;")
+        bl.addWidget(ver); bl.addWidget(msg)
+        return box
+
+    def run_fix_item(self, key: str) -> None:
+        if key not in ("serial_ch341", "docker"):
+            return
+        if self._fix_modal is None:
+            self._fix_modal = FixStreamModal(self._toast_mgr, self)
+        title = "正在执行 LoRa 串口驱动与群控通信环境深度自愈修复" if key == "serial_ch341" else "正在自动修复 Docker 运行环境"
+        self._fix_modal.reset_for_task(title=title, status="正在初始化修复任务...")
+        fn = run_fix_lora_stream_op if key == "serial_ch341" else run_fix_docker_stream_op
+        self._active_task_id = fn(self._emitter)
+        self._fix_modal.bind_stream(self._emitter, task_id=self._active_task_id)
+        self._fix_modal.show(); self._fix_modal.raise_()
+
+    def _on_fix_finished(self, tid: str, ok: bool, _summary: str) -> None:
+        if self._closing or tid != self._active_task_id:
+            return
+        self._active_task_id = None
+        self.run_precheck(auto_advance=bool(ok))
+
+    def cleanup(self) -> None:
+        self._closing = True
+        if self._fix_modal is not None:
+            self._fix_modal.close()

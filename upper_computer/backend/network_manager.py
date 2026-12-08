@@ -1,3 +1,7 @@
+# @file: backend/network_manager.py
+# @brief: 局域网主机发现、自动回连守护与网段扫描管理
+# @exports: NetworkManager, network_manager
+
 import sys
 import socket
 import subprocess
@@ -25,6 +29,7 @@ class NetworkManager:
     """局域网扫描与 Windows 本机网卡直连配置、断网自动检测自愈连接管理"""
 
     def __init__(self):
+        self._state_lock = threading.RLock()
         self.scanning = False
         self.scan_progress = 0
         self.scan_results: List[Dict[str, Any]] = []
@@ -172,14 +177,14 @@ class NetworkManager:
                     "device_type": "G1/Go2 Robot" if is_robot_default else "HTTP Robot Node",
                     "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else "局域网活跃 HTTP 节点"
                 }
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"探测端口 {ip}:{port} 异常: {e}")
         finally:
             if sock:
                 try:
                     sock.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"关闭探测 socket 失败: {e}")
         return None
 
     def auto_detect_and_connect(self, force_configure_nic: bool = False, timeout: float = 2.0) -> Dict[str, Any]:
@@ -191,21 +196,23 @@ class NetworkManager:
         from backend.http_lower_bridge import http_lower_bridge
 
         now = time.time()
-        if now - self._last_attempt_time < 2.0:
-            return {
-                "success": False,
-                "connected": False,
-                "msg": f"正在等待探测冷却 ({int(2.0 - (now - self._last_attempt_time))}s)...",
-            }
-        self._last_attempt_time = now
-        self.auto_detecting = True
-        self.last_auto_check_time = now
-        self.last_auto_status_msg = "正在通过 HTTP 探测机器人..."
+        with self._state_lock:
+            if now - self._last_attempt_time < 2.0:
+                return {
+                    "success": False,
+                    "connected": False,
+                    "msg": f"正在等待探测冷却 ({int(2.0 - (now - self._last_attempt_time))}s)...",
+                }
+            self._last_attempt_time = now
+            self.auto_detecting = True
+            self.last_auto_check_time = now
+            self.last_auto_status_msg = "正在通过 HTTP 探测机器人..."
 
         try:
             online_ip, online_port, health = http_lower_bridge.find_online_http_endpoint()
             if health.get("online"):
-                self.last_auto_status_msg = f"HTTP 已连接 ({online_ip}:{online_port})"
+                with self._state_lock:
+                    self.last_auto_status_msg = f"HTTP 已连接 ({online_ip}:{online_port})"
                 return {
                     "success": True,
                     "connected": True,
@@ -230,7 +237,8 @@ class NetworkManager:
                 h = http_lower_bridge.check_health(ip, port=http_port)
                 if h.get("online"):
                     http_lower_bridge.active_robot_ip = ip
-                    self.last_auto_status_msg = f"HTTP 已连接 ({ip}:{http_port})"
+                    with self._state_lock:
+                        self.last_auto_status_msg = f"HTTP 已连接 ({ip}:{http_port})"
                     return {
                         "success": True,
                         "connected": True,
@@ -240,7 +248,8 @@ class NetworkManager:
                         "msg": f"HTTP 探测成功！已连接机器人 [{ip}:{http_port}]",
                     }
 
-            self.last_auto_status_msg = "未探测到在线 HTTP 机器人"
+            with self._state_lock:
+                self.last_auto_status_msg = "未探测到在线 HTTP 机器人"
             return {
                 "success": False,
                 "connected": False,
@@ -248,15 +257,19 @@ class NetworkManager:
                 "msg": f"未探测到下位机 HTTP (:{http_port}) 在线，请检查网络连接或下位机服务",
             }
         finally:
-            self.auto_detecting = False
+            with self._state_lock:
+                self.auto_detecting = False
 
     def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 8090) -> List[Dict[str, Any]]:
         """
         多线程并发扫描局域网网段 HTTP 端口 (默认 8090)
         """
-        self.scanning = True
-        self.scan_progress = 0
-        self.scan_results = []
+        with self._state_lock:
+            if self.scanning:
+                return list(self.scan_results)
+            self.scanning = True
+            self.scan_progress = 0
+            self.scan_results = []
 
         priority_ips = [
             f"{target_subnet}164",
@@ -277,31 +290,49 @@ class NetworkManager:
         total = len(all_ips)
         completed = 0
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=60) as executor:
-            future_to_ip = {executor.submit(self._check_ip_port, ip, port): ip for ip in all_ips}
-            for future in concurrent.futures.as_completed(future_to_ip):
-                completed += 1
-                self.scan_progress = int((completed / total) * 100)
-                try:
-                    res = future.result()
-                    if res:
-                        found_devices.append(res)
-                except Exception:
-                    pass
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=60) as executor:
+                future_to_ip = {executor.submit(self._check_ip_port, ip, port): ip for ip in all_ips}
+                for future in concurrent.futures.as_completed(future_to_ip):
+                    completed += 1
+                    with self._state_lock:
+                        self.scan_progress = int((completed / total) * 100)
+                    try:
+                        res = future.result()
+                        if res:
+                            found_devices.append(res)
+                    except Exception as e:
+                        logger.debug(f"网段扫描单节点任务异常: {e}")
 
-        found_devices.sort(key=lambda x: (not x.get("is_robot_default", False), x.get("ip") != WIRED_DEFAULT_ROBOT_IP, x.get("ip")))
-        self.scan_results = found_devices
-        self.scanning = False
-        self.scan_progress = 100
-        return found_devices
+            found_devices.sort(key=lambda x: (not x.get("is_robot_default", False), x.get("ip") != WIRED_DEFAULT_ROBOT_IP, x.get("ip")))
+            with self._state_lock:
+                self.scan_results = found_devices
+                self.scan_progress = 100
+            return found_devices
+        finally:
+            with self._state_lock:
+                self.scanning = False
+
+    def get_scan_snapshot(self) -> Dict[str, Any]:
+        """线程安全地读取当前网段扫描与自动探测状态快照。"""
+        with self._state_lock:
+            return {
+                "scanning": self.scanning,
+                "scan_progress": self.scan_progress,
+                "scan_results": list(self.scan_results),
+                "auto_detecting": self.auto_detecting,
+                "last_auto_status_msg": self.last_auto_status_msg,
+            }
 
     def pause_auto_reconnect(self, seconds: float = 12.0):
         """用户主动断开时，暂停后台自动重连指定的秒数"""
-        self._manual_disconnect_pause_until = time.time() + seconds
+        with self._state_lock:
+            self._manual_disconnect_pause_until = time.time() + seconds
 
     def start_background_daemon(self):
         """纯 HTTP 模式下不再启动后台 SSH 探测守护线程，保留方法以兼容旧调用。"""
-        self.auto_connect_enabled = False
+        with self._state_lock:
+            self.auto_connect_enabled = False
         return
 
     def stop_background_daemon(self):

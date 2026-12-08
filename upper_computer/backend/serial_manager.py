@@ -1,3 +1,7 @@
+# @file: backend/serial_manager.py
+# @brief: USB LoRa/串口通信管理、舞蹈动作列表异步解析与指令收发队列
+# @exports: parse_dance_map_yaml, merge_dance_groups, SerialManager, serial_manager
+
 import time
 import logging
 import threading
@@ -396,8 +400,8 @@ class SerialManager:
                 try:
                     self.ser.dtr = False
                     self.ser.rts = False
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"设置串口 DTR/RTS 失败: {e}")
 
                 self.current_port = target_port
                 self.current_baudrate = baudrate
@@ -439,8 +443,8 @@ class SerialManager:
             if self.ser is not None:
                 try:
                     self.ser.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"关闭旧串口失败: {e}")
                 self.ser = None
 
             try:
@@ -456,8 +460,8 @@ class SerialManager:
                 try:
                     self.ser.dtr = False
                     self.ser.rts = False
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"设置串口 DTR/RTS 失败: {e}")
 
                 self.current_port = port_name
                 self.current_baudrate = baudrate
@@ -504,8 +508,8 @@ class SerialManager:
                         self.ser.dtr = False
                     if self.ser.rts:
                         self.ser.rts = False
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"发送前重置 DTR/RTS 失败: {e}")
 
                 self.ser.write(packet)
                 self.ser.flush()
@@ -670,28 +674,18 @@ class SerialManager:
                         self.ser.write(b"ALL|STOP\n")
                         self.ser.flush()
                         time.sleep(0.1)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug(f"断开前发送 ALL|STOP 失败: {e}")
                 try:
                     self.ser.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"关闭串口失败: {e}")
 
             self.ser = None
             old_port = self.current_port
             self.current_port = ""
             self.current_description = ""
             return {"success": True, "msg": f"已断开串口连接 ({old_port})"}
-
-    def get_status(self) -> Dict[str, Any]:
-        """获取当前串口状态"""
-        is_conn = (self.ser is not None and self.ser.is_open)
-        return {
-            "connected": is_conn,
-            "port": self.current_port if is_conn else "",
-            "description": self.current_description if is_conn else "",
-            "baudrate": self.current_baudrate if is_conn else 9600
-        }
 
 
 serial_manager = SerialManager()

@@ -1,0 +1,216 @@
+# @file: src/services/home_conn_ops.py
+# @brief: In-process Python service ops for robot connection, fleet sync, CH341 driver checks, and Qt file pickers.
+# @exports: should_return_http_result, get_status_snapshot_op, connect_robot_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
+
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtWidgets import QFileDialog, QWidget
+
+from backend.deployment_core import deployment_core
+from backend.http_lower_bridge import http_lower_bridge
+from backend.network_manager import network_manager
+from backend.ssh_client import ssh_manager
+from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
+
+_logger = logging.getLogger(__name__)
+
+
+def should_return_http_result(http_res: Any) -> bool:
+    """Return True when HTTP bridge succeeded, received a real HTTP response, or SSH is disconnected."""
+    if not isinstance(http_res, dict):
+        return False
+    if http_res.get("ok"):
+        return True
+    if http_res.get("http_used"):
+        return int(http_res.get("status_code", 0) or 0) > 0 or not ssh_manager.is_connected()
+    return False
+
+
+def get_status_snapshot_op() -> Dict[str, Any]:
+    """Return navbar-compatible HTTP endpoint online status without SSH fallback."""
+    http_ip, http_port, http_info = http_lower_bridge.find_online_http_endpoint()
+    if http_info.get("online"):
+        return {
+            "connected": True,
+            "ssh_connected": False,
+            "transport": "WIFI_HTTP",
+            "host": http_ip,
+            "port": http_info.get("port", http_port),
+            "username": "http",
+            "latency_ms": http_info.get("latency_ms", -1.0),
+            "auto_detecting": False,
+            "auto_status_msg": f"Wi-Fi HTTP 在线 ({http_ip})",
+            "auto_connect_enabled": False,
+        }
+    return {
+        "connected": False,
+        "ssh_connected": False,
+        "transport": "WIFI_HTTP",
+        "host": http_ip,
+        "port": http_port,
+        "username": "http",
+        "latency_ms": -1.0,
+        "auto_detecting": False,
+        "auto_status_msg": "等待机器人 HTTP (:8090) 上线",
+        "auto_connect_enabled": False,
+    }
+
+
+def connect_robot_op(host: str = "", port: int = 0) -> Dict[str, Any]:
+    """Connect directly to a robot's HTTP :8090 endpoint (mapping legacy port 22 to default HTTP)."""
+    clean_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
+    raw_port = int(port or 0)
+    use_port = http_lower_bridge.default_port if raw_port in (0, 22) else raw_port
+    health = http_lower_bridge.check_health(clean_host, port=use_port)
+    if health.get("online"):
+        http_lower_bridge.active_robot_ip = clean_host
+        return {
+            "success": True,
+            "connected": True,
+            "transport": "WIFI_HTTP",
+            "host": clean_host,
+            "port": use_port,
+            "msg": f"HTTP 直连成功 ({clean_host}:{use_port})",
+        }
+    return {
+        "success": False,
+        "connected": False,
+        "transport": "WIFI_HTTP",
+        "host": clean_host,
+        "port": use_port,
+        "msg": health.get("msg") or f"无法连接下位机 HTTP ({clean_host}:{use_port})",
+    }
+
+
+def disconnect_robot_op() -> Dict[str, Any]:
+    """Pause auto-reconnect window in HTTP mode."""
+    network_manager.pause_auto_reconnect(15.0)
+    return {"success": True, "msg": "纯 HTTP 模式无需断开 SSH 连接"}
+
+
+def run_startup_check_op(robot_ip: str = "") -> Dict[str, Any]:
+    """Run startup readiness inspection over HTTP :8090."""
+    if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
+        http_res = http_lower_bridge.startup_check(robot_ip=robot_ip)
+        if http_res.get("connected"):
+            return http_res
+    return {
+        "ok": True,
+        "connected": False,
+        "http_used": True,
+        "transport": "WIFI_HTTP",
+        "host": http_lower_bridge.active_robot_ip,
+        "port": http_lower_bridge.default_port,
+        "username": "http",
+        "latency_ms": -1.0,
+        "has_license": False,
+        "license_valid": False,
+        "is_container_running": False,
+        "is_ctrl_running": False,
+        "auto_detecting": False,
+        "auto_status_msg": "等待机器人 HTTP (:8090) 上线",
+    }
+
+
+def get_fleet_snapshot_op() -> Dict[str, Any]:
+    """Read unified fleet list, identity conflicts, and mapping selection state."""
+    from src.network.fleet_selection_store import get_fleet_selection_store
+
+    store = get_fleet_selection_store()
+    return {
+        **http_lower_bridge.get_fleet(),
+        "identity_conflicts": store.get_all_identity_conflicts(),
+        "mapping_robot_id": store.get_mapping_robot_id(),
+    }
+
+
+def save_fleet_op(robots: List[Dict[str, Any]], selected: List[str]) -> Dict[str, Any]:
+    """Persist fleet endpoints and active selection targets."""
+    return http_lower_bridge.save_fleet(robots, selected)
+
+
+def confirm_fleet_identity_op(robot_id: str) -> Dict[str, Any]:
+    """Confirm robot identity rebind after IP drift detection."""
+    from src.network.fleet_selection_store import get_fleet_selection_store
+
+    rid = str(robot_id or "").strip().upper()
+    if not rid:
+        return {"ok": False, "success": False, "msg": "缺少 robot_id"}
+    return get_fleet_selection_store().confirm_rebind_identity(rid)
+
+
+def get_receipts_op(limit: int = 200, robot_id: str = "", level: str = "") -> Dict[str, Any]:
+    """Return recent structured command receipts filtered by robot/level."""
+    from src.protocol.receipt_bus import get_receipt_bus
+
+    safe_limit = max(1, min(2000, int(limit or 200)))
+    rid = str(robot_id or "").strip().upper()
+    lvl = str(level or "").strip().upper()
+    return {"success": True, "receipts": get_receipt_bus().recent(limit=safe_limit, robot_id=rid, level=lvl)}
+
+
+def check_win_ch341_op() -> Dict[str, Any]:
+    """Check Windows host CH341 USB-serial driver installation state."""
+    return {"success": True, "data": deployment_core.check_windows_ch341()}
+
+
+def install_win_ch341_op() -> Dict[str, Any]:
+    """Launch embedded Windows CH341 driver installer with UAC elevation."""
+    return deployment_core.install_windows_ch341()
+
+
+def pick_local_file_qt(
+    parent: Optional[QWidget] = None,
+    title: str = "选择机器人 Docker 镜像文件 (.tar / .tar.gz)",
+    file_filter: str = "Docker Image (*.tar.gz *.tar *.gz *.tgz);;All (*.*)",
+) -> Dict[str, Any]:
+    """Open native Qt file chooser on the GUI thread without spawning PowerShell/Tkinter."""
+    try:
+        selected, _ = QFileDialog.getOpenFileName(parent, title, "", file_filter)
+        if selected and os.path.exists(selected):
+            norm_path = os.path.normpath(selected)
+            size_bytes = os.path.getsize(norm_path)
+            return {
+                "success": True,
+                "file_path": norm_path,
+                "filename": os.path.basename(norm_path),
+                "size_bytes": size_bytes,
+                "size_gb": round(size_bytes / (1024 * 1024 * 1024), 2),
+            }
+        return {"success": False, "msg": "已取消选择文件"}
+    except Exception as exc:
+        _logger.warning("Native file dialog failed: %s", exc)
+        return {"success": False, "msg": f"打开文件选择器失败: {exc}"}
+
+
+def pick_local_folder_qt(
+    parent: Optional[QWidget] = None,
+    title: str = "选择舞蹈动作文件夹",
+) -> Dict[str, Any]:
+    """Open native Qt directory chooser on the GUI thread and compute folder stats."""
+    try:
+        selected = QFileDialog.getExistingDirectory(parent, title)
+        if selected and os.path.isdir(selected):
+            norm_path = os.path.normpath(selected)
+            files_count = 0
+            total_size = 0
+            for root_dir, _, files in os.walk(norm_path):
+                for fname in files:
+                    total_size += os.path.getsize(os.path.join(root_dir, fname))
+                    files_count += 1
+            return {
+                "success": True,
+                "folder_path": norm_path,
+                "folder_name": os.path.basename(norm_path),
+                "files_count": files_count,
+                "size_bytes": total_size,
+                "size_mb": round(total_size / (1024 * 1024), 2),
+            }
+        return {"success": False, "msg": "已取消选择文件夹"}
+    except Exception as exc:
+        _logger.warning("Native folder dialog failed: %s", exc)
+        return {"success": False, "msg": f"打开文件夹选择器失败: {exc}"}

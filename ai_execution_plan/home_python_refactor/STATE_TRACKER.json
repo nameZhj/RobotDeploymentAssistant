@@ -6,7 +6,7 @@
       "step_id": "01",
       "title": "主题令牌、阻塞遮罩、Toast 过滤与通用控件原语",
       "doc_file": "STEP_01_THEME_AND_OVERLAY_PRIMITIVES.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/css/style.css",
         "upper_computer/web/js/api.js",
@@ -14,18 +14,19 @@
         "upper_computer/web/js/app.js"
       ],
       "target_modules": [
+        "upper_computer/src/ui/home/__init__.py",
         "upper_computer/src/ui/home/home_theme.py",
         "upper_computer/src/ui/home/home_overlays.py",
         "upper_computer/src/ui/home/home_console_strip.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed Step 01 with scoped QSS palette, 500ms blocking wait overlay, filtered toast stack, single-layer HelpBubbleIcon, hover-copy console strip, py_compile, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "02",
       "title": "进程内后端服务门面与异步流式任务总线",
       "doc_file": "STEP_02_BACKEND_SERVICE_FACADE_AND_STREAMING.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/app.py",
         "upper_computer/web/js/api.js"
@@ -33,17 +34,18 @@
       "target_modules": [
         "upper_computer/src/services/home_task_stream.py",
         "upper_computer/src/services/home_conn_ops.py",
+        "upper_computer/src/services/home_wifi_ops.py",
         "upper_computer/src/services/home_deploy_ops.py",
-        "upper_computer/src/services/home_wifi_ops.py"
+        "upper_computer/src/services/home_license_dance_ops.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed Step 02 in-process Python facades for connection/fleet/pickers, Wi-Fi/NIC ops, precheck/Docker/process ops, License/dance-folder-packaging/logs, and QtTaskStreamEmitter; py_compile & verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "03",
       "title": "后端服务线程安全加固与模块化卫生整理",
       "doc_file": "STEP_03_BACKEND_MODULAR_HYGIENE_REFACTOR.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/backend/g1_wifi_service.py",
         "upper_computer/backend/network_manager.py",
@@ -58,14 +60,14 @@
         "upper_computer/backend/serial_manager.py",
         "upper_computer/backend/ssh_client.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Removed duplicate unlocked SerialManager.get_status, removed import-time logging.basicConfig in ssh_client.py and guarded set_credentials, added RLock/Lock protection around shared state in g1_wifi_service, network_manager, and lora_wifi_tunnel plus snapshot accessors, replaced silent except Exception: pass with logger.debug across touched modules (incl. preview_manager/npz_service), added # @file headers; py_compile & verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "04",
       "title": "首页主框架 HomeMainWindow、导航栏与授权浮窗",
       "doc_file": "STEP_04_HOME_SHELL_AND_NAVBAR.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/index.html",
         "upper_computer/web/components/navbar.html",
@@ -76,32 +78,33 @@
         "upper_computer/src/ui/home/home_navbar.py",
         "upper_computer/src/ui/home/home_license_popover.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Copied app_icon.png to upper_computer/assets/app_icon.png, added resolve_home_asset to home_theme.py, implemented HomeNavbar (brand glow, fleet status badge, 4 action buttons in exact order), SettingsLicensePopover (330px Popup with 4-state License card & Ops Center button), HomeMainWindow (1320x860 / min 1050x720, 4s status timer, clean closeEvent, launch_studio_window bridge); py_compile, offscreen Qt check, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "05",
       "title": "顶部控制目标编队横幅、设备卡片与全局弹窗",
       "doc_file": "STEP_05_FLEET_BANNER_AND_ADD_ROBOT_MODAL.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/tab_robot_control.html",
         "upper_computer/web/components/modals.html",
         "upper_computer/web/js/robot_control.js"
       ],
       "target_modules": [
+        "upper_computer/src/ui/home/fleet_state_model.py",
         "upper_computer/src/ui/home/fleet_target_banner.py",
         "upper_computer/src/ui/home/fleet_robot_card.py",
         "upper_computer/src/ui/home/home_modals.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Extracted pure FleetStateModel (156L) and implemented FleetRobotCard (202L), FleetTargetBanner (285L with anti-race seq barrier, Ctrl+1..9/A shortcuts, 4s health polling & Studio sync), FixStreamModal (720px), HomeAddRobotModal (520px + chips + IPv4/ID validation), PassiveConfirmModal (440px); py_compile, offscreen Qt check, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "06",
       "title": "左栏基础姿态卡片、十字方向盘与双轨 5Hz 遥控绑定",
       "doc_file": "STEP_06_POSTURE_DPAD_5HZ_TELEOP.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/tab_robot_control.html",
         "upper_computer/web/js/robot_control.js"
@@ -110,14 +113,14 @@
         "upper_computer/src/ui/home/posture_motion_cards.py",
         "upper_computer/src/ui/home/home_teleop_binder.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Implemented PostureControlCard & MotionDpadCard (247L, 2x2 posture + 3x3 D-Pad 72x64 + Q/E turn + ClickFocus custom bar) and HomeTeleopBinder (224L, reusing UnifiedQtTeleopController, UnifiedTeleopKeyFilter, TeleopKeyController, dispatch_teleop_command, and dispatch_global_estop_all, plus mouse leave release & PASSIVE confirm modal); py_compile, offscreen Qt check, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "07",
       "title": "右栏动作库（共有交集/同步日志）与命令终端监视器",
       "doc_file": "STEP_07_DANCE_LIBRARY_AND_TERMINAL_MONITOR.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/tab_robot_control.html",
         "upper_computer/web/js/robot_control.js"
@@ -126,14 +129,14 @@
         "upper_computer/src/ui/home/dance_library_card.py",
         "upper_computer/src/ui/home/command_log_monitor.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Implemented DanceLibraryCard (287L, 200ms debounce, stale-request drop, FlowLayout purple buttons, compatibility [差异] tag, common intersection & empty hints), CommandLogMonitor (96L, 200-line 4-color cap with ConsoleCopyOverlay & clear), TWO_PHASE_EXEC_AT sync log in HomeTeleopBinder (227L), and assembled full 45:55 Home control workspace into HomeMainWindow (284L); py_compile, offscreen Qt check, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "08",
       "title": "一键部署向导外壳及 Step 1 连接发现、Step 2 环境预检",
       "doc_file": "STEP_08_WIZARD_SHELL_AND_STEPS_1_2.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/wizard_modal.html",
         "upper_computer/web/js/wizard.js"
@@ -143,14 +146,14 @@
         "upper_computer/src/ui/home/wizard_step1_connect.py",
         "upper_computer/src/ui/home/wizard_step2_precheck.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Implemented 5-step DeploymentWizardModal (207L, 5 clickable nodes, already-ready green banner, next_step auto-skip Step 2 when connected), WizardStep1Connect (270L, manual params, explicit-only static 192.168.123.200 / DHCP, non-mutating auto-probe, LAN scan with per-device connect button), and WizardStep2Precheck (200L, 2-col precheck cards, net-connected serial_ch341 hiding, 900ms auto-advance, FixStreamModal streaming); py_compile, offscreen Qt check, and verify_deep_closure [CLOSURE OK]."
     },
     {
       "step_id": "09",
       "title": "一键部署向导 Step 3 镜像自启、Step 4 授权与 Step 5 就绪",
       "doc_file": "STEP_09_WIZARD_STEPS_3_4_5.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/wizard_modal.html",
         "upper_computer/web/js/wizard.js"
@@ -160,14 +163,14 @@
         "upper_computer/src/ui/home/wizard_step4_license.py",
         "upper_computer/src/ui/home/wizard_step5_ready.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed Step 3 image/SFTP/5-stage docker load/Robot ID autostart, Step 4 Machine ID/.json license auto-verify & auto-deploy + 1000ms auto-advance, Step 5 ready card, wizard_modal wiring, and HomeMainWindow.open_wizard wiring."
     },
     {
       "step_id": "10",
       "title": "运维与调试中心 7 页签框架及设备管理、License、环境预检页签",
       "doc_file": "STEP_10_OPS_MODAL_SHELL_AND_ROBOTS_PRECHECK_LICENSE.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/ops_modal.html",
         "upper_computer/web/components/ops_tabs/tab_robots.html",
@@ -182,14 +185,14 @@
         "upper_computer/src/ui/home/ops_tab_license.py",
         "upper_computer/src/ui/home/ops_tab_precheck.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed 7-tab OpsCenterModal shell with tab aliases, OpsTabRobots (4-col add/edit form, quick chips, LAN scan, probe, 5-col table), OpsTabLicense (preview + manual deploy), OpsTabPrecheck (2-col grid + conditional CH341 SSH fix), HomeMainWindow integration, and fleet edit support."
     },
     {
       "step_id": "11",
       "title": "运维中心「网络管理」页签与 5G 优先 Wi-Fi 列表",
       "doc_file": "STEP_11_OPS_TAB_NETWORK_PROVISIONING.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/ops_tabs/tab_network.html",
         "upper_computer/web/js/tab_panels.js"
@@ -198,14 +201,14 @@
         "upper_computer/src/ui/home/ops_tab_network.py",
         "upper_computer/src/ui/home/ops_wifi_ap_list.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed OpsWifiApList (5G-priority tags, keyword filter, AP selection) and OpsTabNetwork (3-transport banner, PC NIC/CH341 drawer with 4s auto-recheck, Wi-Fi connect/IPv4 config with eth0 & 192.168.123.x guards, fleet binding, wired readonly strip, ExpandableConsoleStrip), mounted in OpsCenterModal."
     },
     {
       "step_id": "12",
       "title": "运维中心「舞蹈与镜像管理」页签（热更新与容器管理）",
       "doc_file": "STEP_12_OPS_TAB_IMAGE_AND_DANCE_HOT_UPDATE.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/ops_tabs/tab_image.html",
         "upper_computer/web/components/ops_tabs/tab_dance_update.html",
@@ -217,8 +220,8 @@
         "upper_computer/src/ui/home/ops_dance_hot_update_card.py",
         "upper_computer/src/ui/home/ops_docker_cards.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed OpsDanceHotUpdateCard (folder/zip drop & browse, streaming deploy + home dance refresh), OpsDockerCards & OpsDockerContainerCard (5-state process badges, SFTP 5-fail circuit breaker, 800ms docker load ticker, vsis_dancer-first image sorting, Robot ID autostart & vsis_g1 restart), OpsTabImage (4s active-only poll + ExpandableConsoleStrip), OpsCenterModal & HomeMainWindow integration."
     },
     {
       "step_id": "13",

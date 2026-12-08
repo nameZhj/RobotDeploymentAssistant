@@ -1,0 +1,272 @@
+# @file: src/ui/home/wizard_step1_connect.py
+# @brief: Deployment Wizard Step 1 page for robot connection params, PC Ethernet NIC direct config, and LAN device scan.
+# @exports: WizardStep1Connect
+
+from __future__ import annotations
+
+import html
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+)
+
+from backend.ssh_client import ssh_manager
+from src.services.home_conn_ops import connect_robot_op, get_status_snapshot_op
+from src.services.home_wifi_ops import (
+    auto_connect_op, configure_nic_static_op, list_interfaces_op, restore_nic_dhcp_op, scan_network_op,
+)
+from src.ui.common.async_task import run_in_background
+
+
+def _clear_layout(lay: QLayout) -> None:
+    while lay.count() > 0:
+        item = lay.takeAt(0)
+        if (w := item.widget()) is not None:
+            w.setParent(None); w.deleteLater()
+
+
+def _mk_btn(parent: QWidget, text: str, slot: Any, tip: str = "", home_btn: str = "", css: str = "") -> QPushButton:
+    btn = QPushButton(text, parent)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    if tip: btn.setToolTip(tip)
+    if home_btn: btn.setProperty("homeBtn", home_btn)
+    if css: btn.setStyleSheet(css)
+    btn.clicked.connect(slot)
+    return btn
+
+
+def _mk_edit(parent: QWidget, text: str = "", ph: str = "", pw: bool = False) -> QLineEdit:
+    ed = QLineEdit(text, parent); ed.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+    if ph: ed.setPlaceholderText(ph)
+    if pw: ed.setEchoMode(QLineEdit.EchoMode.Password)
+    return ed
+
+
+class WizardStep1Connect(QWidget):
+    """Step 1 pane mirroring #wizard-step-1 in wizard_modal.html."""
+
+    nextRequested, advanceToStepRequested, statusChanged = Signal(), Signal(int, bool), Signal()
+
+    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._toast_mgr, self._closing = toast_mgr, False
+        self._cached_nics: List[Dict[str, Any]] = []
+        root = QHBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(14)
+
+        left = QFrame(self); left.setProperty("homeCard", True)
+        ll = QVBoxLayout(left); ll.setContentsMargins(16, 14, 16, 14); ll.setSpacing(10)
+        lh = QHBoxLayout(); lh.addWidget(QLabel("机器人连接参数", left)); lh.addStretch(1)
+        b_seg = QLabel("宇树标准网段", left); b_seg.setProperty("homeBadge", True); lh.addWidget(b_seg); ll.addLayout(lh)
+
+        ll.addWidget(QLabel("机器人 IP 地址", left))
+        self.host_input = _mk_edit(left, "192.168.123.164"); ll.addWidget(self.host_input)
+
+        row_pu = QHBoxLayout(); row_pu.setSpacing(10)
+        c_p = QVBoxLayout(); c_p.setSpacing(4); c_p.addWidget(QLabel("SSH 端口", left))
+        self.port_spin = QSpinBox(left); self.port_spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.port_spin.setRange(1, 65535); self.port_spin.setValue(22)
+        if (le := self.port_spin.lineEdit()) is not None: le.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        c_p.addWidget(self.port_spin)
+        c_u = QVBoxLayout(); c_u.setSpacing(4); c_u.addWidget(QLabel("用户名", left))
+        self.user_input = _mk_edit(left, "", "SSH 用户名"); c_u.addWidget(self.user_input)
+        row_pu.addLayout(c_p, 1); row_pu.addLayout(c_u, 1); ll.addLayout(row_pu)
+
+        ll.addWidget(QLabel("SSH 密码", left))
+        self.pass_input = _mk_edit(left, "", "SSH 密码", pw=True); ll.addWidget(self.pass_input); ll.addStretch(1)
+        lb = QHBoxLayout(); lb.setSpacing(10)
+        self._btn_connect = _mk_btn(left, "连接机器人", self.connect_manual, home_btn="primary")
+        lb.addWidget(self._btn_connect, 1); lb.addWidget(_mk_btn(left, "下一步", self.nextRequested.emit)); ll.addLayout(lb)
+
+        right = QFrame(self); right.setProperty("homeCard", True)
+        rl = QVBoxLayout(right); rl.setContentsMargins(16, 14, 16, 14); rl.setSpacing(10)
+        rh = QHBoxLayout(); rh.addWidget(QLabel("本机网卡直连与自愈", right)); rh.addStretch(1)
+        b_gd = QLabel("常驻守护中", right); b_gd.setStyleSheet("background: rgba(16,185,129,51); color: #10b981; border-radius: 10px; padding: 2px 8px; font-size: 12px;")
+        rh.addWidget(b_gd); rl.addLayout(rh)
+
+        nic_box = QFrame(right); nic_box.setStyleSheet("QFrame { background: rgba(15,23,42,140); border: 1px solid rgba(56,189,248,51); border-radius: 8px; }")
+        nl = QVBoxLayout(nic_box); nl.setContentsMargins(12, 10, 12, 10); nl.setSpacing(8)
+        nh = QHBoxLayout(); nh.addWidget(QLabel("电脑以太网卡 (网线直连口)", nic_box)); nh.addStretch(1)
+        nh.addWidget(_mk_btn(nic_box, "刷新", self.refresh_interfaces, "刷新网卡列表", css="padding: 2px 8px; font-size: 11px;"))
+        nh.addWidget(_mk_btn(nic_box, "恢复 DHCP", self.restore_nic_dhcp, "将选中的以太网卡恢复为自动获取 IP", css="padding: 2px 8px; font-size: 11px;"))
+        nl.addLayout(nh)
+
+        self.nic_combo = QComboBox(nic_box); self.nic_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.nic_combo.addItem("正在检测本地网卡...", ""); self.nic_combo.currentIndexChanged.connect(self._on_nic_selected); nl.addWidget(self.nic_combo)
+        self.nic_badge = QLabel("正在读取网卡 IP 状态...", nic_box); self.nic_badge.setWordWrap(True)
+        self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(255,255,255,10); color: #9ca3af;")
+        nl.addWidget(self.nic_badge)
+
+        nb = QHBoxLayout(); nb.setSpacing(8)
+        self._btn_static = _mk_btn(
+            nic_box, "设为 192.168.123.200", self.set_selected_nic_static, "仅修改本机选中的有线以太网卡为 192.168.123.200",
+            css="QPushButton { background: rgba(245,158,11,41); border: 1px solid rgba(251,191,36,140); color: #fcd34d; font-size: 12px; font-weight: 700; }",
+        )
+        self._btn_auto = _mk_btn(
+            nic_box, "探测并连接机器人", self.one_click_direct_connect,
+            css="QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0284c7,stop:1 #2563eb); border: none; color: #ffffff; font-size: 12px; font-weight: 700; }",
+        )
+        nb.addWidget(self._btn_static, 1); nb.addWidget(self._btn_auto, 1); nl.addLayout(nb); rl.addWidget(nic_box)
+
+        sh = QHBoxLayout(); sh.addWidget(QLabel("局域网设备扫描 (192.168.123.x)", right)); sh.addStretch(1)
+        self._btn_scan = _mk_btn(right, "全网扫描", self.run_network_scan, home_btn="primary", css="padding: 3px 10px; font-size: 12px;")
+        sh.addWidget(self._btn_scan); rl.addLayout(sh)
+
+        scroll = QScrollArea(right); scroll.setWidgetResizable(True); scroll.setMinimumHeight(92); scroll.setMaximumHeight(130)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self._scan_host = QWidget(scroll)
+        self._scan_lay = QVBoxLayout(self._scan_host); self._scan_lay.setContentsMargins(0, 0, 0, 0); self._scan_lay.setSpacing(6)
+        self._scan_lay.addWidget(QLabel("点击扫描当前网段设备", self._scan_host))
+        scroll.setWidget(self._scan_host); rl.addWidget(scroll)
+        root.addWidget(left, 1); root.addWidget(right, 1)
+
+    def _toast(self, msg: str, kind: str = "info") -> None:
+        if self._toast_mgr is not None:
+            self._toast_mgr.show_toast(msg, kind)
+
+    def on_enter(self, auto_trigger: bool = True) -> None:
+        self.refresh_interfaces()
+        if auto_trigger:
+            run_in_background(get_status_snapshot_op, on_done=self._on_auto_status)
+
+    def _on_auto_status(self, st: Any) -> None:
+        if self._closing:
+            return
+        if isinstance(st, dict) and (st.get("connected") or st.get("ssh_connected")):
+            ep = f"{st.get('host') or '192.168.123.164'}:{st.get('port') or 8090}"
+            self._toast(f"网络已联通 ({ep})，直接进入镜像与自启配置", "success")
+            return QTimer.singleShot(400, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+        run_in_background(lambda: auto_connect_op(force_nic=False), on_done=self._on_auto_probe_done)
+
+    def _on_auto_probe_done(self, res: Any) -> None:
+        if not self._closing and isinstance(res, dict) and res.get("connected"):
+            self._toast(res.get("msg") or "已自动连接机器人，进入镜像与自启配置", "success")
+            self.statusChanged.emit()
+            QTimer.singleShot(400, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+
+    def connect_manual(self) -> None:
+        host, port = self.host_input.text().strip(), int(self.port_spin.value())
+        user, pwd = self.user_input.text().strip(), self.pass_input.text()
+        if user and pwd:
+            ssh_manager.set_credentials(host=host, port=port, username=user, password=pwd)
+        run_in_background(
+            lambda: connect_robot_op(host=host, port=port), busy_widgets=[self._btn_connect],
+            on_done=lambda r: (None if (self._closing or not isinstance(r, dict)) else (self._toast(r.get("msg") or ("连接成功" if r.get("success") else "连接失败"), "success" if r.get("success") else "error"), self.statusChanged.emit())),
+            on_error=lambda e: self._toast(f"连接异常: {e}", "error"),
+        )
+
+    def refresh_interfaces(self) -> None:
+        run_in_background(list_interfaces_op, on_done=self._on_nics_loaded)
+
+    def _on_nics_loaded(self, res: Any) -> None:
+        if self._closing or not isinstance(res, dict):
+            return
+        self._cached_nics = [n for n in (res.get("interfaces") or []) if isinstance(n, dict) and not n.get("is_loopback")]
+        self.nic_combo.blockSignals(True); self.nic_combo.clear()
+        if not self._cached_nics:
+            self.nic_combo.addItem("未找到可用网卡", ""); self.nic_combo.blockSignals(False)
+            return self._update_nic_badge(None)
+        pick_idx = next((i for i, n in enumerate(self._cached_nics) if n.get("is_robot_subnet")), None)
+        if pick_idx is None:
+            pick_idx = next((i for i, n in enumerate(self._cached_nics) if "以太网" in str(n.get("name") or "").lower() or "ethernet" in str(n.get("name") or "").lower()), 0)
+        for n in self._cached_nics:
+            self.nic_combo.addItem(f"{n.get('name', '')} ({n.get('ip') or '未分配IP'} / {'已连线' if n.get('is_up') else '未插网线'})", n.get("name", ""))
+        self.nic_combo.setCurrentIndex(pick_idx); self.nic_combo.blockSignals(False); self._on_nic_selected()
+
+    def _on_nic_selected(self) -> None:
+        name = self.nic_combo.currentData()
+        self._update_nic_badge(next((n for n in self._cached_nics if n.get("name") == name), None))
+
+    def _update_nic_badge(self, nic: Optional[Dict[str, Any]]) -> None:
+        if not nic:
+            self.nic_badge.setText("未检测到网卡信息")
+            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(255,255,255,10); color: #6b7280;")
+        elif nic.get("is_robot_subnet"):
+            self.nic_badge.setText(f"网卡就绪：处于机器人同网段 ({nic.get('ip') or ''})")
+            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(16,185,129,31); border: 1px solid rgba(16,185,129,76); color: #10b981; font-weight: 600;")
+        else:
+            self.nic_badge.setText(f"当前 IP: {nic.get('ip') or '未分配 IP'}（未处于 192.168.123.x 网段，点击下方按钮设为同网段并连接）")
+            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(245,158,11,31); border: 1px solid rgba(245,158,11,76); color: #f59e0b; font-weight: 600;")
+
+    def set_selected_nic_static(self) -> None:
+        nic_name = str(self.nic_combo.currentData() or "")
+        if not nic_name:
+            return self._toast("请先选择本机以太网卡", "warning")
+        run_in_background(
+            lambda: configure_nic_static_op(nic_name, "192.168.123.200"), busy_widgets=[self._btn_static],
+            on_done=lambda r: self._on_static_done(nic_name, r), on_error=lambda e: self._toast(f"配置本机网卡异常: {e}", "error"),
+        )
+
+    def _on_static_done(self, nic_name: str, res: Any) -> None:
+        if self._closing:
+            return
+        if isinstance(res, dict) and res.get("success"):
+            self.refresh_interfaces()
+            self.nic_badge.setText(f"网卡 [{html.escape(nic_name)}] 已设为 192.168.123.200")
+            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(16,185,129,31); color: #34d399; font-weight: 600;")
+        else:
+            self._toast((res.get("msg") if isinstance(res, dict) else "") or "设置本机网卡 IP 失败（可能需要管理员权限）", "error")
+
+    def restore_nic_dhcp(self) -> None:
+        nic_name = str(self.nic_combo.currentData() or "")
+        if not nic_name:
+            return self._toast("请先选择需要恢复的网卡", "warning")
+        run_in_background(
+            lambda: restore_nic_dhcp_op(nic_name),
+            on_done=lambda r: (self._toast(r.get("msg", "已恢复 DHCP"), "success" if r.get("success") else "error"), QTimer.singleShot(1200, self.refresh_interfaces)),
+            on_error=lambda e: self._toast(f"恢复异常: {e}", "error"),
+        )
+
+    def one_click_direct_connect(self) -> None:
+        nic_name, target_ip = str(self.nic_combo.currentData() or ""), self.host_input.text().strip() or "192.168.123.164"
+        if nic_name or (target_ip and target_ip != "192.168.123.164"):
+            self._toast("提示：自动连接由后端自动探测网卡与目标 IP，手动指定的网卡/IP 不参与本次连接", "warning")
+        run_in_background(
+            lambda: auto_connect_op(force_nic=True), busy_widgets=[self._btn_auto],
+            button_labels={self._btn_auto: "正在配置网卡并探测连接..."},
+            on_done=self._on_one_click_done, on_error=lambda e: self._toast(f"一键直连异常: {e}", "error"),
+        )
+
+    def _on_one_click_done(self, res: Any) -> None:
+        if self._closing:
+            return
+        self.refresh_interfaces()
+        if isinstance(res, dict) and res.get("connected"):
+            self._toast(res.get("msg") or "成功连接至机器人", "success"); self.statusChanged.emit()
+            QTimer.singleShot(500, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+        else:
+            msg = str(res.get("msg") or "") if isinstance(res, dict) else ""
+            self._toast(msg or "未能探测到在线机器人，请检查网线连接与机器人电源", "error" if ("管理员" in msg or "权限" in msg) else "warning")
+
+    def run_network_scan(self) -> None:
+        _clear_layout(self._scan_lay)
+        lbl = QLabel("正在扫描局域网 (192.168.123.1~254) ...", self._scan_host); lbl.setStyleSheet("color: #00f0ff; font-size: 12px;")
+        self._scan_lay.addWidget(lbl)
+        run_in_background(
+            lambda: scan_network_op("192.168.123."), busy_widgets=[self._btn_scan],
+            on_done=lambda r: self.render_scan_results((r or {}).get("devices") if isinstance(r, dict) else []),
+            on_error=lambda e: self.render_scan_results(None, error_msg=f"扫描失败: {e}"),
+        )
+
+    def render_scan_results(self, devices: Optional[List[Dict[str, Any]]], error_msg: str = "") -> None:
+        if self._closing:
+            return
+        _clear_layout(self._scan_lay)
+        if error_msg or not devices:
+            txt = error_msg or "未发现活跃设备。请确认网线已连接、电脑网卡已配置为 192.168.123.x 网段且机器人已开机。"
+            lbl = QLabel(txt, self._scan_host); lbl.setWordWrap(True)
+            lbl.setStyleSheet(f"color: {'#f87171' if error_msg else '#fbbf24'}; font-size: 12px;")
+            return self._scan_lay.addWidget(lbl)
+        for dev in devices:
+            ip, port = str(dev.get("ip") or ""), int(dev.get("port") or 8090)
+            row = QFrame(self._scan_host); row.setProperty("homeCard", True); rl = QHBoxLayout(row); rl.setContentsMargins(10, 8, 10, 8)
+            info = QVBoxLayout(); info.setSpacing(2)
+            t = QLabel(f"{ip}:{port}", row); t.setStyleSheet("font-family: Consolas, monospace; font-weight: 700; color: #ffffff;")
+            d = QLabel(f"{dev.get('device_type', '')} - {dev.get('default_hint', '')}", row); d.setStyleSheet("font-size: 11px; color: #9ca3af;")
+            info.addWidget(t); info.addWidget(d); rl.addLayout(info, 1)
+            rl.addWidget(_mk_btn(row, "连接此设备", lambda _=False, h=ip, p=port: (self.host_input.setText(h), self.port_spin.setValue(int(p)), self.connect_manual()), home_btn="primary", css="padding: 4px 10px; font-size: 12px;"))
+            self._scan_lay.addWidget(row)
+
+    def cleanup(self) -> None:
+        self._closing = True

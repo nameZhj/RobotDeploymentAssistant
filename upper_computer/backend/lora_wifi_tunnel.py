@@ -1,21 +1,24 @@
-"""
-@file: backend/lora_wifi_tunnel.py
-@brief: Dedicated LoRa wireless provisioning tunnel implementing docs/g1_wifi_setup(1).py ProxyCommand & LoRa serial Wi-Fi frames.
-@exports: LORA_SSH_ALGORITHMS, LoraWifiTunnel, lora_wifi_tunnel
-"""
+# @file: backend/lora_wifi_tunnel.py
+# @brief: Dedicated LoRa wireless provisioning tunnel implementing docs/g1_wifi_setup(1).py ProxyCommand & LoRa serial Wi-Fi frames.
+# @exports: LORA_SSH_ALGORITHMS, LoraWifiTunnel, lora_wifi_tunnel
+
 from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
 from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
+
+logger = logging.getLogger("LoraWifiTunnel")
 
 LORA_SSH_ALGORITHMS = (
     "KexAlgorithms=curve25519-sha256",
@@ -54,6 +57,7 @@ class LoraWifiTunnel:
         self.rto = rto
         self.retries = retries
         self.fast_link = fast_link
+        self._lock = threading.Lock()
         self.tx_history: List[str] = []
 
     def configure(
@@ -63,54 +67,68 @@ class LoraWifiTunnel:
         target_id: Optional[str] = None,
         target_ip: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if serial_port:
-            self.serial_port = serial_port.strip()
-        if baudrate:
-            self.baudrate = int(baudrate)
-        if target_id:
-            self.target_id = target_id.strip().upper() or "A"
-        if target_ip:
-            self.target_ip = target_ip.strip()
-        return {
-            "ok": True,
-            "transport": "LoRa",
-            "serial_port": self.serial_port,
-            "baudrate": self.baudrate,
-            "target_id": self.target_id,
-            "target_ip": self.target_ip,
-        }
+        with self._lock:
+            if serial_port:
+                self.serial_port = serial_port.strip()
+            if baudrate:
+                self.baudrate = int(baudrate)
+            if target_id:
+                self.target_id = target_id.strip().upper() or "A"
+            if target_ip:
+                self.target_ip = target_ip.strip()
+            return {
+                "ok": True,
+                "transport": "LoRa",
+                "serial_port": self.serial_port,
+                "baudrate": self.baudrate,
+                "target_id": self.target_id,
+                "target_ip": self.target_ip,
+            }
 
     def build_proxy_command(self, proxy_script_path: Optional[Path] = None) -> str:
         """Build OpenSSH ProxyCommand string matching docs/g1_wifi_setup(1).py."""
         script = proxy_script_path or (Path(__file__).resolve().parents[1] / "docs" / "lora_ssh_proxy.py")
+        with self._lock:
+            serial_port = self.serial_port
+            baudrate = self.baudrate
+            target_ip = self.target_ip
+            target_port = self.target_port
+            rto = self.rto
+            retries = self.retries
+            fast_link = self.fast_link
         argv = [
             sys.executable or "python",
             str(script),
-            "--serial-port", self.serial_port,
-            "--baud", str(self.baudrate),
-            "--target-ip", self.target_ip,
-            "--target-port", str(self.target_port),
-            "--rto", str(self.rto),
-            "--retries", str(self.retries),
-            "--fast-link" if self.fast_link else "--legacy-link",
+            "--serial-port", serial_port,
+            "--baud", str(baudrate),
+            "--target-ip", target_ip,
+            "--target-port", str(target_port),
+            "--rto", str(rto),
+            "--retries", str(retries),
+            "--fast-link" if fast_link else "--legacy-link",
         ]
         return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
     def build_lora_ssh_argv(self, remote_command: str, allocate_tty: bool = False) -> List[str]:
         """Build compact-KEX OpenSSH command line over LoRa ProxyCommand."""
+        proxy_cmd = self.build_proxy_command()
+        with self._lock:
+            target_port = self.target_port
+            ssh_user = self.ssh_user
+            target_ip = self.target_ip
         cmd = [
             "ssh",
             "-o", "TCPKeepAlive=yes",
             "-o", "ServerAliveInterval=30",
             "-o", "ServerAliveCountMax=6",
-            "-o", f"ProxyCommand={self.build_proxy_command()}",
+            "-o", f"ProxyCommand={proxy_cmd}",
             "-o", "Compression=yes",
-            "-p", str(self.target_port),
+            "-p", str(target_port),
         ]
         for alg in LORA_SSH_ALGORITHMS:
             cmd.extend(["-o", alg])
         cmd.append("-tt" if allocate_tty else "-T")
-        cmd.extend(["--", f"{self.ssh_user}@{self.target_ip}", remote_command])
+        cmd.extend(["--", f"{ssh_user}@{target_ip}", remote_command])
         return cmd
 
     def emit_lora_wifi_frame(self, command: str, *params: str, serial_mgr: Optional[Any] = None) -> Dict[str, Any]:
@@ -120,21 +138,24 @@ class LoraWifiTunnel:
             try:
                 from backend.serial_manager import serial_manager
                 sm = serial_manager
-            except Exception:
+            except Exception as e:
+                logger.debug(f"导入 serial_manager 失败: {e}")
                 sm = None
         clean_params = [str(p).strip() for p in params]
         while clean_params and clean_params[-1] == "":
             clean_params.pop()
         cmd_body = f"{command.strip().upper()}" + (f",{','.join(clean_params)}" if clean_params else "")
-        frame_str = f"{self.target_id}|{cmd_body}"
-        self.tx_history.append(frame_str)
-        if len(self.tx_history) > 100:
-            self.tx_history = self.tx_history[-50:]
+        with self._lock:
+            target_id = self.target_id
+            frame_str = f"{target_id}|{cmd_body}"
+            self.tx_history.append(frame_str)
+            if len(self.tx_history) > 100:
+                self.tx_history = self.tx_history[-50:]
 
         if sm is not None and hasattr(sm, "is_connected"):
             is_conn = sm.is_connected() if callable(sm.is_connected) else bool(sm.is_connected)
             if is_conn and hasattr(sm, "send_command"):
-                res = sm.send_command(self.target_id, cmd_body)
+                res = sm.send_command(target_id, cmd_body)
                 return {"sent_over_serial": bool(res.get("success")), "frame": frame_str, "serial_result": res}
         return {"sent_over_serial": False, "frame": frame_str}
 
@@ -186,8 +207,8 @@ class LoraWifiTunnel:
                         parsed = json.loads(parts[1])
                         if str(parsed.get("cmd", "")).upper() == want_cmd:
                             return {"ok": bool(parsed.get("ok")), "ack_received": True, "ack_data": parsed, **tx}
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug(f"解析 WIFI_ACK JSON 负载失败: {e}")
             time.sleep(0.08)
         return {"ok": False, "ack_received": False, "message": f"LoRa 串口已发送 {tx['frame']}，等待下位机 WIFI_ACK 超时", **tx}
 

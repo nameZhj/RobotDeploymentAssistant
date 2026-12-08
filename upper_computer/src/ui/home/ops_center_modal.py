@@ -1,0 +1,197 @@
+# @file: src/ui/home/ops_center_modal.py
+# @brief: 7-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch.
+# @exports: OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Tuple
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QCloseEvent, QGuiApplication
+from PySide6.QtWidgets import (
+    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from src.ui.home.home_theme import build_home_stylesheet
+from src.ui.home.ops_tab_image import OpsTabImage
+from src.ui.home.ops_tab_license import OpsTabLicense
+from src.ui.home.ops_tab_network import OpsTabNetwork
+from src.ui.home.ops_tab_precheck import OpsTabPrecheck
+from src.ui.home.ops_tab_robots import OpsTabRobots
+
+OPS_TABS: Tuple[Tuple[str, str], ...] = (
+    ("tab-robots", "机器人管理"),
+    ("tab-network", "网络管理"),
+    ("tab-license", "License 管理"),
+    ("tab-image", "舞蹈与镜像管理"),
+    ("tab-precheck", "环境预检"),
+    ("tab-logs", "实时日志与诊断"),
+    ("tab-tutorial", "使用教程与图解"),
+)
+
+OPS_TAB_ALIASES: Dict[str, str] = {
+    "tab-3d-player": "tab-network",
+    "tab-dance-update": "tab-image",
+}
+
+
+class OpsCenterModal(QDialog):
+    """独立运维与调试中心模态窗口，对应 #ops-modal。"""
+
+    licenseDeployed = Signal()
+    statusChanged = Signal()
+    danceUpdated = Signal()
+    tabChanged = Signal(str)
+
+    def __init__(
+        self,
+        fleet_banner: Optional[Any] = None,
+        toast_mgr: Optional[Any] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._fleet_banner, self._toast_mgr, self._closing = fleet_banner, toast_mgr, False
+        self.active_tab = "tab-robots"
+
+        self.setObjectName("OpsCenterModal")
+        self.setWindowTitle("VSISLAB 机器人运维与调试中心")
+        self.setModal(True)
+        self.setMinimumSize(960, 640)
+        self.setMaximumSize(1480, 960)
+        self.resize(1280, 820)
+        self.setStyleSheet(build_home_stylesheet())
+
+        root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(0)
+        root.addWidget(self._build_header())
+
+        body = QWidget(self); body_lay = QHBoxLayout(body); body_lay.setContentsMargins(0, 0, 0, 0); body_lay.setSpacing(0)
+        body_lay.addWidget(self._build_sidebar())
+
+        self.stack = QStackedWidget(body)
+        self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
+        self.tab_robots = OpsTabRobots(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_license = OpsTabLicense(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_image = OpsTabImage(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_precheck = OpsTabPrecheck(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_robots.fleetChanged.connect(self.statusChanged.emit)
+        self.tab_network.statusChanged.connect(self.statusChanged.emit)
+        self.tab_license.licenseDeployed.connect(self.licenseDeployed.emit)
+        self.tab_image.danceUpdated.connect(self.danceUpdated.emit)
+        self.tab_image.statusChanged.connect(self.statusChanged.emit)
+
+        self._tab_widgets: Dict[str, QWidget] = {
+            "tab-robots": self.tab_robots,
+            "tab-network": self.tab_network,
+            "tab-license": self.tab_license,
+            "tab-image": self.tab_image,
+            "tab-precheck": self.tab_precheck,
+        }
+        for key, label in OPS_TABS:
+            w = self._tab_widgets.get(key)
+            if w is None:
+                w = self._build_placeholder(key, label)
+                self._tab_widgets[key] = w
+            self.stack.addWidget(w)
+
+        stack_wrap = QWidget(body); swl = QVBoxLayout(stack_wrap); swl.setContentsMargins(16, 14, 16, 14); swl.addWidget(self.stack, 1)
+        body_lay.addWidget(stack_wrap, 1)
+        root.addWidget(body, 1)
+        self._update_nav_styles()
+
+    def _build_header(self) -> QFrame:
+        bar = QFrame(self)
+        bar.setStyleSheet("QFrame { background: #0f172a; border-bottom: 1px solid rgba(255,255,255,24); }")
+        hl = QHBoxLayout(bar); hl.setContentsMargins(18, 12, 18, 12)
+        title = QLabel("VSISLAB 机器人运维与调试中心", bar)
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb; border: none;")
+        btn_close = QPushButton("✕", bar); btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_close.setFixedSize(30, 30)
+        btn_close.setToolTip("关闭运维与调试中心 (Esc)")
+        btn_close.setStyleSheet("QPushButton { background: transparent; border: none; color: #9ca3af; font-size: 15px; border-radius: 6px; padding: 0; } QPushButton:hover { background: rgba(255,255,255,24); color: #ffffff; }")
+        btn_close.clicked.connect(self.close)
+        hl.addWidget(title); hl.addStretch(1); hl.addWidget(btn_close)
+        return bar
+
+    def _build_sidebar(self) -> QFrame:
+        nav = QFrame(self); nav.setFixedWidth(230)
+        nav.setStyleSheet("QFrame { background: #0f172a; border-right: 1px solid rgba(255,255,255,20); }")
+        vl = QVBoxLayout(nav); vl.setContentsMargins(12, 14, 12, 14); vl.setSpacing(6)
+        self._nav_buttons: List[Tuple[str, QPushButton]] = []
+        for key, label in OPS_TABS:
+            btn = QPushButton(label, nav); btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=key: self.switch_tab(k, True))
+            self._nav_buttons.append((key, btn)); vl.addWidget(btn)
+        vl.addStretch(1)
+        return nav
+
+    def _build_placeholder(self, key: str, label: str) -> QFrame:
+        ph = QFrame(self.stack); ph.setProperty("homeCard", True)
+        vl = QVBoxLayout(ph); vl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lb = QLabel(f"{label} ({key})", ph); lb.setStyleSheet("color: #94a3b8; font-size: 14px;")
+        vl.addWidget(lb); return ph
+
+    def _update_nav_styles(self) -> None:
+        for key, btn in self._nav_buttons:
+            if key == self.active_tab:
+                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 8px; background: rgba(0,210,255,41); border: 1px solid #00f0ff; color: #00f0ff; font-weight: 700; font-size: 13px; }"
+            else:
+                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: #9ca3af; font-weight: 500; font-size: 13px; } QPushButton:hover { background: rgba(255,255,255,14); color: #f8fafc; }"
+            btn.setStyleSheet(css)
+
+    @staticmethod
+    def resolve_tab_key(tab_key: str) -> str:
+        clean = str(tab_key or "tab-robots").strip()
+        resolved = OPS_TAB_ALIASES.get(clean, clean)
+        valid_keys = {k for k, _ in OPS_TABS}
+        return resolved if resolved in valid_keys else "tab-robots"
+
+    def set_tab_widget(self, tab_key: str, widget: QWidget) -> None:
+        """Replace a placeholder tab widget (used by Steps 11–13)."""
+        key = self.resolve_tab_key(tab_key)
+        old = self._tab_widgets.get(key)
+        if old is widget:
+            return
+        idx = self.stack.indexOf(old) if old is not None else -1
+        if old is not None:
+            self.stack.removeWidget(old); old.setParent(None); old.deleteLater()
+        self._tab_widgets[key] = widget
+        if idx >= 0: self.stack.insertWidget(idx, widget)
+        else: self.stack.addWidget(widget)
+        if self.active_tab == key: self.stack.setCurrentWidget(widget)
+
+    def open_tab(self, tab_key: str = "tab-robots", auto_activate: bool = True) -> str:
+        self._closing = False
+        for w in self._tab_widgets.values():
+            if hasattr(w, "_closing"): w._closing = False
+        if (scr := QGuiApplication.primaryScreen()) is not None:
+            geo = scr.availableGeometry()
+            if geo.width() > 200 and geo.height() > 200:
+                self.resize(min(1480, max(960, int(geo.width() * 0.95))), min(960, max(640, int(geo.height() * 0.90))))
+        self.show(); self.raise_(); self.activateWindow()
+        return self.switch_tab(tab_key, auto_activate=auto_activate)
+
+    def switch_tab(self, tab_key: str, auto_activate: bool = True) -> str:
+        target = self.resolve_tab_key(tab_key)
+        old_w = self._tab_widgets.get(self.active_tab)
+        if old_w is not None and self.active_tab != target and callable(deact := getattr(old_w, "on_deactivated", None)):
+            deact()
+        self.active_tab = target
+        self._update_nav_styles()
+        new_w = self._tab_widgets.get(target)
+        if new_w is not None:
+            self.stack.setCurrentWidget(new_w)
+            if auto_activate and callable(act := getattr(new_w, "on_activated", None)):
+                act()
+        self.tabChanged.emit(target)
+        return target
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._closing = True
+        cur = self._tab_widgets.get(self.active_tab)
+        if cur is not None and callable(deact := getattr(cur, "on_deactivated", None)):
+            deact()
+        for w in self._tab_widgets.values():
+            if callable(fn := getattr(w, "cleanup", None)):
+                fn()
+        super().closeEvent(event)

@@ -1,3 +1,7 @@
+# @file: backend/ssh_client.py
+# @brief: SSH 与 SFTP 机器人通信、命令流式执行与大文件进度上传管理
+# @exports: SSHManager, ssh_manager
+
 import os
 import time
 import socket
@@ -12,7 +16,6 @@ try:
 except ImportError:
     paramiko = None
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("SSHManager")
 
 
@@ -47,12 +50,15 @@ class SSHManager:
         new_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
         new_port = int(port or 22)
         new_user = (username or "").strip()
-        changed = (new_host != self.host) or (new_port != self.port) or (new_user != self.username) or (password != self.password)
-        self.host = new_host
-        self.port = new_port
-        self.username = new_user
-        self.password = password
-        if changed and (self._is_connected or self.client is not None):
+        need_disconnect = False
+        with self._lock:
+            changed = (new_host != self.host) or (new_port != self.port) or (new_user != self.username) or (password != self.password)
+            self.host = new_host
+            self.port = new_port
+            self.username = new_user
+            self.password = password
+            need_disconnect = changed and (self._is_connected or self.client is not None)
+        if need_disconnect:
             self.disconnect()
 
     def connect(self, timeout: float = 4.0) -> Tuple[bool, str]:

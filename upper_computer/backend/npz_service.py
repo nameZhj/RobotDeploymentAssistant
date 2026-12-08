@@ -250,8 +250,8 @@ class NPZService:
         try:
             with open(init_marker, "w", encoding="utf-8") as f:
                 f.write("initialized\n")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"写入 demo 初始化标记失败: {e}")
 
     def list_demo_dances(self) -> List[Dict[str, Any]]:
         """获取所有内置及已存的演示舞蹈列表"""
