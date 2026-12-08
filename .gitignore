@@ -6,11 +6,24 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Distribution / packaging
+# Distribution / packaging & compiled extensions
 build/
 dist/
+dist_installer/
+*_Setup_*.exe
+*.msi
 *.egg-info/
+*.egg
+*.whl
 *.spec
+*.pyd
+*.so
+*.dll
+*.o
+*.obj
+*.lib
+*.exp
+*.pdb
 
 # Virtual environments
 venv/
@@ -55,14 +68,15 @@ preview/.initialized
 upper_computer/configs/user_settings.yaml
 lower_computer/runtime_cache/
 
-# Large archives
+# Large archives & runtime logs
 *.tar.gz
 *.tar
 *.zip
+*.bundle
+timeline.jsonl
 
 # Agent runtime outputs & debug screenshots (keep skills & INDEX.md tracked)
 .agent_workspace/runtime/
 .agent_workspace/screenshots/
 **/.agent_workspace/runtime/
 **/.agent_workspace/screenshots/
-upper_computer/dist_installer/ChoreoNexus_Setup_2.0.0.exe

@@ -89,19 +89,42 @@ def draw_trajectories(
         if is_hi:
             r, g, b = min(1.0, r + 0.16), min(1.0, g + 0.16), min(1.0, b + 0.16)
         z = 0.036 if is_hi else 0.025
-        gl.glLineWidth(4.5 if is_hi else 2.4)
-        gl.glColor4f(r, g, b, alpha)
-        gl.glBegin(gl.GL_LINE_STRIP)
-        for wx, wy in meta["world_pts"]:
-            gl.glVertex3f(wx, wy, z)
-        gl.glEnd()
-        _draw_chevrons_3d(gl, meta["world_pts"], z + 0.004, 0.14 if is_hi else 0.10, (r, g, b), alpha)
         wpts = meta["world_pts"]
-        _draw_marker_disc_3d(gl, wpts[0][0], wpts[0][1], z + 0.006, 0.13 if is_hi else 0.095, (0.06, 0.72, 0.51), alpha)
-        _draw_marker_disc_3d(gl, wpts[-1][0], wpts[-1][1], z + 0.006, 0.13 if is_hi else 0.095, (0.94, 0.63, 0.16), alpha)
+        if meta.get("is_single_point"):
+            px, py = wpts[0]
+            yaw = float(meta.get("yaw", 0.0))
+            if is_hi:
+                _draw_marker_disc_3d(gl, px, py, z + 0.002, 0.34, (r, g, b), 0.30)
+            gl.glColor4f(r, g, b, alpha)
+            gl.glLineWidth(3.2 if is_hi else 2.0)
+            ring_r = 0.24 if is_hi else 0.17
+            gl.glBegin(gl.GL_LINE_LOOP)
+            for i in range(24):
+                a = 2.0 * math.pi * i / 24.0
+                gl.glVertex3f(px + ring_r * math.cos(a), py + ring_r * math.sin(a), z + 0.004)
+            gl.glEnd()
+            _draw_marker_disc_3d(gl, px, py, z + 0.006, 0.14 if is_hi else 0.10, (r, g, b), alpha)
+            hlen = 0.36 if is_hi else 0.24
+            gl.glColor4f(r, g, b, alpha)
+            gl.glLineWidth(3.0 if is_hi else 2.0)
+            gl.glBegin(gl.GL_LINES)
+            gl.glVertex3f(px, py, z + 0.008)
+            gl.glVertex3f(px + hlen * math.cos(yaw), py + hlen * math.sin(yaw), z + 0.008)
+            gl.glEnd()
+        else:
+            gl.glLineWidth(4.5 if is_hi else 2.4)
+            gl.glColor4f(r, g, b, alpha)
+            gl.glBegin(gl.GL_LINE_STRIP)
+            for wx, wy in wpts:
+                gl.glVertex3f(wx, wy, z)
+            gl.glEnd()
+            _draw_chevrons_3d(gl, wpts, z + 0.004, 0.14 if is_hi else 0.10, (r, g, b), alpha)
+            _draw_marker_disc_3d(gl, wpts[0][0], wpts[0][1], z + 0.006, 0.13 if is_hi else 0.095, (0.06, 0.72, 0.51), alpha)
+            _draw_marker_disc_3d(gl, wpts[-1][0], wpts[-1][1], z + 0.006, 0.13 if is_hi else 0.095, (0.94, 0.63, 0.16), alpha)
         if is_hi and label_store is not None:
             mx, my = meta["mid"]
-            scr = project_to_screen(mx, my, 0.08, dpr=dpr)
+            lz = 0.14 if meta.get("is_single_point") else 0.08
+            scr = project_to_screen(mx, my, lz, dpr=dpr)
             if scr is not None:
                 label_store.append((meta["label"], scr[0], scr[1], (r, g, b), is_hi, dimmed))
     gl.glDisable(gl.GL_BLEND)
