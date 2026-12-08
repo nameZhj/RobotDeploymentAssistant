@@ -1,5 +1,5 @@
 # @file: src/ui/shell/studio_fleet_card.py
-# @brief: Sleek 26px outer-bar robot pill showing only model name & checkbox with click-to-toggle selection.
+# @brief: Compact 36px outer-bar robot card showing ID, IP underneath, & checkbox with click-to-toggle selection.
 # @exports: StudioFleetCard
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from src.ui.design_system.tokens import C_ACCENT, C_DANGER, C_TEXT_1, C_TEXT_2, C_TEXT_3
 from src.ui.mapping.nav_relocalize_helper import format_motion_state_cn
@@ -40,7 +40,7 @@ class StudioFleetCard(QFrame):
 
         self.setObjectName("StudioFleetPill")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(26)
+        self.setFixedHeight(36)
 
         bg = "rgba(46, 123, 247, 0.20)" if selected else "#16181f"
         bg_hover = "rgba(46, 123, 247, 0.28)" if selected else "#1d212b"
@@ -65,10 +65,20 @@ class StudioFleetCard(QFrame):
         )
         self.chk.clicked.connect(lambda _c: self.toggled.emit(self.robot_id))
 
-        model_lbl = QLabel(f"G1-{self.robot_id}", self)
+        info_wrap = QWidget(self)
+        info_wrap.setStyleSheet("background: transparent;")
+        info_lay = QVBoxLayout(info_wrap)
+        info_lay.setContentsMargins(0, 1, 0, 1)
+        info_lay.setSpacing(0)
+
+        model_lbl = QLabel(f"G1-{self.robot_id}", info_wrap)
         model_lbl.setStyleSheet(
             f"color: {'#f4f7fb' if selected else C_TEXT_1}; font-size: 11px; font-weight: {'600' if selected else '500'}; background: transparent;"
         )
+        ip_lbl = QLabel(self.robot_ip or "未配置 IP", info_wrap)
+        ip_lbl.setStyleSheet("color: #94a3b8; font-size: 9px; font-family: Consolas, monospace; background: transparent;")
+        info_lay.addWidget(model_lbl)
+        info_lay.addWidget(ip_lbl)
 
         rm_btn = QPushButton("×", self)
         rm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -82,7 +92,7 @@ class StudioFleetCard(QFrame):
         rm_btn.clicked.connect(lambda: self.removeClicked.emit(self.robot_id))
 
         lay.addWidget(self.chk)
-        lay.addWidget(model_lbl)
+        lay.addWidget(info_wrap)
         lay.addWidget(rm_btn)
 
         online = bool(h.get("online"))

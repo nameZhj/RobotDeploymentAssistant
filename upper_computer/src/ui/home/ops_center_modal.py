@@ -12,12 +12,16 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from src.services.home_deploy_ops import config_autostart_op
+from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
 from src.ui.home.ops_tab_image import OpsTabImage
 from src.ui.home.ops_tab_license import OpsTabLicense
+from src.ui.home.ops_tab_logs import OpsTabLogs
 from src.ui.home.ops_tab_network import OpsTabNetwork
 from src.ui.home.ops_tab_precheck import OpsTabPrecheck
 from src.ui.home.ops_tab_robots import OpsTabRobots
+from src.ui.home.ops_tab_tutorial import OpsTabTutorial
 
 OPS_TABS: Tuple[Tuple[str, str], ...] = (
     ("tab-robots", "机器人管理"),
@@ -62,10 +66,10 @@ class OpsCenterModal(QDialog):
         self.setStyleSheet(build_home_stylesheet())
 
         root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(0)
-        root.addWidget(self._build_header())
+        self._header_bar = self._build_header(); root.addWidget(self._header_bar)
 
         body = QWidget(self); body_lay = QHBoxLayout(body); body_lay.setContentsMargins(0, 0, 0, 0); body_lay.setSpacing(0)
-        body_lay.addWidget(self._build_sidebar())
+        self._sidebar_nav = self._build_sidebar(); body_lay.addWidget(self._sidebar_nav)
 
         self.stack = QStackedWidget(body)
         self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
@@ -74,11 +78,15 @@ class OpsCenterModal(QDialog):
         self.tab_license = OpsTabLicense(toast_mgr=toast_mgr, parent=self.stack)
         self.tab_image = OpsTabImage(toast_mgr=toast_mgr, parent=self.stack)
         self.tab_precheck = OpsTabPrecheck(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_tutorial = OpsTabTutorial(parent=self.stack)
         self.tab_robots.fleetChanged.connect(self.statusChanged.emit)
         self.tab_network.statusChanged.connect(self.statusChanged.emit)
         self.tab_license.licenseDeployed.connect(self.licenseDeployed.emit)
         self.tab_image.danceUpdated.connect(self.danceUpdated.emit)
         self.tab_image.statusChanged.connect(self.statusChanged.emit)
+        self.tab_logs.fixActionRequested.connect(self.handle_diag_fix_action)
+        self.tab_logs.fullscreenToggled.connect(self._on_logs_fullscreen)
 
         self._tab_widgets: Dict[str, QWidget] = {
             "tab-robots": self.tab_robots,
@@ -86,13 +94,11 @@ class OpsCenterModal(QDialog):
             "tab-license": self.tab_license,
             "tab-image": self.tab_image,
             "tab-precheck": self.tab_precheck,
+            "tab-logs": self.tab_logs,
+            "tab-tutorial": self.tab_tutorial,
         }
-        for key, label in OPS_TABS:
-            w = self._tab_widgets.get(key)
-            if w is None:
-                w = self._build_placeholder(key, label)
-                self._tab_widgets[key] = w
-            self.stack.addWidget(w)
+        for key, _label in OPS_TABS:
+            self.stack.addWidget(self._tab_widgets[key])
 
         stack_wrap = QWidget(body); swl = QVBoxLayout(stack_wrap); swl.setContentsMargins(16, 14, 16, 14); swl.addWidget(self.stack, 1)
         body_lay.addWidget(stack_wrap, 1)
@@ -186,8 +192,41 @@ class OpsCenterModal(QDialog):
         self.tabChanged.emit(target)
         return target
 
+    def _toast(self, msg: str, kind: str = "info") -> None:
+        if self._toast_mgr is not None:
+            self._toast_mgr.show_toast(msg, kind)
+
+    def _on_logs_fullscreen(self, fs: bool) -> None:
+        self._header_bar.setVisible(not fs)
+        self._sidebar_nav.setVisible(not fs)
+
+    def handle_diag_fix_action(self, action: str) -> None:
+        """Route all 6 smart-diagnostics fix actions matching LogViewer.triggerFix."""
+        if action == "fix_ch341":
+            self._toast("正在触发 CH341 驱动一键修复...", "info")
+            self.switch_tab("tab-precheck", False)
+            self.tab_precheck.fix_item("serial_ch341")
+        elif action == "goto_license":
+            self.switch_tab("tab-license", True)
+        elif action == "restart_processes":
+            self._toast("正在重启控制进程...", "info")
+            self.switch_tab("tab-image", False)
+            self.tab_image.proc_card.start_processes()
+        elif action == "goto_precheck":
+            self.switch_tab("tab-precheck", True)
+        elif action == "fix_robot_id":
+            run_in_background(
+                lambda: config_autostart_op("A"),
+                on_done=lambda r: (self._toast(str((r or {}).get("msg") or "Robot ID 已重置为 A"), "success" if (r or {}).get("success") else "error"), self.tab_logs.fetch_current_logs(False)),
+            )
+        elif action == "fix_port_conflict":
+            self._toast("正在释放 400/4001/4002 端口并重启容器...", "info")
+            self.switch_tab("tab-image", False)
+            self.tab_image.container_card.start_container()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
+        self._on_logs_fullscreen(False)
         cur = self._tab_widgets.get(self.active_tab)
         if cur is not None and callable(deact := getattr(cur, "on_deactivated", None)):
             deact()

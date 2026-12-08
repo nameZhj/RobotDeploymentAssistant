@@ -1,5 +1,5 @@
 # @file: src/ui/home/ops_tab_robots.py
-# @brief: Ops Center Tab 1 (Robot Management) with 4-col add/edit form, quick ID chips, LAN scan, probe, and 5-col table.
+# @brief: Ops Center Tab 1 (Robot Management) with IP-only auto-ID discovery/replacement form, LAN scan, probe, and 5-col table.
 # @exports: OpsTabRobots
 
 from __future__ import annotations
@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (
 )
 
 from backend.http_lower_bridge import http_lower_bridge
-from src.services.home_conn_ops import get_fleet_snapshot_op, save_fleet_op
+from src.services.home_conn_ops import get_fleet_snapshot_op
+from src.services.robot_ip_discovery_service import discover_robot_by_ip_op, upsert_discovered_robot_to_registry
 from src.services.studio_launcher import notify_studio_fleet_updated
 from src.ui.common.async_task import run_in_background
-from src.ui.home.home_theme import validate_robot_id
 
 
 def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[[], Any]] = None) -> QPushButton:
@@ -34,14 +34,14 @@ def _pill(text: str, bg: str, fg: str, border: str, parent: QWidget) -> QLabel:
 
 
 class OpsTabRobots(QWidget):
-    """Tab 1 mirroring #tab-robots (tab_robots.html + js/tab_robots.js)."""
+    """Tab 1 mirroring #tab-robots with IP-only onboard ID discovery and automatic IP replacement."""
 
     fleetChanged = Signal()
 
     def __init__(self, fleet_banner: Optional[Any] = None, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._fleet_banner, self._toast_mgr, self._closing = fleet_banner, toast_mgr, False
-        self.editing_id: Optional[str] = None
+        self._probing, self._probe_seq = False, 0
         if fleet_banner is not None:
             fleet_banner.fleetChanged.connect(lambda _f: self._safe_render())
             fleet_banner.healthUpdated.connect(lambda _o, _t: self._safe_render())
@@ -55,43 +55,34 @@ class OpsTabRobots(QWidget):
         card = QFrame(self); card.setProperty("homeCard", True)
         vl = QVBoxLayout(card); vl.setContentsMargins(16, 12, 16, 12); vl.setSpacing(8)
         hdr = QHBoxLayout()
-        t = QLabel("新增 / 修改机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
-        self.mode_badge = QLabel("新增模式", card)
+        t = QLabel("添加 / 替换机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        self.mode_badge = QLabel("自动识别 ID", card)
         self.mode_badge.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(self.mode_badge); vl.addLayout(hdr)
 
         form = QHBoxLayout(); form.setSpacing(10)
-        self.id_input = QLineEdit(card); self.id_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.id_input.setMaxLength(20); self.id_input.setPlaceholderText("如 A、B")
-        self.id_input.textChanged.connect(lambda: self.validate_id(False)); self.id_input.returnPressed.connect(self.submit_form)
-
         self.ip_input = QLineEdit(card); self.ip_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.ip_input.setPlaceholderText("输入机器人 IP"); self.ip_input.returnPressed.connect(self.submit_form)
+        self.ip_input.setPlaceholderText("输入机器人 IP，例如 192.168.50.102")
+        self.ip_input.textChanged.connect(lambda: self._clear_status())
+        self.ip_input.returnPressed.connect(self.submit_form)
 
         self.port_spin = QSpinBox(card); self.port_spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         if self.port_spin.lineEdit() is not None:
             self.port_spin.lineEdit().setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.port_spin.setRange(80, 65535); self.port_spin.setValue(8090); self.port_spin.setFixedWidth(96)
-        for w in (self.id_input, self.ip_input, self.port_spin):
+        for w in (self.ip_input, self.port_spin):
             w.installEventFilter(self)
 
         self.btn_save = _btn("添加机器人", card, "primary", self.submit_form)
-        self.btn_cancel_edit = _btn("取消修改", card, slot=self.cancel_edit); self.btn_cancel_edit.hide()
-        for col_lbl, w, st in (("机器人编号 (ID)", self.id_input, 1), ("IP 地址", self.ip_input, 2), ("端口", self.port_spin, 0)):
+        for col_lbl, w, st in (("IP 地址", self.ip_input, 2), ("端口", self.port_spin, 0)):
             c = QVBoxLayout(); c.setSpacing(3)
             lb = QLabel(col_lbl, card); lb.setStyleSheet("color: #9ca3af; font-size: 11px;")
             c.addWidget(lb); c.addWidget(w); form.addLayout(c, st)
         btn_col = QVBoxLayout(); btn_col.setSpacing(3); btn_col.addWidget(QLabel(" ", card))
-        brow = QHBoxLayout(); brow.setSpacing(6); brow.addWidget(self.btn_save); brow.addWidget(self.btn_cancel_edit)
-        btn_col.addLayout(brow); form.addLayout(btn_col); vl.addLayout(form)
+        btn_col.addWidget(self.btn_save); form.addLayout(btn_col); vl.addLayout(form)
 
-        self.err_lbl = QLabel("", card); self.err_lbl.setStyleSheet("color: #f87171; font-size: 11px;"); self.err_lbl.hide()
+        self.err_lbl = QLabel("", card); self.err_lbl.setWordWrap(True); self.err_lbl.hide()
         vl.addWidget(self.err_lbl)
-
-        chips_row = QHBoxLayout(); chips_row.setSpacing(6)
-        cl = QLabel("快捷编号", card); cl.setStyleSheet("color: #9ca3af; font-size: 11px;")
-        self._chips_lay = QHBoxLayout(); self._chips_lay.setSpacing(6)
-        chips_row.addWidget(cl); chips_row.addLayout(self._chips_lay); chips_row.addStretch(1); vl.addLayout(chips_row)
         return card
 
     def _build_table_card(self) -> QFrame:
@@ -120,14 +111,12 @@ class OpsTabRobots(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed); self.table.setColumnWidth(4, 195)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed); self.table.setColumnWidth(4, 135)
         vl.addWidget(self.table, 1)
         return card
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress and hasattr(event, "key"):
-            if event.key() == Qt.Key.Key_Escape and self.editing_id:
-                self.cancel_edit(); return True
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and obj is self.port_spin:
                 self.submit_form(); return True
         return super().eventFilter(obj, event)
@@ -135,67 +124,72 @@ class OpsTabRobots(QWidget):
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
 
+    def _clear_status(self) -> None:
+        if not self._probing:
+            self.err_lbl.clear(); self.err_lbl.hide()
+
+    def _set_status(self, msg: str, is_error: bool = False) -> None:
+        self.err_lbl.setStyleSheet(f"color: {'#f87171' if is_error else '#38bdf8'}; font-size: 11px;")
+        self.err_lbl.setText(msg); self.err_lbl.setVisible(bool(msg))
+
+    def _set_busy(self, busy: bool) -> None:
+        self._probing = busy
+        for w in (self.ip_input, self.port_spin, self.btn_save):
+            w.setEnabled(not busy)
+        self.btn_save.setText("校验中..." if busy else "添加机器人")
+
     def _fleet_data(self) -> tuple[List[Dict[str, Any]], Dict[str, Any], int]:
         if self._fleet_banner is not None:
             return list(self._fleet_banner.fleet), dict(self._fleet_banner.health_map), int(self._fleet_banner._state.default_port or 8090)
         snap = get_fleet_snapshot_op()
         return list(snap.get("robots") or []), {}, int(snap.get("default_port") or 8090)
 
-    def validate_id(self, show_error: bool = True) -> tuple[bool, str, str]:
-        ok, clean_id, err = validate_robot_id(self.id_input.text())
-        fleet, _, _ = self._fleet_data()
-        active_ids = {str(r.get("id") or "").upper() for r in fleet}
-        if ok and clean_id in active_ids and clean_id != self.editing_id:
-            ok, err = False, f"机器人编号 [{clean_id}] 已存在"
-        if not ok and show_error:
-            self.err_lbl.setText(err); self.err_lbl.show()
-        elif ok:
-            self.err_lbl.clear(); self.err_lbl.hide()
-        return ok, clean_id, err
-
-    def start_edit(self, robot_id: str) -> None:
-        fleet, _, def_port = self._fleet_data()
-        rec = next((r for r in fleet if r.get("id") == robot_id), None)
-        if rec is None: return
-        self.editing_id = rec["id"]
-        self.id_input.setText(rec["id"]); self.ip_input.setText(str(rec.get("ip") or ""))
-        self.port_spin.setValue(int(rec.get("port") or def_port))
-        self.mode_badge.setText(f"修改模式 · {rec['id']}"); self.btn_save.setText("保存修改"); self.btn_cancel_edit.show()
-        self.validate_id(False); self.ip_input.setFocus()
-
-    def cancel_edit(self) -> None:
-        _, _, def_port = self._fleet_data()
-        self.editing_id = None; self.id_input.clear(); self.ip_input.clear(); self.port_spin.setValue(def_port)
-        self.mode_badge.setText("新增模式"); self.btn_save.setText("添加机器人"); self.btn_cancel_edit.hide(); self.err_lbl.hide()
-
     def submit_form(self) -> None:
-        ok, clean_id, err = self.validate_id(True)
-        if not ok: self._toast(err, "error"); self.id_input.setFocus(); return
+        if self._probing: return
         ip = self.ip_input.text().strip(); port = int(self.port_spin.value())
-        if not ip: self._toast("请输入机器人 IP 地址", "warning"); self.ip_input.setFocus(); return
+        if not ip:
+            self._set_status("请输入机器人 IP 地址", True); self._toast("请输入机器人 IP 地址", "warning"); self.ip_input.setFocus(); return
         try: ipaddress.IPv4Address(ip)
-        except ValueError: self._toast("请输入有效的 IPv4 地址", "error"); self.ip_input.setFocus(); return
-        was_edit, old_id = bool(self.editing_id), self.editing_id
-        self.btn_save.setEnabled(False)
-        try:
-            if self._fleet_banner is not None:
-                self._fleet_banner.update_robot_endpoint(old_id, clean_id, ip, port)
-            else:
-                fleet, _, _ = self._fleet_data()
-                nxt = [r for r in fleet if r.get("id") not in (old_id, clean_id)] + [{"id": clean_id, "ip": ip, "port": port}]
-                save_fleet_op(nxt, [clean_id]); notify_studio_fleet_updated()
-            self._toast(f"已更新机器人 {clean_id}" if was_edit else f"已添加机器人 {clean_id}", "success")
-            self.cancel_edit(); self.render(); self.fleetChanged.emit(); self.id_input.setFocus()
-        finally:
-            self.btn_save.setEnabled(True)
+        except ValueError:
+            msg = "请输入有效的 IPv4 地址，例如 192.168.50.102"
+            self._set_status(msg, True); self._toast(msg, "error"); self.ip_input.setFocus(); return
+
+        self._probe_seq += 1; seq = self._probe_seq
+        self._set_busy(True); self._set_status(f"正在校验 {ip}:{port} 连通性并查询机器人 ID...", False)
+        run_in_background(
+            lambda: discover_robot_by_ip_op(ip, port),
+            on_done=lambda r, s=seq: self._on_discover_done(s, r),
+            on_error=lambda e, s=seq: self._on_discover_err(s, e),
+        )
+
+    def _on_discover_done(self, seq: int, res: Any) -> None:
+        if self._closing or seq != self._probe_seq: return
+        self._set_busy(False)
+        if not isinstance(res, dict) or not res.get("ok"):
+            msg = str((res or {}).get("msg") if isinstance(res, dict) else "校验失败，请检查机器人连接")
+            self._set_status(msg, True); self._toast(msg, "error"); self.ip_input.setFocus(); return
+        if self._fleet_banner is not None:
+            self._fleet_banner.add_robot(res["robot_id"], res["ip"], res["port"], res.get("robot_uuid", ""), res.get("health"))
+        else:
+            out = upsert_discovered_robot_to_registry(res)
+            if not out.get("ok"):
+                msg = str(out.get("msg") or "保存失败")
+                self._set_status(msg, True); self._toast(msg, "error"); return
+            notify_studio_fleet_updated()
+            self._toast(out["toast_msg"], "success" if out["action"] != "unchanged" else "info")
+        self.ip_input.clear(); self._clear_status(); self.render(); self.fleetChanged.emit(); self.ip_input.setFocus()
+
+    def _on_discover_err(self, seq: int, err: str) -> None:
+        if self._closing or seq != self._probe_seq: return
+        self._set_busy(False)
+        msg = f"校验异常: {str(err or '').splitlines()[0]}"
+        self._set_status(msg, True); self._toast(msg, "error"); self.ip_input.setFocus()
 
     def delete_robot(self, robot_id: str) -> None:
-        if self.editing_id == robot_id: self.cancel_edit()
         if self._fleet_banner is not None:
             self._fleet_banner.remove_robot(robot_id)
         else:
-            fleet, _, _ = self._fleet_data()
-            save_fleet_op([r for r in fleet if r.get("id") != robot_id], []); notify_studio_fleet_updated()
+            http_lower_bridge.registry.remove_endpoint(robot_id, sync_studio_db=False); notify_studio_fleet_updated()
         self._toast(f"已移除 Robot {robot_id}", "info"); self.render(); self.fleetChanged.emit()
 
     def probe_single(self, robot_id: str) -> None:
@@ -231,14 +225,6 @@ class OpsTabRobots(QWidget):
         if self._fleet_banner is not None: self._fleet_banner.refresh_fleet_health(False)
         self.render()
 
-    def _render_chips(self, active_ids: set[str]) -> None:
-        while self._chips_lay.count() > 0:
-            if (w := self._chips_lay.takeAt(0).widget()) is not None: w.setParent(None); w.deleteLater()
-        cands = [chr(65 + i) for i in range(26) if chr(65 + i) not in active_ids][:4] + [f"R{len(active_ids) + 1}", "G1_02"]
-        for s in dict.fromkeys(cands):
-            b = _btn(s, self, slot=lambda _c=False, v=s: (self.id_input.setText(v), self.validate_id(False), self.id_input.setFocus()))
-            b.setStyleSheet("padding: 2px 9px; font-size: 11px; border-radius: 10px;"); self._chips_lay.addWidget(b)
-
     def _status_widget(self, h: Optional[Dict[str, Any]]) -> QWidget:
         box = QWidget(self.table); hl = QHBoxLayout(box); hl.setContentsMargins(4, 2, 4, 2); hl.setSpacing(4)
         if not h:
@@ -266,11 +252,10 @@ class OpsTabRobots(QWidget):
     def render(self) -> None:
         fleet, hmap, def_port = self._fleet_data()
         self.count_badge.setText(f"{len(fleet)} 台")
-        self._render_chips({str(r.get("id") or "").upper() for r in fleet})
         self.table.clearSpans()
         if not fleet:
             self.table.setRowCount(1); self.table.setSpan(0, 0, 1, 5)
-            it = QTableWidgetItem("暂未配置机器人，请在上方添加或点击「扫描局域网」")
+            it = QTableWidgetItem("暂未配置机器人，请在上方输入 IP 添加或点击「扫描局域网」")
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter); self.table.setItem(0, 0, it); self.table.setRowHeight(0, 44); return
         self.table.setRowCount(len(fleet))
         for row, r in enumerate(fleet):
@@ -281,7 +266,6 @@ class OpsTabRobots(QWidget):
             self.table.setItem(row, 2, QTableWidgetItem(str(r.get("port") or def_port)))
             self.table.setCellWidget(row, 3, self._status_widget(hmap.get(rid)))
             act = QWidget(self.table); al = QHBoxLayout(act); al.setContentsMargins(4, 2, 4, 2); al.setSpacing(4)
-            al.addWidget(_btn("修改", act, slot=lambda _c=False, x=rid: self.start_edit(x)))
             al.addWidget(_btn("探测", act, slot=lambda _c=False, x=rid: self.probe_single(x)))
             al.addWidget(_btn("删除", act, "danger", lambda _c=False, x=rid: self.delete_robot(x)))
             self.table.setCellWidget(row, 4, act)
@@ -291,4 +275,4 @@ class OpsTabRobots(QWidget):
         if self._fleet_banner is not None: self._fleet_banner.refresh_fleet_health(True)
 
     def on_deactivated(self) -> None: pass
-    def cleanup(self) -> None: self._closing = True
+    def cleanup(self) -> None: self._closing = True; self._probe_seq += 1

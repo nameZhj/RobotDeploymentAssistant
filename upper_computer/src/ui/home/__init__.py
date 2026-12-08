@@ -39,9 +39,19 @@ from src.ui.home.wizard_step5_ready import WizardStep5Ready
 from src.ui.home.ops_center_modal import OPS_TAB_ALIASES, OPS_TABS, OpsCenterModal
 from src.ui.home.ops_tab_image import OpsTabImage
 from src.ui.home.ops_tab_license import OpsTabLicense
+from src.ui.home.ops_tab_logs import LOG_SOURCES, OpsTabLogs
 from src.ui.home.ops_tab_network import OpsTabNetwork
 from src.ui.home.ops_tab_precheck import OpsTabPrecheck
 from src.ui.home.ops_tab_robots import OpsTabRobots
+from src.ui.home.ops_tab_tutorial import OpsTabTutorial
+from src.ui.home.log_parser_diag import (
+    build_diag_alert_model,
+    build_export_filename,
+    parse_log_entries,
+    parse_log_timestamp,
+    render_logs_html,
+    strip_ansi_codes,
+)
 from src.ui.home.ops_dance_hot_update_card import OpsDanceHotUpdateCard
 from src.ui.home.ops_docker_cards import OpsContainerIdCard, OpsDockerImageCard, OpsProcessStatusCard, parse_docker_load_stage
 from src.ui.home.ops_docker_container_card import sort_available_images
@@ -94,6 +104,15 @@ __all__ = [
     "OpsTabPrecheck",
     "OpsTabNetwork",
     "OpsTabImage",
+    "OpsTabLogs",
+    "OpsTabTutorial",
+    "LOG_SOURCES",
+    "strip_ansi_codes",
+    "parse_log_timestamp",
+    "parse_log_entries",
+    "render_logs_html",
+    "build_diag_alert_model",
+    "build_export_filename",
     "OpsDanceHotUpdateCard",
     "OpsProcessStatusCard",
     "OpsDockerImageCard",

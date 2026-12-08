@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from backend.http_lower_bridge import http_lower_bridge
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.services.home_conn_ops import confirm_fleet_identity_op, get_fleet_snapshot_op, save_fleet_op
+from src.services.robot_ip_discovery_service import format_robot_upsert_feedback
 from src.services.studio_launcher import notify_studio_fleet_updated
 from src.ui.common.async_task import run_in_background
 from src.ui.home.fleet_robot_card import FleetRobotCard
@@ -84,7 +85,7 @@ class FleetTargetBanner(QFrame):
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True); self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setMinimumHeight(92); self._scroll.setMaximumHeight(148)
+        self._scroll.setMinimumHeight(104); self._scroll.setMaximumHeight(172)
         self._scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
         self._flow_host = QWidget(self._scroll)
         self._flow_lay = QHBoxLayout(self._flow_host); self._flow_lay.setContentsMargins(0, 0, 0, 2); self._flow_lay.setSpacing(10)
@@ -135,42 +136,42 @@ class FleetTargetBanner(QFrame):
     def get_command_prefix_text(self) -> str: return self._state.command_prefix()
     def _dec_saving(self) -> None: self._state.saving_selection_count = max(0, self._state.saving_selection_count - 1)
 
-    def _save_stored_fleet(self) -> None:
+    def _save_stored_fleet(self, rebind_identity: Optional[tuple[str, str]] = None) -> None:
         self._state.selection_edit_seq += 1
         self._state.saving_selection_count += 1
         robots_snap, sel_snap = [dict(r) for r in self._state.fleet], sorted(self._state.selected_targets)
         run_in_background(
-            lambda: (save_fleet_op(robots_snap, sel_snap), notify_studio_fleet_updated())[0],
-            on_done=lambda _r: self._dec_saving(),
+            lambda: (save_fleet_op(robots_snap, sel_snap, rebind_identity=rebind_identity), notify_studio_fleet_updated())[0],
+            on_done=lambda _r: self._on_save_done(_r),
             on_error=lambda msg: (self._dec_saving(), self.terminalLog.emit("error", f"[HTTP FLEET] 机队配置保存失败: {msg}")),
         )
 
-    def _commit_change(self, emit_fleet: bool, log_msg: str) -> None:
-        self._save_stored_fleet()
+    def _on_save_done(self, res: Any) -> None:
+        self._dec_saving()
+        if isinstance(res, dict) and res.get("success") is False:
+            msg = str(res.get("msg") or "机队配置保存失败")
+            self.terminalLog.emit("error", f"[HTTP FLEET] {msg}"); self._toast(msg, "error")
+
+    def _commit_change(self, emit_fleet: bool, log_msg: str, rebind_identity: Optional[tuple[str, str]] = None) -> None:
+        self._save_stored_fleet(rebind_identity=rebind_identity)
         self.render_target_cards()
-        if emit_fleet:
-            self.fleetChanged.emit([dict(r) for r in self._state.fleet])
+        if emit_fleet: self.fleetChanged.emit([dict(r) for r in self._state.fleet])
         self.selectionChanged.emit(self.get_effective_selected_robots())
         self.terminalLog.emit("system", log_msg)
 
     def handle_card_click(self, robot_id: str, is_multi: bool) -> None:
         changed, msg = self._state.click_robot(robot_id, is_multi)
-        if msg:
-            self.terminalLog.emit("system", msg)
-        if changed:
-            self._commit_change(False, f"[TARGET] 控制目标已切换: {self.get_selection_summary_text()}")
+        if msg: self.terminalLog.emit("system", msg)
+        if changed: self._commit_change(False, f"[TARGET] 控制目标已切换: {self.get_selection_summary_text()}")
 
     def toggle_select_all(self) -> None:
         changed, msg = self._state.toggle_select_all()
-        if msg:
-            self.terminalLog.emit("system", msg)
-        if changed:
-            self._commit_change(False, f"[TARGET] 控制目标已切换: {self.get_selection_summary_text()}")
+        if msg: self.terminalLog.emit("system", msg)
+        if changed: self._commit_change(False, f"[TARGET] 控制目标已切换: {self.get_selection_summary_text()}")
 
     def select_by_index(self, index: int) -> bool:
         if 0 <= index < len(self._state.fleet):
-            self.handle_card_click(self._state.fleet[index]["id"], False)
-            return True
+            self.handle_card_click(self._state.fleet[index]["id"], False); return True
         return False
 
     def handle_shortcut_key(self, key: int, modifiers: Qt.KeyboardModifier) -> bool:
@@ -178,21 +179,20 @@ class FleetTargetBanner(QFrame):
             return False
         if QApplication.activeModalWidget() is not None or isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
             return False
-        if key == Qt.Key.Key_A:
-            self.toggle_select_all()
-            return True
+        if key == Qt.Key.Key_A: self.toggle_select_all(); return True
         return self.select_by_index(int(key - Qt.Key.Key_1)) if Qt.Key.Key_1 <= key <= Qt.Key.Key_9 else False
 
     def open_add_robot_modal(self) -> None:
-        if self._add_modal is None:
-            self._add_modal = HomeAddRobotModal(self._toast_mgr, self)
+        if self._add_modal is None: self._add_modal = HomeAddRobotModal(self._toast_mgr, self)
         self._add_modal.prepare_for_fleet(self._state.fleet, self._state.default_port)
         if self._add_modal.exec() and (r := self._add_modal.result_robot):
-            self.add_robot(r["id"], r["ip"], r["port"])
+            self.add_robot(r["id"], r["ip"], r["port"], r.get("uuid", ""), r.get("health"))
 
-    def add_robot(self, robot_id: str, ip: str, port: Optional[int] = None) -> None:
-        rid, use_port = self._state.add_robot(robot_id, ip, port)
-        self._commit_change(True, f"[HTTP FLEET] 已添加机器人 [{rid}] -> http://{ip.strip()}:{use_port}")
+    def add_robot(self, robot_id: str, ip: str, port: Optional[int] = None, robot_uuid: str = "", health: Optional[Dict[str, Any]] = None) -> None:
+        info = self._state.upsert_robot_by_id(robot_id, ip, port, health=health)
+        toast_msg, log_msg = format_robot_upsert_feedback(info)
+        self._commit_change(True, log_msg, rebind_identity=(info["id"], robot_uuid) if robot_uuid else None)
+        self._toast(toast_msg, "success" if info["action"] != "unchanged" else "info")
         self.refresh_fleet_health(False)
 
     def update_robot_endpoint(self, old_id: Optional[str], new_id: str, ip: str, port: Optional[int] = None) -> None:

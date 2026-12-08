@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (225 modules)
+## upper_computer (229 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -86,10 +86,11 @@ upper_computer/src/services/live_pose_store.py | Single-source-of-truth live rob
 upper_computer/src/services/multi_robot_map_switch.py | Self-healing AB->AC multi-robot map switch coordinator with backfill, atomic switch, and formation relocalization. | build_formation_preset_poses, MultiRobotMapSwitchCoordinator, get_map_switch_coordinator
 upper_computer/src/services/multi_robot_show_coordinator.py | Push+poll 6-12+ robot show coordinator driving clock-synced waves, cross-robot handoff barriers, and peer fault aborts. | MultiRobotShowCoordinator
 upper_computer/src/services/playback_coordinator.py | 50Hz multi-viewport playback clock driving 2D stage, 3D GL avatars, task chain progress, and stop-to-origin. | PlaybackCoordinator
+upper_computer/src/services/robot_ip_discovery_service.py | Single-source-of-truth IP connectivity probe, onboard robot_id discovery, dynamic IP replacement, and feedback formatter. | discover_robot_by_ip_op, apply_discovered_robot_to_list, upsert_discovered_robot_to_registry, format_robot_upsert_feedback
 upper_computer/src/services/show_dag_compiler.py | Compiles multi-robot timeline blocks, sync waves, and cross-robot dependencies into barrier-gated lower-computer chains. | BarrierGateSpec, CompiledRobotChain, CompiledMultiRobotShow, compile_multi_robot_show
 upper_computer/src/services/show_readiness_gate.py | Pre-show readiness verification and G8 spatial anti-collision gate for selected performing robots. | evaluate_show_readiness
 upper_computer/src/services/studio_http_ops.py | Wi-Fi HTTP operations for action sync, fleet health, task-chain upload/prep/start, barrier, stop-to-origin, and commands (all blocking; run via BackgroundTaskRunner). | sync_actions_from_http_op, fleet_health_op, dispatch_command_http_op, dispatch_targets_http_op, compile_and_upload_chains_http_op, start_task_chains_http_op, barrier_task_chains_http_op, stop_all_robots_to_origin_http_op
-upper_computer/src/services/studio_launcher.py | Single-instance Qt StudioWindowManager lifecycle, fleet-to-studio sync, and thread-safe window launcher. | StudioWindowManager, launch_studio_window, notify_studio_fleet_updated
+upper_computer/src/services/studio_launcher.py | Single-QApplication main-thread StudioWindowManager lifecycle, fleet-to-studio sync, and window launcher. | StudioWindowManager, launch_studio_window, notify_studio_fleet_updated, close_studio_window
 upper_computer/src/services/studio_show_ops.py | High-level Wi-Fi HTTP show-control ops delegating multi-robot sync waves & DAG dependencies to MultiRobotShowCoordinator. | stop_show_coordinator, launch_show_chains_http_op, pause_show_chains_http_op, resume_show_chains_http_op
 upper_computer/src/services/studio_state_ops.py | Transactional CRUD, Undo/Redo, collision validation, serial sync, and settings helpers for StudioStateService. | commit_block_change_op, delete_track_with_undo_op, load_fragment_at_op, apply_settings_update_op, upsert_track_validated_op, validate_init_points_op, clamp_robot_drag_xy_op, sync_actions_from_serial_op
 upper_computer/src/services/studio_state_service.py | Central decoupled application state facade coordinating SQLite repos, event bus, undo stack, and Wi-Fi HTTP. | StudioStateService
@@ -152,15 +153,18 @@ upper_computer/src/ui/home/home_navbar.py | Top glassmorphic navigation bar mirr
 upper_computer/src/ui/home/home_overlays.py | Delayed 500ms blocking progress overlay, filtered toast stack, and single-layer '?' help bubble. | BlockingProgressOverlay, ToastManager, HelpBubbleIcon
 upper_computer/src/ui/home/home_teleop_binder.py | Home keyboard/mouse 5Hz dual-track teleop binder reusing UnifiedQtTeleopController, UnifiedTeleopKeyFilter, and global E-Stop. | HomeTeleopBinder
 upper_computer/src/ui/home/home_theme.py | Cyber-dark Home CSS token parity, scoped QSS stylesheet, robot ID validator, and clipboard helper. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
+upper_computer/src/ui/home/log_parser_diag.py | ANSI stripping, 4-format timestamp parsing, level classification, HTML formatting, and diagnostic alert models. | strip_ansi_codes, parse_log_timestamp, parse_log_entries, render_logs_html, build_diag_alert_model, build_export_filename
 upper_computer/src/ui/home/ops_center_modal.py | 7-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
 upper_computer/src/ui/home/ops_dance_hot_update_card.py | Ops Center Tab 4 Card 1 supporting directory/ZIP drop or browse and streaming hot dance update. | OpsDanceHotUpdateCard
 upper_computer/src/ui/home/ops_docker_cards.py | Process status card, SFTP/docker load card with 5-fail circuit breaker, and load stage parser. | parse_docker_load_stage, OpsProcessStatusCard, OpsDockerImageCard, OpsContainerIdCard
 upper_computer/src/ui/home/ops_docker_container_card.py | Ops Center Tab 4 Card 4 managing Robot ID autostart, running containers, and vsis_dancer-first image start. | sort_available_images, OpsContainerIdCard
 upper_computer/src/ui/home/ops_tab_image.py | Ops Center Tab 4 (Dance & Docker Image Management) assembling 2x2 cards, 4s active-only poll, and console. | OpsTabImage
 upper_computer/src/ui/home/ops_tab_license.py | Ops Center Tab 3 (License Management) with Machine ID fetch/copy, manual-deploy preview, and process status. | OpsTabLicense
+upper_computer/src/ui/home/ops_tab_logs.py | Ops Center Tab 6 (Real-time Logs & Smart Diagnostics) with 5 sources, 3s active poll, export, and fullscreen. | LOG_SOURCES, OpsTabLogs
 upper_computer/src/ui/home/ops_tab_network.py | Ops Center Tab 2 (Network Management) with 3-transport banner, PC NIC/CH341 drawer, 5G AP list, and Wi-Fi IPv4 config. | OpsTabNetwork
 upper_computer/src/ui/home/ops_tab_precheck.py | Ops Center Tab 5 (Environment Precheck) with 2-col card grid, conditional SSH CH341 fix, and FixStreamModal. | OpsTabPrecheck
-upper_computer/src/ui/home/ops_tab_robots.py | Ops Center Tab 1 (Robot Management) with 4-col add/edit form, quick ID chips, LAN scan, probe, and 5-col table. | OpsTabRobots
+upper_computer/src/ui/home/ops_tab_robots.py | Ops Center Tab 1 (Robot Management) with IP-only auto-ID discovery/replacement form, LAN scan, probe, and 5-col table. | OpsTabRobots
+upper_computer/src/ui/home/ops_tab_tutorial.py | Ops Center Tab 7 rendering remote_guide.svg via QSvgWidget and Wi-Fi HTTP :8090 control command table. | OpsTabTutorial
 upper_computer/src/ui/home/ops_wifi_ap_list.py | 5G-priority nearby Wi-Fi AP card list, keyword filter, tag renderer, and shared network tab helpers. | build_ap_tags, format_transport_badge, OpsWifiApList
 upper_computer/src/ui/home/posture_motion_cards.py | Left-column PostureControlCard (2x2 posture grid) and MotionDpadCard (3x3 D-Pad, Q/E turn, custom command bar). | PostureControlCard, MotionDpadCard
 upper_computer/src/ui/home/wizard_modal.py | 5-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..5 stack. | WIZARD_STEPS, DeploymentWizardModal
@@ -200,14 +204,14 @@ upper_computer/src/ui/monitoring/live_nav_ops_mixin.py | Streamlined field navig
 upper_computer/src/ui/monitoring/performance_monitor_page.py | Streamlined single-bar Live Show Monitor & Field Operations workspace synced strictly to real robot poses. | PerformanceMonitorPage
 upper_computer/src/ui/monitoring/show_control_mixin.py | Streamlined 3-button show control (Start/Stop, Pause/Resume, Emergency, Health) mixed into PerformanceMonitorPage. | ShowControlMixin
 upper_computer/src/ui/shell/__init__.py | Exports shell navigation titlebar, statusbar, shortcut manager, and main shell window. | PAGE_DEFS, UTitlebar, UStatusBar, ShortcutManager, StudioAppShell
-upper_computer/src/ui/shell/add_robot_dialog.py | Modal dialog matching Web Console's Add Robot workflow (ID quick-chips, IPv4 & duplicate-IP validation). | suggest_next_robot_id, AddRobotDialog
+upper_computer/src/ui/shell/add_robot_dialog.py | Modal dialog accepting only robot IP/port, checking HTTP connectivity & onboard ID with automatic IP replacement. | suggest_next_robot_id, AddRobotDialog
 upper_computer/src/ui/shell/app_shell_window.py | Master main window shell with 32px UTitlebar, 4-page QStackedWidget, 28px UStatusBar, and GUI-thread event bus bridge. | StudioAppShell
 upper_computer/src/ui/shell/fleet_live_pose_coordinator.py | App-wide multi-robot SSE live pose coordinator streaming real robot positions to all studio maps & modals. | FleetLivePoseCoordinator
 upper_computer/src/ui/shell/global_status_monitor.py | Unified silent fleet health/telemetry aggregator feeding real network & robot status into bottom-right UStatusBar. | GlobalStatusMonitor, summarize_fleet_status
 upper_computer/src/ui/shell/global_teleop_manager.py | App-wide global teleop coordinator toggled from the top titlebar, active across every workspace page. | GlobalTeleopManager
 upper_computer/src/ui/shell/shortcut_manager.py | Global stage shell keyboard shortcut registrar (Space, Ctrl+S, Ctrl+Z/Y, 1..6 page switch). | ShortcutManager
 upper_computer/src/ui/shell/studio_fleet_bar.py | Compact 38px outer-shell robot bar synced with Web Console offering simple click-to-toggle selection. | StudioFleetBar
-upper_computer/src/ui/shell/studio_fleet_card.py | Sleek 26px outer-bar robot pill showing only model name & checkbox with click-to-toggle selection. | StudioFleetCard
+upper_computer/src/ui/shell/studio_fleet_card.py | Compact 36px outer-bar robot card showing ID, IP underneath, & checkbox with click-to-toggle selection. | StudioFleetCard
 upper_computer/src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar
 upper_computer/src/ui/shell/u_titlebar.py | 32px top navigation header housing the 4 core workspace tabs and global Device/Scene/Help actions. | PAGE_DEFS, UTitlebar
 upper_computer/src/ui/theme/__init__.py | Theme package exporting apply_studio_theme and apply_fusion_dark_theme. | apply_studio_theme, apply_fusion_dark_theme

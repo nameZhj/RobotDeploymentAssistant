@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.services.robot_ip_discovery_service import apply_discovered_robot_to_list
+
 
 class FleetStateModel:
     """In-memory fleet configuration, health cache, and anti-race selection model."""
@@ -135,16 +137,32 @@ class FleetStateModel:
         self.selected_targets = {self.fleet[0]["id"]} if len(self.fleet) == 1 else {"ALL"}
         return True, None
 
-    def add_robot(self, robot_id: str, ip: str, port: Optional[int] = None) -> Tuple[str, int]:
+    def upsert_robot_by_id(
+        self,
+        robot_id: str,
+        ip: str,
+        port: Optional[int] = None,
+        health: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         rid = str(robot_id or "").strip().upper()
         use_port = int(port or self.default_port)
-        is_first = not self.fleet
-        self.fleet = [r for r in self.fleet if r["id"] != rid] + [{"id": rid, "ip": ip.strip(), "port": use_port}]
-        if is_first:
-            self.selected_targets = {rid}
-        elif "ALL" in self.selected_targets:
-            self.selected_targets = {r["id"] for r in self.fleet if r["id"] != rid}
-        return rid, use_port
+        was_empty = not self.fleet
+        info = apply_discovered_robot_to_list(self.fleet, rid, str(ip or "").strip(), use_port)
+        self.fleet = info["robots"]
+        for gone in info["displaced_ids"]:
+            self.health_map.pop(gone, None)
+        if info["action"] == "added":
+            if was_empty:
+                self.selected_targets = {rid}
+            elif "ALL" in self.selected_targets:
+                self.selected_targets = {r["id"] for r in self.fleet if r["id"] != rid}
+        if isinstance(health, dict):
+            self.health_map[rid] = dict(health)
+        return info
+
+    def add_robot(self, robot_id: str, ip: str, port: Optional[int] = None) -> Tuple[str, int]:
+        info = self.upsert_robot_by_id(robot_id, ip, port)
+        return info["id"], info["port"]
 
     def update_robot_endpoint(
         self, old_id: Optional[str], new_id: str, ip: str, port: Optional[int] = None

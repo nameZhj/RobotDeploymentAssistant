@@ -78,14 +78,13 @@ python -m PyInstaller --noconfirm --clean --windowed ^
     --exclude-module PyQt6 ^
     --exclude-module PySide2 ^
     --exclude-module qtpy ^
-    --exclude-module webview.platforms.qt ^
     --hidden-import src.services.studio_launcher ^
+    --hidden-import PySide6.QtSvgWidgets ^
     --hidden-import src.persistence.studio_slice_merger ^
     --hidden-import OpenGL.GL.shaders ^
     --hidden-import OpenGL.platform.win32 ^
     --hidden-import OpenGL.arrays.numpymodule ^
     --add-data "configs;configs" ^
-    --add-data "web;web" ^
     --add-data "preview;preview" ^
     --add-data "assets;assets" ^
     --add-data "backend/models;backend/models" ^

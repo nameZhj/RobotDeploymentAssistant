@@ -219,7 +219,7 @@ class DanceMotionPlayer:
             elif path.suffix.lower() == ".npz":
                 npz = np.load(str(path), allow_pickle=True)
                 fps = float(npz["fps"].item()) if "fps" in npz and hasattr(npz["fps"], "item") else 50.0
-                for jkey in ("joint_pos", "dof_pos", "q"):
+                for jkey in ("joint_pos", "dof_pos", "q", "joint_trajectory"):
                     if jkey in npz:
                         return self._load_joint_npz(npz, jkey, fps, kin)
                 for pkey in ("positions", "pos", "joints", "keypoints", "body_pos_w"):

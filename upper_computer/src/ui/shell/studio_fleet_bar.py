@@ -16,6 +16,7 @@ from src.network.robot_discovery import scan_lan_http_robots
 from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.robot_http_client import RobotHttpClient
 from src.services.fleet_ip_sync import delete_studio_tracks_for_robot
+from src.services.robot_ip_discovery_service import upsert_discovered_robot_to_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.design_system.tokens import C_CONTROL, C_PANEL, C_TEXT_2, C_TEXT_3, LINE
@@ -36,7 +37,7 @@ class StudioFleetBar(QFrame):
         self._poll_in_flight: bool = False
         self._running: bool = False
         self.setObjectName("StudioFleetBar")
-        self.setFixedHeight(38)
+        self.setFixedHeight(46)
         self.setStyleSheet(f"#StudioFleetBar {{ background: {C_PANEL}; border-bottom: 1px solid {LINE}; }}")
 
         root = QHBoxLayout(self)
@@ -60,7 +61,7 @@ class StudioFleetBar(QFrame):
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setFixedHeight(34)
+        self.scroll.setFixedHeight(42)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
@@ -167,17 +168,21 @@ class StudioFleetBar(QFrame):
     def _on_add_robot(self) -> None:
         reg = get_fleet_registry()
         dlg = AddRobotDialog(reg.get_robots(), parent=self.window())
-        if not dlg.exec() or not (picked := dlg.result_robot()): return
-        rid, ip, port = picked
-        robots = reg.get_robots()
-        is_first = len(robots) == 0
-        prev_sel = list(get_fleet_selection_store().get_selected_ids())
-        robots.append({"id": rid, "ip": ip, "port": port})
-        next_sel = [rid] if is_first else (prev_sel or ["NONE"])
-        reg.save_fleet(robots, next_sel, sync_studio_db=True)
+        if not dlg.exec():
+            return
+        discovered = dlg.discovered_robot()
+        if not discovered:
+            picked = dlg.result_robot()
+            if not picked:
+                return
+            discovered = {"robot_id": picked[0], "ip": picked[1], "port": picked[2], "robot_uuid": ""}
+        out = upsert_discovered_robot_to_registry(discovered)
+        if not out.get("ok"):
+            self.state.notify(str(out.get("msg") or "添加机器人失败"), "warn")
+            return
         self.state.reload_all()
         self.state.bus.publish(StudioEvent.TRACKS_UPDATED, None)
-        self.state.notify(f"已添加机器人 G1-{rid} ({ip}:{port})", "ok")
+        self.state.notify(out["toast_msg"], "ok" if out["action"] != "unchanged" else "info")
         self.refresh_health_async(manual=False)
 
     def _on_remove_robot(self, rid: str) -> None:

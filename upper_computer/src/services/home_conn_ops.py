@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import QFileDialog, QWidget
 
@@ -128,9 +128,22 @@ def get_fleet_snapshot_op() -> Dict[str, Any]:
     }
 
 
-def save_fleet_op(robots: List[Dict[str, Any]], selected: List[str]) -> Dict[str, Any]:
-    """Persist fleet endpoints and active selection targets."""
-    return http_lower_bridge.save_fleet(robots, selected)
+def save_fleet_op(
+    robots: List[Dict[str, Any]],
+    selected: List[str],
+    rebind_identity: Optional[Tuple[str, str]] = None,
+) -> Dict[str, Any]:
+    """Persist fleet endpoints and active selection targets, optionally updating bound robot_uuid."""
+    res = http_lower_bridge.save_fleet(robots, selected)
+    if res.get("success") and rebind_identity:
+        from src.network.fleet_selection_store import get_fleet_selection_store
+
+        rid = str(rebind_identity[0] or "").strip().upper()
+        uuid_s = str(rebind_identity[1] or "").strip().lower()
+        if rid and uuid_s:
+            http_lower_bridge.registry.set_robot_uuid(rid, uuid_s, sync_studio_db=False, clear_duplicates=True)
+            get_fleet_selection_store().set_identity_conflict(rid, None)
+    return res
 
 
 def confirm_fleet_identity_op(robot_id: str) -> Dict[str, Any]:

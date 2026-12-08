@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from src.services.robot_ip_discovery_service import discover_robot_by_ip_op
+from src.ui.common.async_task import run_in_background
 from src.ui.home.home_overlays import HelpBubbleIcon
-from src.ui.home.home_theme import build_home_stylesheet, copy_text_to_clipboard, validate_robot_id
+from src.ui.home.home_theme import build_home_stylesheet, copy_text_to_clipboard
 
 _IPV4_PART_RE = re.compile(r"^\d{1,3}$")
 
@@ -155,101 +157,105 @@ class FixStreamModal(QDialog):
 
 
 class HomeAddRobotModal(QDialog):
-    """520px dialog mirroring #modal-add-robot with chip suggestions and IPv4/ID validation."""
+    """520px dialog accepting only robot IP/port, probing connectivity and onboard ID automatically."""
 
     def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._existing_ids, self._existing_ips = toast_mgr, set(), {}
+        self._toast_mgr, self._probing, self._closed, self._probe_seq = toast_mgr, False, False, 0
         self.result_robot: Optional[Dict[str, Any]] = None
         root, hdr, _ = _setup_modal(self, "添加机器人", 520, spacing=10)
-        hdr.addWidget(HelpBubbleIcon("连接说明\n机器人编号需与设备保持一致，添加后即可在局域网内直接控制。", parent=self))
+        hdr.addWidget(HelpBubbleIcon(
+            "连接说明\n仅需输入机器人局域网 IP（及默认端口 8090），系统会自动校验连通性并读取机器人 ID；\n"
+            "若该 ID 此前绑定了其他 IP，将自动替换为新 IP。", parent=self,
+        ))
         hdr.addWidget(_make_close_btn(self, self.reject))
 
-        _add_label_row(root, self, "机器人 ID (唯一标识):", "与下位机一致")
-        self.id_edit = QLineEdit(self)
-        self.id_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.id_edit.setMaxLength(20); self.id_edit.setPlaceholderText("如 A、B、R1")
-        self.id_edit.textChanged.connect(lambda: self.validate_id(False)); self.id_edit.returnPressed.connect(self.submit)
-        root.addWidget(self.id_edit)
-
-        self._err_lbl = QLabel("", self)
-        self._err_lbl.setWordWrap(True); self._err_lbl.setStyleSheet("color: #f87171; font-size: 12px;"); self._err_lbl.setVisible(False)
-        root.addWidget(self._err_lbl)
-
-        chips_bar = QHBoxLayout()
-        sug = QLabel("快捷推荐:", self); sug.setProperty("homeMuted", True)
-        self._chips_wrap = QHBoxLayout(); self._chips_wrap.setSpacing(6)
-        chips_bar.addWidget(sug); chips_bar.addLayout(self._chips_wrap); chips_bar.addStretch(1)
-        root.addLayout(chips_bar)
-
-        _add_label_row(root, self, "设备地址与端口:", "默认 8090")
+        _add_label_row(root, self, "设备 IP 地址与端口:", "自动识别机器人 ID · 默认 8090")
         ip_row = QHBoxLayout(); ip_row.setSpacing(8)
         self.ip_edit = QLineEdit(self)
-        self.ip_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.ip_edit.setPlaceholderText("输入机器人 IP"); self.ip_edit.returnPressed.connect(self.submit)
-        self.port_spin = QSpinBox(self)
-        self.port_spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.port_spin.setRange(80, 65535); self.port_spin.setFixedWidth(92); self.port_spin.setValue(8090)
-        btn_ok = _mk_btn(self, "确认添加", self.submit, home_btn="primary")
-        for w, st in ((self.ip_edit, 1), (self.port_spin, 0), (btn_ok, 0)):
+        self.ip_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.ip_edit.setPlaceholderText("例如 192.168.50.102")
+        self.ip_edit.textChanged.connect(lambda: self._clear_error_state()); self.ip_edit.returnPressed.connect(self.submit)
+
+        self.port_spin = QSpinBox(self); self.port_spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        if self.port_spin.lineEdit() is not None:
+            self.port_spin.lineEdit().setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            self.port_spin.lineEdit().returnPressed.connect(self.submit)
+        self.port_spin.setRange(80, 65535); self.port_spin.setFixedWidth(92); self.port_spin.setValue(8090)
+
+        self._btn_ok = _mk_btn(self, "确认添加", self.submit, home_btn="primary")
+        for w, st in ((self.ip_edit, 1), (self.port_spin, 0), (self._btn_ok, 0)):
             ip_row.addWidget(w, st)
         root.addLayout(ip_row)
 
-        footer = QHBoxLayout()
-        footer.addStretch(1)
-        footer.addWidget(_mk_btn(self, "取消", self.reject))
+        self._status_lbl = QLabel("", self); self._status_lbl.setWordWrap(True); self._status_lbl.setVisible(False)
+        root.addWidget(self._status_lbl)
+
+        footer = QHBoxLayout(); footer.addStretch(1)
+        self._btn_cancel = _mk_btn(self, "取消", self.reject); footer.addWidget(self._btn_cancel)
         root.addLayout(footer)
 
     def prepare_for_fleet(self, existing_robots: Iterable[Dict[str, Any]], default_port: int = 8090) -> None:
-        robots = [r for r in existing_robots if isinstance(r, dict) and r.get("id")]
-        self._existing_ids = {str(r["id"]).strip().upper() for r in robots}
-        self._existing_ips = {str(r.get("ip") or "").strip(): str(r["id"]).strip().upper() for r in robots if str(r.get("ip") or "").strip()}
-        self.result_robot = None
-        self.ip_edit.clear()
-        self.port_spin.setValue(int(default_port or 8090))
-        while self._chips_wrap.count() > 0:
-            item = self._chips_wrap.takeAt(0)
-            if (w := item.widget()) is not None:
-                w.setParent(None)
-                w.deleteLater()
-        sug = [chr(65 + i) for i in range(26) if chr(65 + i) not in self._existing_ids][:4]
-        next_id = sug[0] if sug else f"R{len(robots) + 1}"
-        for cand in [*sug, f"R{len(robots) + 1}", "G1_02"]:
-            chip = _mk_btn(
-                self, f"+{cand}",
-                lambda _=False, v=cand: (self.id_edit.setText(v), self.validate_id(False), self.id_edit.setFocus()),
-                css="QPushButton { padding: 2px 8px; font-size: 12px; }",
-            )
-            self._chips_wrap.addWidget(chip)
-        self.id_edit.setText(next_id)
-        self.validate_id(False)
+        del existing_robots
+        self._probing, self._closed = False, False; self._probe_seq += 1; self.result_robot = None
+        self.ip_edit.clear(); self.port_spin.setValue(int(default_port or 8090))
+        self._set_busy(False); self._clear_error_state(); self.ip_edit.setFocus()
 
-    def validate_id(self, show_error: bool = True) -> tuple[bool, str, str]:
-        ok, clean_id, err = validate_robot_id(self.id_edit.text())
-        if ok and clean_id in self._existing_ids:
-            ok, err = False, f"机器人 ID [{clean_id}] 已存在于受控列表中！"
-        invalid = (not ok) and (show_error or bool(self.id_edit.text().strip()))
-        self._err_lbl.setText(err if invalid else "")
-        self._err_lbl.setVisible(invalid)
-        self.id_edit.setProperty("invalid", invalid)
-        self.id_edit.style().polish(self.id_edit)
-        return ok, clean_id, err
+    def _clear_error_state(self) -> None:
+        if not self._probing:
+            self._status_lbl.setVisible(False); self._status_lbl.clear()
+        self.ip_edit.setProperty("invalid", False); self.ip_edit.style().polish(self.ip_edit)
+
+    def _set_status(self, msg: str, is_error: bool = False) -> None:
+        self._status_lbl.setStyleSheet(f"color: {'#f87171' if is_error else '#38bdf8'}; font-size: 12px;")
+        self._status_lbl.setText(msg); self._status_lbl.setVisible(bool(msg))
+        self.ip_edit.setProperty("invalid", is_error); self.ip_edit.style().polish(self.ip_edit)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._probing = busy
+        for w in (self.ip_edit, self.port_spin, self._btn_ok):
+            w.setEnabled(not busy)
+        self._btn_ok.setText("校验中..." if busy else "确认添加")
 
     def _warn(self, msg: str, kind: str, target: QWidget) -> None:
-        if self._toast_mgr is not None:
-            self._toast_mgr.show_toast(msg, kind)
+        self._set_status(msg, is_error=True)
+        if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
         target.setFocus()
 
     def submit(self) -> None:
-        ok, clean_id, err = self.validate_id(True)
-        if not ok:
-            return self._warn(err, "error", self.id_edit)
+        if self._probing: return
         ip = self.ip_edit.text().strip()
-        if not ip:
-            return self._warn("请输入机器人 Wi-Fi 局域网 IP 地址", "warning", self.ip_edit)
-        if not _is_valid_ipv4(ip):
-            return self._warn("请输入有效的 IPv4 地址，例如 192.168.50.102", "error", self.ip_edit)
-        if (owner := self._existing_ips.get(ip)) is not None:
-            return self._warn(f"IP {ip} 已被机器人 [{owner}] 占用，禁止重复录入", "error", self.ip_edit)
-        self.result_robot = {"id": clean_id, "ip": ip, "port": int(self.port_spin.value())}
+        if not ip: return self._warn("请输入机器人 Wi-Fi 局域网 IP 地址", "warning", self.ip_edit)
+        if not _is_valid_ipv4(ip): return self._warn("请输入有效的 IPv4 地址，例如 192.168.50.102", "error", self.ip_edit)
+        port = int(self.port_spin.value())
+        self._probe_seq += 1; seq = self._probe_seq
+        self._set_busy(True); self._set_status(f"正在校验 {ip}:{port} 连通性并查询机器人 ID...", is_error=False)
+        run_in_background(
+            lambda: discover_robot_by_ip_op(ip, port),
+            on_done=lambda r, s=seq: self._on_probe_done(s, r),
+            on_error=lambda e, s=seq: self._on_probe_err(s, e),
+        )
+
+    def _on_probe_done(self, seq: int, res: Any) -> None:
+        if self._closed or seq != self._probe_seq: return
+        self._set_busy(False)
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = (res or {}).get("msg") if isinstance(res, dict) else "校验失败，请检查机器人连接"
+            return self._warn(str(err or "校验失败"), "error", self.ip_edit)
+        self.result_robot = {
+            "id": res["robot_id"], "ip": res["ip"], "port": res["port"],
+            "uuid": res.get("robot_uuid", ""), "health": res.get("health"),
+        }
         self.accept()
+
+    def _on_probe_err(self, seq: int, err: str) -> None:
+        if self._closed or seq != self._probe_seq: return
+        self._set_busy(False); self._warn(f"校验异常: {str(err or '').splitlines()[0]}", "error", self.ip_edit)
+
+    def reject(self) -> None:
+        self._closed = True; self._probe_seq += 1; self._set_busy(False); super().reject()
+
+    def closeEvent(self, event: Any) -> None:
+        self._closed = True; self._probe_seq += 1; self._set_busy(False); super().closeEvent(event)
 
 
 class PassiveConfirmModal(QDialog):

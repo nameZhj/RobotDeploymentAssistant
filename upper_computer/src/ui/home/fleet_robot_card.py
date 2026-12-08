@@ -52,9 +52,11 @@ class FleetRobotCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.robot_id = str(robot.get("id") or "").strip().upper()
+        self.robot_ip = str(robot.get("ip") or "").strip()
+        self.robot_port = int(robot.get("port") or 8090)
         self._index, self._selected, self._health = index, bool(selected), health
         self.setObjectName("FleetRobotCard")
-        self.setMinimumWidth(130)
+        self.setMinimumWidth(148)
         self.setMaximumWidth(220)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -62,7 +64,7 @@ class FleetRobotCard(QFrame):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(4)
+        root.setSpacing(3)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -96,6 +98,12 @@ class FleetRobotCard(QFrame):
         self._id_lbl = QLabel(f"Robot {self.robot_id}", self)
         self._id_lbl.setStyleSheet("color: #f9fafb; font-size: 17px; font-weight: 700; background: transparent; border: none;")
         root.addWidget(self._id_lbl)
+
+        ip_text = (f"{self.robot_ip}:{self.robot_port}" if self.robot_port != 8090 else self.robot_ip) if self.robot_ip else "未配置 IP"
+        self._ip_lbl = QLabel(ip_text, self)
+        self._ip_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-family: Consolas, monospace; background: transparent; border: none;")
+        self._ip_lbl.setToolTip(f"http://{self.robot_ip}:{self.robot_port}" if self.robot_ip else "未配置设备 IP")
+        root.addWidget(self._ip_lbl)
 
         sub = QHBoxLayout()
         sub.setContentsMargins(0, 0, 0, 0)

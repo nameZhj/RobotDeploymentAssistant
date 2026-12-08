@@ -286,4 +286,6 @@ class HomeMainWindow(QMainWindow):
         self.blocking_overlay.cleanup(); self.toast_manager.cleanup()
         if self._wizard_modal is not None: self._wizard_modal.close()
         if self._ops_modal is not None: self._ops_modal.close()
+        from src.services.studio_launcher import close_studio_window
+        close_studio_window()
         super().closeEvent(event)

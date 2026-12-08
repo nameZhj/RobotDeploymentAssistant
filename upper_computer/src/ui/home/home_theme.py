@@ -221,7 +221,6 @@ def resolve_home_asset(filename: str) -> Optional[Path]:
     for candidate in (
         repo_root / "assets" / clean,
         repo_root / clean,
-        repo_root / "web" / "assets" / clean,
     ):
         if candidate.is_file():
             return candidate

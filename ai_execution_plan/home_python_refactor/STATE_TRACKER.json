@@ -227,7 +227,7 @@
       "step_id": "13",
       "title": "运维中心「实时日志与诊断」与「使用教程与图解」页签",
       "doc_file": "STEP_13_OPS_TAB_LOGS_AND_TUTORIAL.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/web/components/ops_tabs/tab_logs.html",
         "upper_computer/web/components/ops_tabs/tab_tutorial.html",
@@ -239,14 +239,14 @@
         "upper_computer/src/ui/home/log_parser_diag.py",
         "upper_computer/src/ui/home/ops_tab_tutorial.py"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Migrated assets/remote_guide.svg, implemented log_parser_diag.py (ANSI strip, 4 timestamp parsers, 4-level classifier, export filename, diag model), OpsTabLogs (5 sources, 15s container throttle, 3s active-only poll, QFileDialog export, fullscreen toggle, 6 diag fix actions), OpsTabTutorial (QSvgWidget + HTTP :8090 command table), and wired into OpsCenterModal."
     },
     {
       "step_id": "14",
       "title": "单 QApplication 切流、全量等价终审与旧 Web/Flask 下线",
       "doc_file": "STEP_14_SINGLE_QAPP_CUTOVER_PACKAGING_AND_PARITY_AUDIT.md",
-      "status": "pending",
+      "status": "done",
       "legacy_sources": [
         "upper_computer/main.py",
         "upper_computer/app.py",
@@ -265,8 +265,8 @@
         "upper_computer/build.ps1",
         "upper_computer/ChoreoNexus.spec"
       ],
-      "verified_closure": false,
-      "notes": ""
+      "verified_closure": true,
+      "notes": "Completed single-QApplication cutover in main.py (90L) & studio_launcher.py (rearm_event_flow + close_studio_window on HomeMainWindow exit), added joint_trajectory NPZ key compat, removed web/assets fallback, deleted app.py / web/ / run_test.bat, cleaned requirements/build.bat/build.ps1/ChoreoNexus.spec, and passed full compileall, verify_deep_closure, and offscreen single-QApplication multi-window smoke tests."
     }
   ]
 }
