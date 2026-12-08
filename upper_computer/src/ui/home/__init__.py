@@ -37,6 +37,7 @@ from src.ui.home.wizard_step3_image import WizardStep3Image
 from src.ui.home.wizard_step4_license import WizardStep4License
 from src.ui.home.wizard_step5_ready import WizardStep5Ready
 from src.ui.home.ops_center_modal import OPS_TAB_ALIASES, OPS_TABS, OpsCenterModal
+from src.ui.home.ops_tab_env_license import OpsTabEnvLicense
 from src.ui.home.ops_tab_image import OpsTabImage
 from src.ui.home.ops_tab_license import OpsTabLicense
 from src.ui.home.ops_tab_logs import LOG_SOURCES, OpsTabLogs
@@ -100,6 +101,7 @@ __all__ = [
     "OPS_TAB_ALIASES",
     "OpsCenterModal",
     "OpsTabRobots",
+    "OpsTabEnvLicense",
     "OpsTabLicense",
     "OpsTabPrecheck",
     "OpsTabNetwork",

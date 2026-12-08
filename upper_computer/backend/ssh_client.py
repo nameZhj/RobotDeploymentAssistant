@@ -20,12 +20,12 @@ logger = logging.getLogger("SSHManager")
 
 
 class SSHManager:
-    """SSH & SFTP 管理类，负责与宇树机器人进行通信与文件传输"""
+    """SSH & SFTP 管理类，负责与机器人进行通信与文件传输"""
 
     def __init__(self):
         self.host = WIRED_DEFAULT_ROBOT_IP
         self.port = 22
-        # W-7: 不再内置默认凭据 unitree/123，凭据必须由用户显式提供（/api/connect 或凭据存储）
+        # W-7: 不再内置默认 SSH 凭据，凭据必须由用户显式提供（/api/connect 或凭据存储）
         self.username = ""
         self.password = ""
         self.client: Optional[paramiko.SSHClient] = None

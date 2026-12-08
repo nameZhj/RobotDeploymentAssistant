@@ -367,7 +367,7 @@ class PreviewManager:
                 q["right_ankle_roll_joint"] = round(0.04 * np.sin(phase), 4)
                 q["right_hip_yaw_joint"] = round(0.02 * np.sin(phase), 4)
 
-                # 4. 双臂与手腕：完全符合宇树 G1 真实人体工学，肘关节向前自然弯曲，动作舒展自信
+                # 4. 双臂与手腕：完全符合 G1 真实人体工学，肘关节向前自然弯曲，动作舒展自信
                 # 乐句 1：随性嘻哈微摇 (Relaxed Groove)
                 sp_l1 = -0.25 - 0.15 * np.sin(phase)
                 sp_r1 = -0.25 + 0.15 * np.sin(phase)

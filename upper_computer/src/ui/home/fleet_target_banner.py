@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QFrame, QHBoxLayout, QLabel, QLayout,
-    QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
+    QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from backend.http_lower_bridge import http_lower_bridge
@@ -65,6 +65,7 @@ class FleetTargetBanner(QFrame):
         self._add_modal: Optional[HomeAddRobotModal] = None
 
         self.setObjectName("FleetTargetBanner")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("QFrame#FleetTargetBanner { background-color: #111827; border: 1px solid rgba(59, 130, 246, 51); border-radius: 10px; }")
         root = QVBoxLayout(self); root.setContentsMargins(14, 10, 14, 10); root.setSpacing(10)
         hdr = QHBoxLayout(); hdr.setSpacing(10)
@@ -85,10 +86,10 @@ class FleetTargetBanner(QFrame):
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True); self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setMinimumHeight(104); self._scroll.setMaximumHeight(172)
+        self._scroll.setFixedHeight(92)
         self._scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
         self._flow_host = QWidget(self._scroll)
-        self._flow_lay = QHBoxLayout(self._flow_host); self._flow_lay.setContentsMargins(0, 0, 0, 2); self._flow_lay.setSpacing(10)
+        self._flow_lay = QHBoxLayout(self._flow_host); self._flow_lay.setContentsMargins(0, 2, 0, 4); self._flow_lay.setSpacing(10)
         self._scroll.setWidget(self._flow_host)
         root.addWidget(self._scroll)
 
@@ -97,13 +98,11 @@ class FleetTargetBanner(QFrame):
         self._reg_cb = lambda _snap: (None if self._closing else self._registryExternalChanged.emit())
         self._registry.subscribe(self._reg_cb)
 
-        self._health_timer = QTimer(self)
-        self._health_timer.setInterval(4000)
+        self._health_timer = QTimer(self); self._health_timer.setInterval(4000)
         self._health_timer.timeout.connect(lambda: self.refresh_fleet_health(True))
         self.sync_from_registry()
         if auto_start:
-            self._health_timer.start()
-            QTimer.singleShot(0, lambda: self.refresh_fleet_health(False))
+            self._health_timer.start(); QTimer.singleShot(0, lambda: self.refresh_fleet_health(False))
         self.destroyed.connect(self.cleanup)
 
     @property
@@ -118,17 +117,12 @@ class FleetTargetBanner(QFrame):
     def _saving_selection_count(self) -> int: return self._state.saving_selection_count
 
     def sync_from_registry(self) -> None:
-        if self._closing or self._state.saving_selection_count > 0:
-            return
-        snap = get_fleet_snapshot_op()
-        self._state.default_port = int(snap.get("default_port") or 8090)
+        if self._closing or self._state.saving_selection_count > 0: return
+        snap = get_fleet_snapshot_op(); self._state.default_port = int(snap.get("default_port") or 8090)
         changed, sel_changed = self._state.apply_backend_sync(snap.get("robots"), selected_list=snap.get("selected"), force_replace=True)
-        if changed or not self._flow_lay.count():
-            self.render_target_cards()
-        if changed:
-            self.fleetChanged.emit([dict(r) for r in self._state.fleet])
-        if sel_changed:
-            self.selectionChanged.emit(self.get_effective_selected_robots())
+        if changed or not self._flow_lay.count(): self.render_target_cards()
+        if changed: self.fleetChanged.emit([dict(r) for r in self._state.fleet])
+        if sel_changed: self.selectionChanged.emit(self.get_effective_selected_robots())
 
     def get_effective_selected_robots(self) -> List[str]: return self._state.effective_selected()
     def get_targets_map(self) -> Dict[str, Dict[str, Any]]: return self._state.targets_map()
@@ -232,16 +226,12 @@ class FleetTargetBanner(QFrame):
 
     def _on_health_result(self, req_seq: int, silent: bool, res: Any) -> None:
         self._health_poll_inflight = False
-        if self._closing or not isinstance(res, dict) or not isinstance(res.get("robots"), dict):
-            return
+        if self._closing or not isinstance(res, dict) or not isinstance(res.get("robots"), dict): return
         if self._state.saving_selection_count == 0 and req_seq == self._state.selection_edit_seq:
             changed, sel_changed = self._state.apply_backend_sync(res.get("fleet"), res.get("rebound"), res.get("selected"))
-            if changed:
-                self.fleetChanged.emit([dict(r) for r in self._state.fleet])
-            if sel_changed:
-                self.selectionChanged.emit(self.get_effective_selected_robots())
-        self._state.health_map = dict(res["robots"])
-        self.render_target_cards()
+            if changed: self.fleetChanged.emit([dict(r) for r in self._state.fleet])
+            if sel_changed: self.selectionChanged.emit(self.get_effective_selected_robots())
+        self._state.health_map = dict(res["robots"]); self.render_target_cards()
         online_cnt = sum(1 for h in self._state.health_map.values() if isinstance(h, dict) and h.get("online"))
         self.healthUpdated.emit(online_cnt, len(self._state.fleet))
         if not silent:
@@ -256,34 +246,41 @@ class FleetTargetBanner(QFrame):
     def render_target_cards(self) -> None:
         _clear_layout(self._flow_lay)
         if not self._state.fleet:
-            empty = QWidget(self._flow_host)
-            el = QVBoxLayout(empty)
-            el.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty = QWidget(self._flow_host); el = QVBoxLayout(empty); el.setAlignment(Qt.AlignmentFlag.AlignCenter)
             for txt, css in (("暂无在线机器人", "color: #f9fafb; font-size: 13px; font-weight: 600;"), ("点击扫描、添加机器人，或在运维中心管理设备", "color: #6b7280; font-size: 12px;")):
-                lbl = QLabel(txt, empty)
-                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                lbl.setStyleSheet(css)
-                el.addWidget(lbl)
-            self._flow_lay.addWidget(empty, 1)
-            self._set_select_all_ui(False, False)
-            return self._summary_lbl.setText("已选: 无")
+                lbl = QLabel(txt, empty); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet(css); el.addWidget(lbl)
+            self._flow_lay.addWidget(empty, 1); self._set_select_all_ui(False, False); self._summary_lbl.setText("已选: 无")
+        else:
+            eff = set(self.get_effective_selected_robots())
+            for idx, robot in enumerate(self._state.fleet):
+                rid = robot["id"]
+                card = FleetRobotCard(robot, idx, rid in eff, self._state.health_map.get(rid), self._flow_host)
+                card.cardClicked.connect(self.handle_card_click); card.removeRequested.connect(self.remove_robot)
+                card.confirmIdentityRequested.connect(self.confirm_robot_identity); card.clearEstopRequested.connect(self.clear_robot_estop)
+                self._flow_lay.addWidget(card)
+            self._flow_lay.addStretch(1); self._set_select_all_ui(True, len(eff) == len(self._state.fleet))
+            self._summary_lbl.setText(f"已选: {self.get_selection_summary_text()}")
+        self._sync_scroll_height(); QTimer.singleShot(0, self._sync_scroll_height)
 
-        eff = set(self.get_effective_selected_robots())
-        for idx, robot in enumerate(self._state.fleet):
-            rid = robot["id"]
-            card = FleetRobotCard(robot, idx, rid in eff, self._state.health_map.get(rid), self._flow_host)
-            card.cardClicked.connect(self.handle_card_click)
-            card.removeRequested.connect(self.remove_robot)
-            card.confirmIdentityRequested.connect(self.confirm_robot_identity)
-            card.clearEstopRequested.connect(self.clear_robot_estop)
-            self._flow_lay.addWidget(card)
-        self._flow_lay.addStretch(1)
-        self._set_select_all_ui(True, len(eff) == len(self._state.fleet))
-        self._summary_lbl.setText(f"已选: {self.get_selection_summary_text()}")
+    def _sync_scroll_height(self) -> None:
+        if self._closing: return
+        heights = [w.sizeHint().height() for i in range(self._flow_lay.count()) if (w := self._flow_lay.itemAt(i).widget()) is not None]
+        needed = max(heights, default=80) + 6
+        vp_w = max(1, self._scroll.viewport().width())
+        if self._flow_host.sizeHint().width() > vp_w or self._scroll.horizontalScrollBar().isVisible():
+            needed += max(14, self._scroll.horizontalScrollBar().sizeHint().height()) + 2
+        if needed > 192:
+            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded); target_h = 192
+        else:
+            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); target_h = max(92, needed)
+        if self._scroll.height() != target_h:
+            self._scroll.setFixedHeight(target_h); self.updateGeometry()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event); self._sync_scroll_height()
 
     def _toast(self, msg: str, kind: str = "info") -> None:
-        if self._toast_mgr is not None:
-            self._toast_mgr.show_toast(msg, kind)
+        if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
 
     def cleanup(self) -> None:
         self._closing = True

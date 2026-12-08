@@ -5,30 +5,15 @@
 from __future__ import annotations
 
 from typing import List, Optional, Sequence
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QEnterEvent, QGuiApplication
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QCursor, QEnterEvent, QFontMetrics, QGuiApplication
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 from src.ui.design_system import tokens as _t
 
 from src.ui.design_system.svg_icons import render_svg_icon
 from src.ui.design_system.tokens import (
-    C_ACCENT,
-    C_ACCENT_DIM,
-    C_CONTROL,
-    C_CONTROL_HOVER,
-    C_DANGER,
-    C_DANGER_DIM,
-    C_OK,
-    C_OK_DIM,
-    C_TEXT_1,
-    C_TEXT_2,
-    C_WARN,
-    C_WARN_DIM,
-    H_BTN,
-    H_BTN_SM,
-    H_BTN_XS,
-    LINE,
-    R_BTN,
+    C_ACCENT, C_ACCENT_DIM, C_CONTROL, C_CONTROL_HOVER, C_DANGER, C_DANGER_DIM,
+    C_OK, C_OK_DIM, C_TEXT_1, C_TEXT_2, C_WARN, C_WARN_DIM, H_BTN, H_BTN_SM, H_BTN_XS, LINE, R_BTN,
 )
 
 _SIZE_HEIGHTS = {"md": H_BTN, "sm": H_BTN_SM, "xs": H_BTN_XS}
@@ -183,57 +168,58 @@ class UBadge(QLabel):
 
 
 class _HelpPopupCard(QFrame):
-    """Frameless floating help card shown when hovering a UHelpIcon."""
+    """Frameless floating help card shown when hovering or clicking a UHelpIcon."""
 
     def __init__(self) -> None:
         flags = Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
         super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setMaximumWidth(300)
+        self.setFixedWidth(320)
         self.setStyleSheet(f"_HelpPopupCard {{ background: {_t.C_FLOAT_2}; border: 1px solid {_t.C_FLOAT_EDGE}; border-radius: 6px; }}")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(4)
-        self._title_lbl = QLabel(self)
+        lay = QVBoxLayout(self); lay.setContentsMargins(10, 8, 10, 8); lay.setSpacing(4)
+        self._title_lbl = QLabel(self); self._title_lbl.setWordWrap(True)
+        self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._title_lbl.setFixedWidth(300)
         self._title_lbl.setStyleSheet(f"color: {_t.C_TEXT_1}; font-size: 12px; font-weight: 600; border: none;")
-        self._body_lbl = QLabel(self)
-        self._body_lbl.setWordWrap(True)
-        self._body_lbl.setStyleSheet(f"color: {_t.C_TEXT_2}; font-size: 11px; line-height: 1.45; border: none;")
-        lay.addWidget(self._title_lbl)
-        lay.addWidget(self._body_lbl)
+        self._body_lbl = QLabel(self); self._body_lbl.setWordWrap(True)
+        self._body_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._body_lbl.setFixedWidth(300)
+        self._body_lbl.setStyleSheet(f"color: {_t.C_TEXT_2}; font-size: 11px; border: none;")
+        lay.addWidget(self._title_lbl); lay.addWidget(self._body_lbl)
 
     def set_content(self, title: str, text: str) -> None:
-        self._title_lbl.setText(title)
-        self._title_lbl.setVisible(bool(title))
-        self._body_lbl.setText(text)
-        self.adjustSize()
+        self._title_lbl.setText(title); self._title_lbl.setVisible(bool(title)); self._body_lbl.setText(text)
+        self.ensurePolished(); self._title_lbl.ensurePolished(); self._body_lbl.ensurePolished()
+        body_fm = QFontMetrics(self._body_lbl.font()).boundingRect(QRect(0, 0, 300, 10000), Qt.TextFlag.TextWordWrap, text).height()
+        body_h = max(body_fm, self._body_lbl.heightForWidth(300), self._body_lbl.sizeHint().height()) + 6
+        self._body_lbl.setMinimumHeight(body_h)
+        title_h = 0
+        if title:
+            t_fm = QFontMetrics(self._title_lbl.font()).boundingRect(QRect(0, 0, 300, 1000), Qt.TextFlag.TextWordWrap, title).height()
+            title_h = max(t_fm, self._title_lbl.heightForWidth(300), self._title_lbl.sizeHint().height()) + 6
+            self._title_lbl.setMinimumHeight(title_h)
+        self.setFixedSize(320, title_h + body_h + (20 if title else 16))
 
 
 class UHelpIcon(QWidget):
-    """Circular '?' button in top-right headers that opens a floating help popup on hover."""
+    """Circular '?' button in top-right headers that opens a floating help popup on hover or click."""
 
     def __init__(self, help_text: str = "", title: str = "操作提示", size: int = 18, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._help_text, self._help_title, self._size = help_text.strip(), title.strip(), size
         self._popup: Optional[_HelpPopupCard] = None
-        self.setFixedSize(size, size)
-        self.setCursor(Qt.CursorShape.WhatsThisCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._app_filter_installed = False
+        self.setFixedSize(size, size); self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor); self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setAccessibleName(self._help_title or "操作提示")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self._circle = QLabel("?", self)
-        self._circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._circle.setFixedSize(size, size)
-        lay.addWidget(self._circle)
-        self._apply_circle_style(hovered=False)
-        self.destroyed.connect(self._cleanup_popup)
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        self._circle = QLabel("?", self); self._circle.setAlignment(Qt.AlignmentFlag.AlignCenter); self._circle.setFixedSize(size, size)
+        lay.addWidget(self._circle); self._apply_circle_style(hovered=False); self.destroyed.connect(self._hide_popup)
 
     def set_help_text(self, help_text: str, title: Optional[str] = None) -> None:
         self._help_text = help_text.strip()
-        if title is not None:
-            self._help_title = title.strip()
+        if title is not None: self._help_title = title.strip()
         if self._popup is not None and self._popup.isVisible():
             self._popup.set_content(self._help_title, self._help_text)
 
@@ -245,10 +231,8 @@ class UHelpIcon(QWidget):
         )
 
     def _show_popup(self) -> None:
-        if not self._help_text:
-            return
-        if self._popup is None:
-            self._popup = _HelpPopupCard()
+        if not self._help_text: return
+        if self._popup is None: self._popup = _HelpPopupCard()
         self._popup.set_content(self._help_title, self._help_text)
         anchor = self.mapToGlobal(QPoint(self.width(), self.height() + 6))
         x, y = anchor.x() - self._popup.width(), anchor.y()
@@ -259,28 +243,43 @@ class UHelpIcon(QWidget):
             if y + self._popup.height() > geo.bottom() - 6:
                 y = self.mapToGlobal(QPoint(0, -6)).y() - self._popup.height()
             y = max(geo.top() + 6, y)
-        self._popup.move(x, y)
-        self._popup.show()
+        self._popup.move(x, y); self._popup.show()
+        if not self._app_filter_installed and (app := QApplication.instance()) is not None:
+            app.installEventFilter(self); self._app_filter_installed = True
 
-    def _cleanup_popup(self) -> None:
+    def _hide_popup(self) -> None:
+        self._apply_circle_style(hovered=False)
+        if self._app_filter_installed and (app := QApplication.instance()) is not None:
+            try: app.removeEventFilter(self)
+            except RuntimeError: pass
+            self._app_filter_installed = False
         if self._popup is not None:
-            self._popup.hide()
-            self._popup.deleteLater()
-            self._popup = None
+            self._popup.hide(); self._popup.deleteLater(); self._popup = None
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if self._popup is not None:
+            et = event.type()
+            if et in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate, QEvent.Type.Wheel, QEvent.Type.NonClientAreaMouseButtonPress):
+                self._hide_popup()
+            elif et in (QEvent.Type.Move, QEvent.Type.Resize) and obj is self.window():
+                self._hide_popup()
+            elif et == QEvent.Type.KeyPress and hasattr(event, "key") and event.key() == Qt.Key.Key_Escape:
+                self._hide_popup()
+            elif et == QEvent.Type.MouseButtonPress and obj not in (self, self._circle):
+                self._hide_popup()
+        return False
+
+    def mousePressEvent(self, event: QEvent) -> None:
+        if self._popup is not None and self._popup.isVisible():
+            self._hide_popup()
+        else:
+            self._apply_circle_style(hovered=True); self._show_popup()
+        super().mousePressEvent(event)
 
     def enterEvent(self, event: QEnterEvent) -> None:
-        self._apply_circle_style(hovered=True)
-        self._show_popup()
+        if self.isVisible() and self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._apply_circle_style(hovered=True); self._show_popup()
         super().enterEvent(event)
 
-    def leaveEvent(self, event: QEvent) -> None:
-        self._apply_circle_style(hovered=False)
-        if self._popup is not None:
-            self._popup.hide()
-        super().leaveEvent(event)
-
-    def hideEvent(self, event: QEvent) -> None:
-        self._apply_circle_style(hovered=False)
-        if self._popup is not None:
-            self._popup.hide()
-        super().hideEvent(event)
+    def leaveEvent(self, event: QEvent) -> None: self._hide_popup(); super().leaveEvent(event)
+    def hideEvent(self, event: QEvent) -> None: self._hide_popup(); super().hideEvent(event)

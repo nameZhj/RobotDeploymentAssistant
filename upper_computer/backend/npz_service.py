@@ -7,7 +7,7 @@ from typing import Dict, Any, List
 logger = logging.getLogger("NPZService")
 
 
-# 宇树 G1 标准 21 关节点定义
+# G1 标准 21 关节点定义
 G1_JOINT_NAMES = [
     "pelvis",        # 0: 骨盆/根节点
     "spine",         # 1: 脊椎
@@ -41,7 +41,7 @@ G1_BONE_PAIRS = [
     [0, 17], [17, 18], [18, 19], [19, 20]  # 右腿
 ]
 
-# 宇树 G1 29-DOF 真实机器人 30 刚体连杆名称
+# G1 29-DOF 真实机器人 30 刚体连杆名称
 G1_30_LINK_NAMES = [
     "pelvis",               # 0
     "left_hip_pitch",       # 1
@@ -75,7 +75,7 @@ G1_30_LINK_NAMES = [
     "right_wrist_yaw"       # 29
 ]
 
-# 宇树 G1 29-DOF 真实 30 刚体骨骼拓扑 (精确非零运动学连通树)
+# G1 29-DOF 真实 30 刚体骨骼拓扑 (精确非零运动学连通树)
 G1_30_BONE_PAIRS = [
     # 躯干与胸腔 (0: pelvis -> 6: waist_roll -> 12, 13: shoulders)
     [0, 6], [6, 12], [6, 13], [12, 13],

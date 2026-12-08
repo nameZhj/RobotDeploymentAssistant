@@ -29,7 +29,7 @@
    - 挂载 `#wizard-already-ready-banner`：打开弹窗即异步调 `run_startup_check_op`，若 `connected && !first_time && has_license && license_valid && is_container_running && is_ctrl_running`，显示绿色提示横幅与 `"直接返回控制台"` 按钮。
 2. **`upper_computer/src/ui/home/wizard_step1_connect.py`**（建议 `<= 260` 行）
    - `# @exports: WizardStep1Connect`
-   - 左栏卡片（`"机器人连接参数"` / 徽章 `"宇树标准网段"`）：主机 IP（默认 `192.168.123.164`）、端口（`22`）、SSH 用户名（默认占位 `SSH 用户名`）、SSH 密码（`Password` 模式）、`"连接机器人"`、`"下一步"`。
+   - 左栏卡片（`"机器人连接参数"` / 徽章 `"标准有线网段"`）：主机 IP（默认 `192.168.123.164`）、端口（`22`）、SSH 用户名（默认占位 `SSH 用户名`）、SSH 密码（`Password` 模式）、`"连接机器人"`、`"下一步"`。
    - 右栏卡片（`"本机网卡直连与自愈"` / `"常驻守护中"`）：本机网卡下拉、`"刷新"`、`"恢复 DHCP"`、网卡状态徽章、`"设为 192.168.123.200"`（仅显式点击执行）、`"探测并连接机器人"`、全网扫描区 `"全网扫描"`（默认扫描 `192.168.123.`）及结果列表每项 `"连接此设备"` 按钮。
    - 自动流：进入 Step 1 自动查状态后调 `auto_connect_op(True)`；若连通，延迟 `400ms` 自动跳过 Step 2 直达 Step 3；点 `"下一步"` 时若网络已连通同样跳过 Step 2 直达 Step 3。
 3. **`upper_computer/src/ui/home/wizard_step2_precheck.py`**（建议 `<= 220` 行）

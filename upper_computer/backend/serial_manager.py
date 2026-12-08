@@ -237,7 +237,7 @@ class SerialManager:
                 hwid = p.hwid or ""
                 name = p.device or ""
 
-                # 检测是否为常用 USB 转串口芯片（宇树 LoRa 模块多用 CH340/CH341/CP210x/FTDI）
+                # 检测是否为常用 USB 转串口芯片（LoRa 模块多用 CH340/CH341/CP210x/FTDI）
                 is_ch341 = any(k in desc.lower() or k in hwid.lower() for k in ["ch34", "usb-serial", "cp210", "ftdi", "uart"])
                 is_current = (self.ser is not None and self.ser.is_open and self.current_port == name)
 

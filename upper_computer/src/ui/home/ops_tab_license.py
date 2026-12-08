@@ -70,15 +70,15 @@ class OpsTabLicense(QWidget):
 
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._closing, self._embedded = toast_mgr, False, embedded
         self._machine_id, self._license_content, self._active_task = "", "", None
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_proc_line)
         self._emitter.taskFinished.connect(self._on_proc_finished)
 
-        root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(12)
+        root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(10 if embedded else 12)
         top = QHBoxLayout(); top.setSpacing(12)
 
         # Card 1: Machine ID
@@ -97,6 +97,8 @@ class OpsTabLicense(QWidget):
         b2 = QLabel("license.json", c2); b2.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 10px; padding: 2px 8px; font-size: 11px;")
         h2.addWidget(b2); l2.addLayout(h2)
         self.drop_zone = _OpsLicenseDropZone(c2)
+        if embedded:
+            self.drop_zone.setMinimumHeight(76)
         self.drop_zone.clicked.connect(self.pick_license_file)
         self.drop_zone.fileDropped.connect(self.handle_license_file)
         self.drop_zone.invalidDropped.connect(lambda m: self._toast(m, "error"))
@@ -109,6 +111,10 @@ class OpsTabLicense(QWidget):
         h3 = QHBoxLayout(); h3.addWidget(self._title("授权状态", c3)); h3.addStretch(1)
         h3.addWidget(_btn("清空", c3, slot=self.clear_result)); l3.addLayout(h3)
         self.result_view = QTextBrowser(c3); self.result_view.setOpenLinks(False)
+        if embedded:
+            self.result_view.setMinimumHeight(80); self.result_view.setMaximumHeight(120)
+        else:
+            self.result_view.setMinimumHeight(130)
         self.result_view.setStyleSheet("background: rgba(15,23,42,150); border: 1px solid #1e293b; border-radius: 6px; color: #e2e8f0; padding: 6px;")
         self.result_view.setHtml(_EMPTY_HTML); l3.addWidget(self.result_view, 1)
 
@@ -121,7 +127,7 @@ class OpsTabLicense(QWidget):
         self._style_badge(self.badge_ctrl, False); self._style_badge(self.badge_http, False)
         br.addWidget(self.badge_ctrl); br.addWidget(self.badge_http); br.addStretch(1)
         pl.addWidget(self.lbl_proc_title); pl.addWidget(self.lbl_proc_desc); pl.addLayout(br); l3.addWidget(self.proc_box)
-        root.addWidget(c3, 1)
+        root.addWidget(c3, 0 if embedded else 1)
 
     @staticmethod
     def _title(text: str, parent: QWidget) -> QLabel:

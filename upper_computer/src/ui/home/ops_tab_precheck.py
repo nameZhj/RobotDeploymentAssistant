@@ -40,7 +40,9 @@ def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[
     return b
 
 
-def _clear_grid(lay: QLayout) -> None:
+def _clear_grid(lay: QGridLayout) -> None:
+    for r in range(lay.rowCount()):
+        lay.setRowStretch(r, 0)
     while lay.count() > 0:
         if (w := lay.takeAt(0).widget()) is not None:
             w.setParent(None); w.deleteLater()
@@ -49,9 +51,9 @@ def _clear_grid(lay: QLayout) -> None:
 class OpsTabPrecheck(QWidget):
     """Tab 5 mirroring #tab-precheck + TabPrecheck in js/tab_panels.js."""
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._closing, self._embedded = toast_mgr, False, embedded
         self._fix_modal: Optional[FixStreamModal] = None
         self._active_task_id: Optional[str] = None
         self._emitter = QtTaskStreamEmitter(self)
@@ -71,15 +73,23 @@ class OpsTabPrecheck(QWidget):
         hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_refresh); hdr.addWidget(self.btn_fix_ch341)
         vl.addLayout(hdr)
 
-        scroll = QScrollArea(card); scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        self._grid_host = QWidget(scroll)
+        if embedded:
+            self._grid_host = QWidget(card)
+        else:
+            scroll = QScrollArea(card); scroll.setWidgetResizable(True)
+            scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+            self._grid_host = QWidget(scroll)
+        self._grid_host.setStyleSheet("background: transparent;")
         self._grid = QGridLayout(self._grid_host); self._grid.setContentsMargins(0, 0, 0, 0); self._grid.setSpacing(10)
         hint = QLabel("点击「刷新预检」开始检测", self._grid_host); hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
         self._grid.addWidget(hint, 0, 0, 1, 2)
-        scroll.setWidget(self._grid_host); vl.addWidget(scroll, 1)
-        root.addWidget(card, 1)
+        if embedded:
+            vl.addWidget(self._grid_host)
+            root.addWidget(card)
+        else:
+            scroll.setWidget(self._grid_host); vl.addWidget(scroll, 1)
+            root.addWidget(card, 1)
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
@@ -112,6 +122,7 @@ class OpsTabPrecheck(QWidget):
             self._grid.addWidget(empty, 0, 0, 1, 2); return
         for idx, (key, item) in enumerate(valid_items):
             self._grid.addWidget(self._build_item_card(key, item), idx // 2, idx % 2)
+        self._grid.setRowStretch((len(valid_items) + 1) // 2, 1)
         if not data.get("all_passed"):
             self._toast("检测到部分环境指标异常，请检查对应预检项", "warning")
 

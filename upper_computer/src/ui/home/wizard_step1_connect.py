@@ -59,7 +59,7 @@ class WizardStep1Connect(QWidget):
         left = QFrame(self); left.setProperty("homeCard", True)
         ll = QVBoxLayout(left); ll.setContentsMargins(16, 14, 16, 14); ll.setSpacing(10)
         lh = QHBoxLayout(); lh.addWidget(QLabel("机器人连接参数", left)); lh.addStretch(1)
-        b_seg = QLabel("宇树标准网段", left); b_seg.setProperty("homeBadge", True); lh.addWidget(b_seg); ll.addLayout(lh)
+        b_seg = QLabel("标准有线网段", left); b_seg.setProperty("homeBadge", True); lh.addWidget(b_seg); ll.addLayout(lh)
 
         ll.addWidget(QLabel("机器人 IP 地址", left))
         self.host_input = _mk_edit(left, "192.168.123.164"); ll.addWidget(self.host_input)

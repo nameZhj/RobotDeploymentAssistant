@@ -14,12 +14,12 @@ from src.domain.trajectory_entities import ControlPoint2D
 from src.services.studio_state_service import StudioStateService
 from src.ui.design_system.tokens import C_ACCENT, C_CANVAS, C_DANGER, C_OK, C_TEXT_2, C_TEXT_3, C_WARN
 
-G1_ROBOT_WIDTH_M: float = 0.45  # Unitree G1 official width: 450 mm (1320 x 450 x 200 mm)
+G1_ROBOT_WIDTH_M: float = 0.45  # G1 official width: 450 mm (1320 x 450 x 200 mm)
 G1_ROBOT_RADIUS_M: float = G1_ROBOT_WIDTH_M * 0.5
 
 
 def robot_marker_radius_px(ppm: float) -> float:
-    """Return pixel radius corresponding to Unitree G1's 0.45 m real width at current map scale."""
+    """Return pixel radius corresponding to G1's 0.45 m real width at current map scale."""
     return max(1.5, G1_ROBOT_RADIUS_M * max(0.0, float(ppm)))
 
 

@@ -602,7 +602,7 @@ fi
                 ssh_manager.execute_command(f"docker cp /etc/machine-id {container_name}:/etc/machine-id 2>/dev/null || true", sudo=True)
                 ssh_manager.execute_command(f"docker exec {container_name} chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group 2>/dev/null || true", sudo=True)
 
-                # 自动配置宇树系统开机自启动钩子 /docker_config/custom_startup.sh (同时联合拉起 lower_computer 与 mimic deploy)
+                # 自动配置机器人系统开机自启动钩子 /docker_config/custom_startup.sh (同时联合拉起 lower_computer 与 mimic deploy)
                 stream_callback("[INFO] 正在写入联合开机自启动钩子 (/docker_config/custom_startup.sh) ...\n", False)
                 startup_script = self._render_unified_custom_startup()
                 ssh_manager.write_remote_text_file(startup_script, "/docker_config/custom_startup.sh", sudo=True)

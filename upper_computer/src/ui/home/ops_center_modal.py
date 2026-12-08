@@ -1,5 +1,5 @@
 # @file: src/ui/home/ops_center_modal.py
-# @brief: 7-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch.
+# @brief: 6-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch.
 # @exports: OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
 
 from __future__ import annotations
@@ -15,20 +15,18 @@ from PySide6.QtWidgets import (
 from src.services.home_deploy_ops import config_autostart_op
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
+from src.ui.home.ops_tab_env_license import OpsTabEnvLicense
 from src.ui.home.ops_tab_image import OpsTabImage
-from src.ui.home.ops_tab_license import OpsTabLicense
 from src.ui.home.ops_tab_logs import OpsTabLogs
 from src.ui.home.ops_tab_network import OpsTabNetwork
-from src.ui.home.ops_tab_precheck import OpsTabPrecheck
 from src.ui.home.ops_tab_robots import OpsTabRobots
 from src.ui.home.ops_tab_tutorial import OpsTabTutorial
 
 OPS_TABS: Tuple[Tuple[str, str], ...] = (
     ("tab-robots", "机器人管理"),
     ("tab-network", "网络管理"),
-    ("tab-license", "License 管理"),
+    ("tab-license", "环境预检与 License"),
     ("tab-image", "舞蹈与镜像管理"),
-    ("tab-precheck", "环境预检"),
     ("tab-logs", "实时日志与诊断"),
     ("tab-tutorial", "使用教程与图解"),
 )
@@ -36,6 +34,7 @@ OPS_TABS: Tuple[Tuple[str, str], ...] = (
 OPS_TAB_ALIASES: Dict[str, str] = {
     "tab-3d-player": "tab-network",
     "tab-dance-update": "tab-image",
+    "tab-precheck": "tab-license",
 }
 
 
@@ -60,8 +59,13 @@ class OpsCenterModal(QDialog):
         self.setObjectName("OpsCenterModal")
         self.setWindowTitle("VSISLAB 机器人运维与调试中心")
         self.setModal(True)
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         self.setMinimumSize(960, 640)
-        self.setMaximumSize(1480, 960)
         self.resize(1280, 820)
         self.setStyleSheet(build_home_stylesheet())
 
@@ -75,14 +79,15 @@ class OpsCenterModal(QDialog):
         self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
         self.tab_robots = OpsTabRobots(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
         self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_license = OpsTabLicense(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_env_license = OpsTabEnvLicense(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_license = self.tab_env_license.license_panel
+        self.tab_precheck = self.tab_env_license.precheck_panel
         self.tab_image = OpsTabImage(toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_precheck = OpsTabPrecheck(toast_mgr=toast_mgr, parent=self.stack)
         self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, parent=self.stack)
         self.tab_tutorial = OpsTabTutorial(parent=self.stack)
         self.tab_robots.fleetChanged.connect(self.statusChanged.emit)
         self.tab_network.statusChanged.connect(self.statusChanged.emit)
-        self.tab_license.licenseDeployed.connect(self.licenseDeployed.emit)
+        self.tab_env_license.licenseDeployed.connect(self.licenseDeployed.emit)
         self.tab_image.danceUpdated.connect(self.danceUpdated.emit)
         self.tab_image.statusChanged.connect(self.statusChanged.emit)
         self.tab_logs.fixActionRequested.connect(self.handle_diag_fix_action)
@@ -91,9 +96,8 @@ class OpsCenterModal(QDialog):
         self._tab_widgets: Dict[str, QWidget] = {
             "tab-robots": self.tab_robots,
             "tab-network": self.tab_network,
-            "tab-license": self.tab_license,
+            "tab-license": self.tab_env_license,
             "tab-image": self.tab_image,
-            "tab-precheck": self.tab_precheck,
             "tab-logs": self.tab_logs,
             "tab-tutorial": self.tab_tutorial,
         }
@@ -111,11 +115,7 @@ class OpsCenterModal(QDialog):
         hl = QHBoxLayout(bar); hl.setContentsMargins(18, 12, 18, 12)
         title = QLabel("VSISLAB 机器人运维与调试中心", bar)
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb; border: none;")
-        btn_close = QPushButton("✕", bar); btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_close.setFixedSize(30, 30)
-        btn_close.setToolTip("关闭运维与调试中心 (Esc)")
-        btn_close.setStyleSheet("QPushButton { background: transparent; border: none; color: #9ca3af; font-size: 15px; border-radius: 6px; padding: 0; } QPushButton:hover { background: rgba(255,255,255,24); color: #ffffff; }")
-        btn_close.clicked.connect(self.close)
-        hl.addWidget(title); hl.addStretch(1); hl.addWidget(btn_close)
+        hl.addWidget(title); hl.addStretch(1)
         return bar
 
     def _build_sidebar(self) -> QFrame:
@@ -170,7 +170,7 @@ class OpsCenterModal(QDialog):
         self._closing = False
         for w in self._tab_widgets.values():
             if hasattr(w, "_closing"): w._closing = False
-        if (scr := QGuiApplication.primaryScreen()) is not None:
+        if not self.isMaximized() and (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             if geo.width() > 200 and geo.height() > 200:
                 self.resize(min(1480, max(960, int(geo.width() * 0.95))), min(960, max(640, int(geo.height() * 0.90))))

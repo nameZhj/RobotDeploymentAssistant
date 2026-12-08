@@ -1,4 +1,4 @@
-# 宇树 G1 29-DoF（带橡胶假手）URDF 模型
+# G1 29-DoF（带橡胶假手）URDF 模型
 
 来源：`/home/ubuntu/vsis_amp_release/robots/`（V-SIS AMP release，该目录为只读源，本文件夹为其完整副本，可自由使用）。
 

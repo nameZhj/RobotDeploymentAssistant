@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (229 modules)
+## upper_computer (230 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -154,10 +154,11 @@ upper_computer/src/ui/home/home_overlays.py | Delayed 500ms blocking progress ov
 upper_computer/src/ui/home/home_teleop_binder.py | Home keyboard/mouse 5Hz dual-track teleop binder reusing UnifiedQtTeleopController, UnifiedTeleopKeyFilter, and global E-Stop. | HomeTeleopBinder
 upper_computer/src/ui/home/home_theme.py | Cyber-dark Home CSS token parity, scoped QSS stylesheet, robot ID validator, and clipboard helper. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
 upper_computer/src/ui/home/log_parser_diag.py | ANSI stripping, 4-format timestamp parsing, level classification, HTML formatting, and diagnostic alert models. | strip_ansi_codes, parse_log_timestamp, parse_log_entries, render_logs_html, build_diag_alert_model, build_export_filename
-upper_computer/src/ui/home/ops_center_modal.py | 7-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
+upper_computer/src/ui/home/ops_center_modal.py | 6-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
 upper_computer/src/ui/home/ops_dance_hot_update_card.py | Ops Center Tab 4 Card 1 supporting directory/ZIP drop or browse and streaming hot dance update. | OpsDanceHotUpdateCard
 upper_computer/src/ui/home/ops_docker_cards.py | Process status card, SFTP/docker load card with 5-fail circuit breaker, and load stage parser. | parse_docker_load_stage, OpsProcessStatusCard, OpsDockerImageCard, OpsContainerIdCard
 upper_computer/src/ui/home/ops_docker_container_card.py | Ops Center Tab 4 Card 4 managing Robot ID autostart, running containers, and vsis_dancer-first image start. | sort_available_images, OpsContainerIdCard
+upper_computer/src/ui/home/ops_tab_env_license.py | Merged Ops Center tab placing compact License Management on top and full-stretch Environment Precheck below. | OpsTabEnvLicense
 upper_computer/src/ui/home/ops_tab_image.py | Ops Center Tab 4 (Dance & Docker Image Management) assembling 2x2 cards, 4s active-only poll, and console. | OpsTabImage
 upper_computer/src/ui/home/ops_tab_license.py | Ops Center Tab 3 (License Management) with Machine ID fetch/copy, manual-deploy preview, and process status. | OpsTabLicense
 upper_computer/src/ui/home/ops_tab_logs.py | Ops Center Tab 6 (Real-time Logs & Smart Diagnostics) with 5 sources, 3s active poll, export, and fullscreen. | LOG_SOURCES, OpsTabLogs

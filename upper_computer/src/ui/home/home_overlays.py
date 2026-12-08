@@ -8,8 +8,8 @@ import time
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QTimer, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QGuiApplication, QLinearGradient, QPainter
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.ui.home.home_theme import copy_text_to_clipboard
 
@@ -206,35 +206,38 @@ class ToastManager(QObject):
             card.raise_(); y -= gap
 
     def cleanup(self) -> None:
-        for t in list(self._timers):
-            t.stop(); t.deleteLater()
+        for t in list(self._timers): t.stop(); t.deleteLater()
         self._timers.clear()
-        for c in list(self._cards):
-            c.hide(); c.deleteLater()
+        for c in list(self._cards): c.hide(); c.deleteLater()
         self._cards.clear()
 
 
 class _HomeHelpPopup(QFrame):
-    """Single-layer 330px dark cyber help card matching .help-tooltip-bubble."""
+    """Single-layer 360px dark cyber help card matching .help-tooltip-bubble."""
 
     def __init__(self, text: str) -> None:
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setFixedWidth(330)
+        self.setFixedWidth(360)
         self.setStyleSheet("_HomeHelpPopup { background-color: rgba(15, 23, 42, 245); border: 1px solid rgba(0, 210, 255, 89); border-radius: 8px; }")
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12)
-        lay.addWidget(_mk_lbl(self, text, "color: #f9fafb; font-size: 12px;", wrap=True))
-        self.adjustSize()
+        lbl = _mk_lbl(self, text, "color: #f9fafb; font-size: 12px;", wrap=True)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop); lbl.setFixedWidth(332); lay.addWidget(lbl)
+        self.ensurePolished(); lbl.ensurePolished()
+        fm_h = QFontMetrics(lbl.font()).boundingRect(QRect(0, 0, 332, 10000), Qt.TextFlag.TextWordWrap, text).height()
+        text_h = max(fm_h, lbl.heightForWidth(332), lbl.sizeHint().height()) + 8
+        lbl.setMinimumHeight(text_h); self.setFixedSize(360, text_h + 24)
 
 
 class HelpBubbleIcon(QWidget):
-    """18x18 circular '?' icon displaying a single-layer tooltip card on hover or focus."""
+    """18x18 circular '?' icon displaying a single-layer tooltip card on hover or click."""
 
     def __init__(self, help_text: str, align_right: bool = True, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._help_text, self._align_right, self._popup = help_text.strip(), align_right, None
-        self.setFixedSize(18, 18); self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._app_filter_installed = False
+        self.setFixedSize(18, 18); self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.WhatsThisCursor); self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         self._circle = QLabel("?", self); self._circle.setAlignment(Qt.AlignmentFlag.AlignCenter); self._circle.setFixedSize(18, 18)
@@ -255,15 +258,40 @@ class HelpBubbleIcon(QWidget):
                 px = max(geo.left() + 6, min(px, geo.right() - self._popup.width() - 6))
                 py = max(geo.top() + 6, min(py, geo.bottom() - self._popup.height() - 6))
             self._popup.move(px, py); self._popup.show()
+            if not self._app_filter_installed and (app := QApplication.instance()) is not None:
+                app.installEventFilter(self); self._app_filter_installed = True
         elif show is False:
             self._hide_popup()
 
     def _hide_popup(self) -> None:
+        if self._app_filter_installed and (app := QApplication.instance()) is not None:
+            try: app.removeEventFilter(self)
+            except RuntimeError: pass
+            self._app_filter_installed = False
         if self._popup is not None:
             self._popup.hide(); self._popup.deleteLater(); self._popup = None
 
-    def enterEvent(self, e: Any) -> None: self._toggle_popup(True, show=True); super().enterEvent(e)
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if self._popup is not None:
+            et = event.type()
+            if et in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate, QEvent.Type.Wheel, QEvent.Type.NonClientAreaMouseButtonPress):
+                self._toggle_popup(False, show=False)
+            elif et in (QEvent.Type.Move, QEvent.Type.Resize) and obj is self.window():
+                self._toggle_popup(False, show=False)
+            elif et == QEvent.Type.KeyPress and hasattr(event, "key") and event.key() == Qt.Key.Key_Escape:
+                self._toggle_popup(False, show=False)
+            elif et == QEvent.Type.MouseButtonPress and obj not in (self, self._circle):
+                self._toggle_popup(False, show=False)
+        return False
+
+    def mousePressEvent(self, e: Any) -> None:
+        showing = self._popup is not None and self._popup.isVisible()
+        self._toggle_popup(not showing, show=not showing); super().mousePressEvent(e)
+
+    def enterEvent(self, e: Any) -> None:
+        if self.isVisible() and self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._toggle_popup(True, show=True)
+        super().enterEvent(e)
+
     def leaveEvent(self, e: Any) -> None: self._toggle_popup(False, show=False); super().leaveEvent(e)
-    def focusInEvent(self, e: Any) -> None: self._toggle_popup(True, show=True); super().focusInEvent(e)
-    def focusOutEvent(self, e: Any) -> None: self._toggle_popup(False, show=False); super().focusOutEvent(e)
     def hideEvent(self, e: Any) -> None: self._hide_popup(); super().hideEvent(e)

@@ -155,10 +155,11 @@ src/ui/home/home_overlays.py | Delayed 500ms blocking progress overlay, filtered
 src/ui/home/home_teleop_binder.py | Home keyboard/mouse 5Hz dual-track teleop binder reusing UnifiedQtTeleopController, UnifiedTeleopKeyFilter, and global E-Stop. | HomeTeleopBinder
 src/ui/home/home_theme.py | Cyber-dark Home CSS token parity, scoped QSS stylesheet, robot ID validator, and clipboard helper. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
 src/ui/home/log_parser_diag.py | ANSI stripping, 4-format timestamp parsing, level classification, HTML formatting, and diagnostic alert models. | strip_ansi_codes, parse_log_timestamp, parse_log_entries, render_logs_html, build_diag_alert_model, build_export_filename
-src/ui/home/ops_center_modal.py | 7-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
+src/ui/home/ops_center_modal.py | 6-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
 src/ui/home/ops_dance_hot_update_card.py | Ops Center Tab 4 Card 1 supporting directory/ZIP drop or browse and streaming hot dance update. | OpsDanceHotUpdateCard
 src/ui/home/ops_docker_cards.py | Process status card, SFTP/docker load card with 5-fail circuit breaker, and load stage parser. | parse_docker_load_stage, OpsProcessStatusCard, OpsDockerImageCard, OpsContainerIdCard
 src/ui/home/ops_docker_container_card.py | Ops Center Tab 4 Card 4 managing Robot ID autostart, running containers, and vsis_dancer-first image start. | sort_available_images, OpsContainerIdCard
+src/ui/home/ops_tab_env_license.py | Merged Ops Center tab placing compact License Management on top and full-stretch Environment Precheck below. | OpsTabEnvLicense
 src/ui/home/ops_tab_image.py | Ops Center Tab 4 (Dance & Docker Image Management) assembling 2x2 cards, 4s active-only poll, and console. | OpsTabImage
 src/ui/home/ops_tab_license.py | Ops Center Tab 3 (License Management) with Machine ID fetch/copy, manual-deploy preview, and process status. | OpsTabLicense
 src/ui/home/ops_tab_logs.py | Ops Center Tab 6 (Real-time Logs & Smart Diagnostics) with 5 sources, 3s active poll, export, and fullscreen. | LOG_SOURCES, OpsTabLogs

@@ -32,7 +32,7 @@
   - `protocol/`：LRMP V1.0-R3 编解码与状态机、Wi-Fi HTTP 客户端（`RobotHttpClient`）、Webhook 回调监听（`HttpCallbackListener`）、SLAM 建图客户端。
   - `services/`：`StudioStateService`、`PlaybackCoordinator` 及 HTTP 调度操作封装（`studio_http_ops.py`）。
   - `ui/`：`choreography`、`common`（`async_task.py`）、`design_system`、`formation`、`mapping`、`modals`、`monitoring`、`shell`、`theme`、`windows`。
-  - `viewport3d/`：Unitree G1 29-DOF 运动学链、STL VBO 缓存、3D OpenGL 舞台视口与轨道相机。
+  - `viewport3d/`：G1 29-DOF 运动学链、STL VBO 缓存、3D OpenGL 舞台视口与轨道相机。
 - **配置与文档**：`configs/`（`app_settings.yaml`, `lrmp_protocol.yaml`；`user_settings.yaml` 已 gitignore）、`docs/`、`scripts/verify_hygiene.py`、`tests/`（10 个核心测试 + `conftest.py`）。
 
 ### 下位机 `lower_computer/`

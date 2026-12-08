@@ -8,8 +8,8 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QIcon
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QVBoxLayout, QWidget
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QIcon
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QScrollArea, QVBoxLayout, QWidget
 
 from src.services.home_conn_ops import get_status_snapshot_op
 from src.services.home_license_dance_ops import get_license_status_op
@@ -27,7 +27,7 @@ from src.ui.home.ops_center_modal import OpsCenterModal
 from src.ui.home.wizard_modal import DeploymentWizardModal
 
 _logger = logging.getLogger(__name__)
-_TAB_ALIASES = {"tab-dance-update": "tab-image", "tab-3d-player": "tab-network"}
+_TAB_ALIASES = {"tab-dance-update": "tab-image", "tab-3d-player": "tab-network", "tab-precheck": "tab-license"}
 
 
 class HomeMainWindow(QMainWindow):
@@ -53,26 +53,28 @@ class HomeMainWindow(QMainWindow):
 
         self.setObjectName("HomeRoot")
         self.setWindowTitle("VSISLAB 机器人助手 - G1 商业化部署系统")
-        self.resize(1320, 860)
-        self.setMinimumSize(1050, 720)
+        self.setMinimumSize(960, 620)
+        if (scr := QGuiApplication.primaryScreen()) is not None:
+            geo = scr.availableGeometry()
+            self.resize(min(1320, max(960, int(geo.width() * 0.94))), min(860, max(620, int(geo.height() * 0.92))))
+        else:
+            self.resize(1320, 860)
         if (icon_path := resolve_home_asset("app_icon.ico") or resolve_home_asset("app_icon.png")) is not None:
             self.setWindowIcon(QIcon(str(icon_path)))
         self.setStyleSheet(build_home_stylesheet())
 
-        central = QWidget(self)
-        central.setObjectName("HomeRoot")
-        shell_lay = QVBoxLayout(central)
-        shell_lay.setContentsMargins(0, 0, 0, 0)
-        shell_lay.setSpacing(0)
+        central = QWidget(self); central.setObjectName("HomeRoot")
+        shell_lay = QVBoxLayout(central); shell_lay.setContentsMargins(0, 0, 0, 0); shell_lay.setSpacing(0)
 
-        self.navbar = HomeNavbar(central)
-        shell_lay.addWidget(self.navbar)
+        self.navbar = HomeNavbar(central); shell_lay.addWidget(self.navbar)
 
-        self.content_container = QWidget(central)
+        self._body_scroll = QScrollArea(central)
+        self._body_scroll.setWidgetResizable(True); self._body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._body_scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self.content_container = QWidget(self._body_scroll); self.content_container.setObjectName("HomeRoot")
         self.content_lay = QVBoxLayout(self.content_container)
-        self.content_lay.setContentsMargins(24, 16, 24, 16)
-        self.content_lay.setSpacing(12)
-        shell_lay.addWidget(self.content_container, 1)
+        self.content_lay.setContentsMargins(20, 12, 20, 12); self.content_lay.setSpacing(10)
+        self._body_scroll.setWidget(self.content_container); shell_lay.addWidget(self._body_scroll, 1)
         self.setCentralWidget(central)
 
         self.blocking_overlay = BlockingProgressOverlay(self)
@@ -95,7 +97,7 @@ class HomeMainWindow(QMainWindow):
 
     def _build_control_workspace(self, auto_start: bool) -> None:
         ws = QWidget(self.content_container)
-        ws_lay = QVBoxLayout(ws); ws_lay.setContentsMargins(0, 0, 0, 0); ws_lay.setSpacing(12)
+        ws_lay = QVBoxLayout(ws); ws_lay.setContentsMargins(0, 0, 0, 0); ws_lay.setSpacing(10)
         self.fleet_banner = FleetTargetBanner(toast_mgr=self.toast_manager, parent=ws, auto_start=auto_start)
         ws_lay.addWidget(self.fleet_banner)
 

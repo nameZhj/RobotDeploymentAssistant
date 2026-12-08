@@ -33,7 +33,7 @@
    - 5 个日志源按钮（含 `container` 默认选中 `vsis_g1` 及 15s 节流容器列表刷新），行数/过滤/4 个复选框/`3000ms` 仅激活态自动刷新/`QFileDialog.getSaveFileName` 导出/`全屏` 独立全屏还原切换。
 4. **`upper_computer/src/ui/home/ops_tab_tutorial.py`**（建议 `<= 160` 行）
    - `# @exports: OpsTabTutorial`
-   - 左卡 `"宇树物理遥控器按键图解"` 使用 `QSvgWidget` 保持宽高比渲染 `assets/remote_guide.svg`；右卡 `"操作顺序与 Wi-Fi HTTP 指令表"` 1:1 渲染四步顺序与指令对照表。
+   - 左卡 `"物理遥控器按键图解"` 使用 `QSvgWidget` 保持宽高比渲染 `assets/remote_guide.svg`；右卡 `"操作顺序与 Wi-Fi HTTP 指令表"` 1:1 渲染四步顺序与指令对照表。
 5. 在 `ops_center_modal.py` 中接通 6 种一键修复跳转逻辑（切至对应页签或拉起对应流程）。
 
 ---
