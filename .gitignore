@@ -86,3 +86,6 @@ timeline.jsonl
 .agent_workspace/screenshots/
 **/.agent_workspace/runtime/
 **/.agent_workspace/screenshots/
+
+# Local documentation & exported task files
+docs/
