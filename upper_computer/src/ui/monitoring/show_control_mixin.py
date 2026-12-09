@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.event_bus import StudioEvent
 from src.network.fleet_selection_store import get_fleet_selection_store
+from src.network.robot_fleet_registry import get_fleet_registry
 from src.protocol.receipt_bus import get_receipt_bus
 from src.protocol.robot_http_client import RobotHttpResponse
 from src.protocol.teleop_bridge import dispatch_clear_estop_all, dispatch_global_estop_all
@@ -20,33 +21,32 @@ from src.ui.common.async_task import TaskHandle, run_in_background
 class ShowControlMixin:
     """One-click Start/Stop, Pause/Resume, Emergency Stop, and Fleet Status checks over Wi-Fi HTTP."""
 
+    def _physically_busy_tids(self) -> set[str]:
+        busy: set[str] = set()
+        for tr in self.state.tracks:
+            tid = tr.target_id.strip().upper()
+            rec = self.state.live_poses.get_record(tid)
+            if rec is not None and rec.online and (str(rec.motion_state or "").upper() in ("DANCE", "DANCING", "NAV_ACTIVE") or bool(rec.active_dance)):
+                busy.add(tid)
+        return busy
+
     def _sync_show_buttons(self, state: str) -> None:
         self._show_state = state
-        is_running = state in ("running", "paused")
-        self.state.is_show_running = is_running
+        self.state.is_show_running = state in ("running", "paused")
+        self.stop_b.setEnabled(True); self.stop_b.setText("停止演出")
         if state == "running":
-            self.play_stop_b.setText("停止演出")
-            self.play_stop_b.set_variant("default")
-            self.play_stop_b.setEnabled(True)
-            self.pause_resume_b.setText("暂停")
-            self.pause_resume_b.set_variant("default")
-            self.pause_resume_b.setEnabled(True)
+            self.play_b.setText("演出中"); self.play_b.set_variant("default"); self.play_b.setEnabled(False)
+            self.stop_b.set_variant("danger"); self.pause_resume_b.setText("暂停"); self.pause_resume_b.set_variant("default"); self.pause_resume_b.setEnabled(True)
         elif state == "paused":
-            self.play_stop_b.setText("停止演出")
-            self.play_stop_b.set_variant("default")
-            self.play_stop_b.setEnabled(True)
-            self.pause_resume_b.setText("继续")
-            self.pause_resume_b.set_variant("primary")
-            self.pause_resume_b.setEnabled(True)
+            self.play_b.setText("已暂停"); self.play_b.set_variant("default"); self.play_b.setEnabled(False)
+            self.stop_b.set_variant("danger"); self.pause_resume_b.setText("继续"); self.pause_resume_b.set_variant("primary"); self.pause_resume_b.setEnabled(True)
         else:
-            self._show_state = "idle"
-            self._active_show_tids = set()
-            self.play_stop_b.setText("开始演出")
-            self.play_stop_b.set_variant("primary")
-            self.play_stop_b.setEnabled(True)
-            self.pause_resume_b.setText("暂停")
-            self.pause_resume_b.set_variant("default")
-            self.pause_resume_b.setEnabled(False)
+            self._show_state = "idle"; self._active_show_tids = set()
+            busy = self._physically_busy_tids()
+            self.play_b.setText("等待停机" if busy else "开始演出")
+            self.play_b.set_variant("default" if busy else "primary"); self.play_b.setEnabled(not busy)
+            self.stop_b.set_variant("danger" if busy else "default")
+            self.pause_resume_b.setText("暂停"); self.pause_resume_b.set_variant("default"); self.pause_resume_b.setEnabled(False)
 
     # ------------------------------------------------------------------ fleet health
     def refresh_fleet_health(self) -> Optional[TaskHandle]:
@@ -114,6 +114,10 @@ class ShowControlMixin:
         if not self.state.tracks:
             self.state.notify("暂无真实机器人轨道，请先添加机器人", "warn")
             return None
+        busy_now = self._physically_busy_tids()
+        if self._show_state != "idle" or busy_now:
+            self.state.notify(f"机器人 [{','.join(sorted(busy_now))}] 仍在动作或导航中，请先点击「停止演出」待机后再开始", "warn")
+            return None
         sel_ids = get_fleet_selection_store().get_selected_ids()
         gate = evaluate_show_readiness(self.state, selected_ids=sel_ids, health_map=None, block_trajectory_collisions=False)
         for w in gate["warnings"]:
@@ -151,8 +155,8 @@ class ShowControlMixin:
         return run_in_background(
             lambda: self.state.launch_show_chains_http(plan_id=plan.plan_id, run_id=plan.run_id),
             on_done=self._on_launch_done, on_error=lambda _err, acq=list(acquired): self._on_launch_error(acq),
-            busy_widgets=[self.play_stop_b, self.pause_resume_b], busy_text="正在准备并启动演出...",
-            notifier=self.state.notify, button_labels={self.play_stop_b: "启动中..."},
+            busy_widgets=[self.play_b, self.pause_resume_b], busy_text="正在准备并启动演出...",
+            notifier=self.state.notify, button_labels={self.play_b: "启动中..."},
         )
 
     def _on_launch_error(self, acquired: List[str]) -> None:
@@ -224,17 +228,26 @@ class ShowControlMixin:
 
     def _cmd_stop_show(self) -> Optional[TaskHandle]:
         self.playback.pause()
-        stop_tids = set(getattr(self, "_active_show_tids", None) or ()) or set(get_fleet_selection_store().get_selected_ids())
+        busy_init = self._physically_busy_tids()
+        stop_tids = set(getattr(self, "_active_show_tids", None) or ()) | set(get_fleet_selection_store().get_selected_ids()) | busy_init
         for tr in self.state.tracks:
             if not stop_tids or tr.target_id.strip().upper() in stop_tids: self.state.arbiter.apply_command(tr.target_id, "STOP")
         self._active_show_tids = set()
         self.state.live_poses.clear_nav_paths(stop_tids or None); self._sync_live_nav_overlay_from_store()
         self.phase_badge.setText("正在停止..."); self.phase_badge.set_tone("neutral")
+
+        def _stop_bg() -> List[Dict[str, Any]]:
+            res_list = self.state.stop_all_robots_and_return_origin_http(return_to_origin=False, target_ids=(stop_tids or None))
+            need_soft = {str(r.get("target_id") or "").upper() for r in res_list if not r.get("ok")} | busy_init
+            for tid in sorted(need_soft):
+                ip, port = get_fleet_registry().resolve_endpoint(tid)
+                if ip: self.state.http_rpc.send_stop(ip, emergency=False, port=port, timeout_override=2.0)
+            return res_list
+
         return run_in_background(
-            lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False, target_ids=(stop_tids or None)),
-            on_done=self._on_stop_done, on_error=lambda _err: self._on_stop_done([]),
-            busy_widgets=[self.play_stop_b, self.pause_resume_b], busy_text="正在停止演出...",
-            notifier=self.state.notify, button_labels={self.play_stop_b: "停止中..."},
+            _stop_bg, on_done=self._on_stop_done, on_error=lambda _err: self._on_stop_done([]),
+            busy_widgets=[self.stop_b, self.pause_resume_b], busy_text="正在停止演出...",
+            notifier=self.state.notify, button_labels={self.stop_b: "停止中..."},
         )
 
     def _on_stop_done(self, results: List[Dict[str, Any]]) -> None:

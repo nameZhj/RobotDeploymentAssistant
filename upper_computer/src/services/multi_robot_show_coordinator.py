@@ -141,13 +141,15 @@ class MultiRobotShowCoordinator:
         items = list(chains)
         if not items:
             return
-        fast = RobotHttpClient(timeout_s=2.0)
+        fast = RobotHttpClient(timeout_s=4.5)
 
         def _stop_one(c: CompiledRobotChain) -> None:
             if not c.robot_ip:
                 return
             cb_url = self.state.callback_listener.callback_url_for(c.robot_ip)
-            fast.stop_and_return_origin(c.robot_ip, None, callback_url=cb_url, port=c.robot_port, return_to_origin=False)
+            res = fast.stop_and_return_origin(c.robot_ip, None, callback_url=cb_url, port=c.robot_port, return_to_origin=False)
+            if not res.ok:
+                fast.send_stop(c.robot_ip, emergency=False, port=c.robot_port, timeout_override=2.0)
 
         with ThreadPoolExecutor(max_workers=min(32, len(items))) as pool:
             list(pool.map(_stop_one, items))

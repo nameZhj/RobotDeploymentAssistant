@@ -176,7 +176,7 @@ class TaskChainExecutor:
                 return {"ok": False, "status_code": 409, "message": "当前没有运行中的演出"}
             self._pre_pause_status = "WAITING_BARRIER" if self.state.waiting_barrier_id else "RUNNING"
             self._pause_event.set(); self.state.status = "PAUSED"; self.state.bump(); snap = self.state.to_dict()
-        self.ros_bridge.cancel_planning(); self._clear_nav_path(); self.ros_bridge.stop_cmd_vel(); self.motion_exec.pause_motion_hold()
+        self.motion_exec.pause_motion_hold(); self.ros_bridge.cancel_planning(); self._clear_nav_path(); self.ros_bridge.stop_cmd_vel()
         self.webhook.emit_async(self._callback_url, "CHAIN_PAUSED", {"target_id": snap["target_id"], "state": snap}, urgent=True)
         return {"ok": True, "status_code": 200, "message": "演出已暂停", "state": snap}
 
@@ -211,6 +211,7 @@ class TaskChainExecutor:
     def abort_running_chain(self, reason: str = "STOP", emit_terminal: bool = True) -> None:
         """Immediately signal and join any running chain worker (used by EMERGENCY/STOP/FAULT)."""
         self._stop_event.set(); self._pause_event.clear()
+        self.motion_exec._send_udp("STOP", ack_timeout_s=0.15)
         with self._barrier_cond: self._barrier_cond.notify_all()
         worker = self._worker
         if worker is not None and worker.is_alive() and worker is not threading.current_thread(): worker.join(timeout=1.5)
@@ -228,7 +229,7 @@ class TaskChainExecutor:
         with self._lock:
             if origin_pose: self.state.origin_pose = {k: float(origin_pose.get(k, 0.0)) for k in ("x", "y", "yaw")}
             ox, oy, oyaw = self.state.origin_pose["x"], self.state.origin_pose["y"], self.state.origin_pose["yaw"]
-        cancel_res, cmd_stop, stop_res = self.ros_bridge.cancel_planning(), self.ros_bridge.stop_cmd_vel(), self.motion_exec.execute("STOP")
+        stop_res, cancel_res, cmd_stop = self.motion_exec.execute("STOP"), self.ros_bridge.cancel_planning(), self.ros_bridge.stop_cmd_vel()
         self._clear_nav_path()
         ev_name, msg = "STOPPED_RETURNING_ORIGIN", "已停止演出"
         if not return_to_origin:

@@ -17,6 +17,7 @@ from src.domain import (
 )
 from src.math.map_stage_transform import MapStageTransform, resolve_active_map_transform
 from src.math.trajectory_sampler import evaluate_trajectory_pose, sample_trajectory_50fps
+from src.math.vec_math import interpolate_angle
 from src.persistence import (
     ActionRepository, CsvPointCodec, MapFragmentRepository, SceneTaskRepository,
     StudioDatabase, TrajectoryRepository, StudioJsonCodec, get_database,
@@ -158,6 +159,14 @@ class StudioStateService:
             if arr is None or len(arr) == 0:
                 continue
             if blk.start_time <= t <= blk.end_time:
+                if len(arr) == 1:
+                    alpha = max(0.0, min(1.0, (t - blk.start_time) / max(0.1, float(blk.duration))))
+                    gx, gy, gyaw = float(arr[0, 1]), float(arr[0, 2]), float(arr[0, 3])
+                    return (
+                        cur_pose[0] + (gx - cur_pose[0]) * alpha,
+                        cur_pose[1] + (gy - cur_pose[1]) * alpha,
+                        interpolate_angle(cur_pose[2], gyaw, alpha),
+                    )
                 return evaluate_trajectory_pose(arr, t - blk.start_time)
             if blk.end_time < t:
                 cur_pose = (float(arr[-1, 1]), float(arr[-1, 2]), float(arr[-1, 3]))

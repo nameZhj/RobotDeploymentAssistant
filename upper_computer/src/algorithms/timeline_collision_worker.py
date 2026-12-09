@@ -80,6 +80,12 @@ def _robot_xy_at(
         if samples is None or len(samples) == 0:
             continue
         if blk.start_time <= t <= blk.end_time:
+            if len(samples) == 1:
+                alpha = max(0.0, min(1.0, (t - blk.start_time) / max(0.1, float(blk.duration))))
+                return (
+                    last_end_xy[0] + (float(samples[0, 1]) - last_end_xy[0]) * alpha,
+                    last_end_xy[1] + (float(samples[0, 2]) - last_end_xy[1]) * alpha,
+                )
             x, y, _ = evaluate_trajectory_pose(samples, t - blk.start_time)
             return (x, y)
         if blk.end_time < t:

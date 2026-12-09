@@ -86,8 +86,9 @@ def compile_track_chain_payload(
             arr = sampled_trajs.get(blk.ref_id)
             waypoints: List[Dict[str, float]] = []
             if traj and traj.control_points:
-                last_i = len(traj.control_points) - 1
-                for i, p in enumerate(traj.control_points):
+                pts = traj.control_points[1:] if len(traj.control_points) >= 2 else traj.control_points
+                last_i = len(pts) - 1
+                for i, p in enumerate(pts):
                     pyaw = float(traj.end_yaw if (i == last_i and traj.end_turn) else p.yaw)
                     wx, wy, wyaw = _to_ros(float(p.x), float(p.y), pyaw, p.leveled_z)
                     waypoints.append({"x": round(wx, 4), "y": round(wy, 4), "yaw": round(wyaw, 4)})

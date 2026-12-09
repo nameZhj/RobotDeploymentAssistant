@@ -16,6 +16,7 @@ from src.config.agent_logger import log_agent_event
 from src.config.ros_env_config import RosEnvConfig
 from src.ros_bridge.ros_topic_service_bridge import RosTopicServiceBridge
 from src.task_chain.chain_nav_recovery import handle_nav_stall_recovery, try_recover_nav_fault
+from src.task_chain.chain_nav_yaw_align import try_align_terminal_yaw, wrap_angle
 from src.task_chain.task_chain_state import TaskChainState
 from src.task_chain.webhook_dispatcher import WebhookDispatcher
 
@@ -69,53 +70,40 @@ def _publish_goal_with_retry(
 
 
 def navigate_to_pose(
-    cfg: RosEnvConfig,
-    ros_bridge: RosTopicServiceBridge,
-    motion_exec: MotionCommandExecutor,
-    webhook: WebhookDispatcher,
-    callback_url: str,
-    target_id: str,
-    state_dict_fn: Callable[[], Dict[str, Any]],
-    is_safety_locked_fn: Callable[[], Tuple[bool, str]],
-    stop_event: threading.Event,
-    pause_event: threading.Event,
-    idx: int,
-    title: str,
-    tx: float,
-    ty: float,
-    tyaw: float,
-    tol: float,
-    is_final: bool,
-    wp_i: int,
-    wp_n: int,
-    deadline: float,
-    slam_tap: Optional[Any] = None,
-    on_nav_cleanup: Optional[Callable[[], None]] = None,
+    cfg: RosEnvConfig, ros_bridge: RosTopicServiceBridge, motion_exec: MotionCommandExecutor,
+    webhook: WebhookDispatcher, callback_url: str, target_id: str,
+    state_dict_fn: Callable[[], Dict[str, Any]], is_safety_locked_fn: Callable[[], Tuple[bool, str]],
+    stop_event: threading.Event, pause_event: threading.Event,
+    idx: int, title: str, tx: float, ty: float, tyaw: float,
+    tol: float, is_final: bool, wp_i: int, wp_n: int, deadline: float,
+    slam_tap: Optional[Any] = None, on_nav_cleanup: Optional[Callable[[], None]] = None,
 ) -> Tuple[bool, str]:
     """Navigate robot to (tx, ty, tyaw) with reliable goal delivery, retry on empty path, and pause/resume."""
     udp = motion_exec.motion_udp
     if slam_tap is not None and hasattr(slam_tap, "clear_nav_path"):
         slam_tap.clear_nav_path()
     nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else 0
+    _, cur_p0, *_ = _read_nav_telemetry(ros_bridge, slam_tap)
+    from_s = f"({cur_p0[0]:.2f},{cur_p0[1]:.2f},{cur_p0[2]:.2f})" if cur_p0 is not None else "none"
     pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
     log_agent_event(
-        "CHAIN_NAV_GOAL", f"step={idx} wp={wp_i + 1}/{wp_n} target=({tx:.2f},{ty:.2f},{tyaw:.2f})",
+        "CHAIN_NAV_GOAL", f"step={idx} wp={wp_i + 1}/{wp_n} from={from_s} target=({tx:.2f},{ty:.2f},{tyaw:.2f})",
         ok=bool(pub_res.get("ok")), topic=pub_res.get("topic", ""), reason=pub_res.get("reason", ""),
     )
-    if not pub_res.get("ok"):
-        return False, str(pub_res.get("reason", "发布导航目标点失败"))
+    if not pub_res.get("ok"): return False, str(pub_res.get("reason", "发布导航目标点失败"))
 
     goal_pub_ts = last_progress_ts = time.monotonic()
-    retry_count, align_count, best_dist = 0, 0, float("inf")
+    retry_count = align_count = terminal_align_count = 0
+    best_dist = float("inf")
     anchor_pose, anchor_yaw, xy_arrived_ts, ok_out = None, None, None, False
     fault_retry_count, ever_reached_xy, last_dist = 0, False, None
 
     def _recover_fault(src: str, rsn: str) -> bool:
-        nonlocal fault_retry_count, nav_seq0, goal_pub_ts, last_progress_ts, anchor_pose, anchor_yaw, best_dist, xy_arrived_ts
+        nonlocal fault_retry_count, nav_seq0, goal_pub_ts, last_progress_ts, anchor_pose, anchor_yaw, best_dist, xy_arrived_ts, terminal_align_count
         ok_f, _, uf = try_recover_nav_fault(title, tx, ty, tyaw, src, rsn, last_dist, ever_reached_xy, fault_retry_count, 2, deadline, stop_event, motion_exec, ros_bridge, slam_tap, is_safety_locked_fn, webhook, callback_url, target_id, state_dict_fn, idx)
         if not ok_f: return False
         fault_retry_count, nav_seq0, goal_pub_ts = int(uf["retry"]), int(uf["nav_seq0"]), time.monotonic()
-        last_progress_ts, anchor_pose, anchor_yaw, best_dist, xy_arrived_ts = goal_pub_ts, None, None, float("inf"), None
+        last_progress_ts, anchor_pose, anchor_yaw, best_dist, xy_arrived_ts, terminal_align_count = goal_pub_ts, None, None, float("inf"), None, 0
         return True
     try:
         while not stop_event.is_set():
@@ -139,7 +127,7 @@ def navigate_to_pose(
                 pub_res = _publish_goal_with_retry(ros_bridge, tx, ty, tyaw, stop_event, deadline)
                 if not pub_res.get("ok"): return False, str(pub_res.get("reason", "恢复导航目标点失败"))
                 goal_pub_ts = last_progress_ts = time.monotonic()
-                anchor_pose, anchor_yaw, best_dist, retry_count, align_count, xy_arrived_ts = None, None, float("inf"), 0, 0, None
+                anchor_pose, anchor_yaw, best_dist, retry_count, align_count, terminal_align_count, xy_arrived_ts = None, None, float("inf"), 0, 0, 0, None
 
             cur_seq, cur_nst, cur_nrsn = udp.tracker.get_nav_state() if udp is not None else (0, "", "")
             since_pub = time.monotonic() - goal_pub_ts
@@ -200,8 +188,27 @@ def navigate_to_pose(
                 nav_ok = True if not is_final else (ros_st in ("", "SUCCEEDED", "REACHED", "ARRIVED", "IDLE") and not paused_udp)
                 if dist <= tol:
                     if xy_arrived_ts is None: xy_arrived_ts = time.monotonic(); ever_reached_xy = True
-                    yaw_err = abs(((pose[2] - tyaw + math.pi) % (2.0 * math.pi)) - math.pi)
-                    yaw_ok = (not is_final) or (yaw_err <= cfg.arrival_yaw_tolerance_rad) or ((time.monotonic() - xy_arrived_ts) >= 8.0)
+                    yaw_err = abs(wrap_angle(pose[2] - tyaw))
+                    yaw_ok = (not is_final) or (yaw_err <= cfg.arrival_yaw_tolerance_rad)
+                    if is_final and not yaw_ok and not pause_event.is_set():
+                        act, err_ya, upd_ya = try_align_terminal_yaw(
+                            ros_bridge, motion_exec, slam_tap, webhook, callback_url,
+                            stop_event, pause_event, state_dict_fn, idx, title, target_id,
+                            tx, ty, tyaw, tol, cfg.arrival_yaw_tolerance_rad, time.monotonic() - xy_arrived_ts, stall_s, terminal_align_count,
+                        )
+                        terminal_align_count = int(upd_ya.get("align_count", terminal_align_count))
+                        if act in ("abort", "fail"):
+                            ros_bridge.cancel_planning(); return False, err_ya
+                        if act == "regoal":
+                            nav_seq0 = int(upd_ya.get("nav_seq0", nav_seq0)); goal_pub_ts = last_progress_ts = time.monotonic()
+                            p_ya = upd_ya.get("pose", pose)
+                            anchor_pose, anchor_yaw, best_dist, xy_arrived_ts = (p_ya[0], p_ya[1]), p_ya[2], float("inf"), None
+                            continue
+                        if act == "retry":
+                            last_progress_ts = time.monotonic(); p_ya = upd_ya.get("pose", pose)
+                            anchor_pose, anchor_yaw = (p_ya[0], p_ya[1]), p_ya[2]; continue
+                        if act == "aligned":
+                            yaw_ok, nav_ok = True, True
                     if nav_ok and yaw_ok and not pause_event.is_set():
                         if is_final:
                             if on_nav_cleanup is not None: on_nav_cleanup()
@@ -212,8 +219,7 @@ def navigate_to_pose(
                                 if not ok_exit and (stop_event.is_set() or udp.tracker.is_safety_locked): return False, err_exit
                             else:
                                 ros_bridge.stop_cmd_vel()
-                        ok_out = True
-                        return True, ""
+                        ok_out = True; return True, ""
                 elif dist > tol + 0.12:
                     xy_arrived_ts = None
 
@@ -227,23 +233,13 @@ def navigate_to_pose(
 
 
 def execute_nav_node(
-    cfg: RosEnvConfig,
-    ros_bridge: RosTopicServiceBridge,
-    motion_exec: MotionCommandExecutor,
-    webhook: WebhookDispatcher,
-    callback_url: str,
-    target_id: str,
-    state_dict_fn: Callable[[], Dict[str, Any]],
-    is_safety_locked_fn: Callable[[], Tuple[bool, str]],
-    stop_event: threading.Event,
-    pause_event: threading.Event,
+    cfg: RosEnvConfig, ros_bridge: RosTopicServiceBridge, motion_exec: MotionCommandExecutor,
+    webhook: WebhookDispatcher, callback_url: str, target_id: str,
+    state_dict_fn: Callable[[], Dict[str, Any]], is_safety_locked_fn: Callable[[], Tuple[bool, str]],
+    stop_event: threading.Event, pause_event: threading.Event,
     ensure_loc_fn: Optional[Callable[[], Tuple[bool, str]]],
-    idx: int,
-    title: str,
-    node: Dict[str, Any],
-    slam_tap: Optional[Any] = None,
-    on_nav_cleanup: Optional[Callable[[], None]] = None,
-    pre_prepared: bool = False,
+    idx: int, title: str, node: Dict[str, Any],
+    slam_tap: Optional[Any] = None, on_nav_cleanup: Optional[Callable[[], None]] = None, pre_prepared: bool = False,
 ) -> Tuple[bool, str]:
     """Ensure localization is up first (unless pre_prepared), switch to GAIT, and traverse trajectory waypoints."""
     if not pre_prepared:
@@ -284,14 +280,15 @@ def execute_nav_node(
         tol = cfg.arrival_xy_tolerance_m if is_final else max(0.35, cfg.arrival_xy_tolerance_m * 1.8)
         if not is_final:
             _ok_r, cur_pose, *_ = _read_nav_telemetry(ros_bridge, slam_tap)
-            if cur_pose is not None and math.hypot(cur_pose[0] - wx, cur_pose[1] - wy) <= tol:
-                continue
+            if cur_pose is not None:
+                d_cur, nx, ny = math.hypot(cur_pose[0] - wx, cur_pose[1] - wy), targets[wi + 1][0], targets[wi + 1][1]
+                behind = ((wx - cur_pose[0]) * (nx - cur_pose[0]) + (wy - cur_pose[1]) * (ny - cur_pose[1])) < 0.0
+                if d_cur <= tol or (d_cur <= 1.5 and behind): continue
         ok, err = navigate_to_pose(
             cfg, ros_bridge, motion_exec, webhook, callback_url, target_id,
             state_dict_fn, is_safety_locked_fn, stop_event, pause_event,
             idx, title, wx, wy, wyaw, tol, is_final, wi, len(targets), deadline,
             slam_tap=slam_tap, on_nav_cleanup=on_nav_cleanup,
         )
-        if not ok:
-            return False, err
+        if not ok: return False, err
     return True, ""

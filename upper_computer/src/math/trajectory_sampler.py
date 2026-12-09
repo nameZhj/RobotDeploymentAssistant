@@ -37,11 +37,13 @@ def sample_trajectory_50fps(
     """Sample a TrajectoryEntity at exact 50 FPS into (N, 4) [t, x, y, yaw] array and metrics."""
     ctrl = [(p.x, p.y) for p in traj.control_points]
     if not ctrl:
+        traj.point_data_csv = ""
         arr = np.zeros((1, 4), dtype=np.float64)
         return arr, TrajectoryMetrics(0.0, 0.0, 1)
     if len(ctrl) == 1:
-        yaw = traj.hold_yaw if traj.hold_direction else traj.control_points[0].yaw
+        yaw = traj.hold_yaw if traj.hold_direction else (traj.end_yaw if traj.end_turn else traj.control_points[0].yaw)
         arr = np.asarray([[0.0, ctrl[0][0], ctrl[0][1], yaw]], dtype=np.float64)
+        traj.point_data_csv = CsvPointCodec.encode_points(arr)
         return arr, TrajectoryMetrics(0.0, 0.0, 1)
 
     dt = 1.0 / max(1, fps)

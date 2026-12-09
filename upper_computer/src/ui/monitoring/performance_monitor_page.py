@@ -46,8 +46,9 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         root = QVBoxLayout(self); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
         bar = UPanel(title="演出与现场控制", parent=self, help_text="点击「开始演出」即可自动完成定位与流程编排并启动演出；支持「暂停/继续」、「急停」、机器人「重定位」及 2D 地图「指点前往」。")
         bar.setFixedHeight(88); bl = QHBoxLayout(); bl.setSpacing(8)
-        self.play_stop_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget)
-        self.play_stop_b.clicked.connect(self._on_toggle_start_stop)
+        self.play_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget)
+        self.play_b.clicked.connect(self._cmd_start_show); self.play_stop_b = self.play_b
+        self.stop_b = UButton("停止演出", variant="default", size="sm", parent=bar.body_widget); self.stop_b.clicked.connect(self._cmd_stop_show)
         self.pause_resume_b = UButton("暂停", variant="default", size="sm", parent=bar.body_widget)
         self.pause_resume_b.setEnabled(False); self.pause_resume_b.clicked.connect(self._on_toggle_pause_resume)
         self.emg_b = UButton("急停", variant="danger", size="sm", parent=bar.body_widget); self.emg_b.clicked.connect(self._cmd_emergency)
@@ -60,7 +61,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self.btn_tool_goal = UButton("指点前往", variant="default", size="sm", parent=bar.body_widget); self.btn_tool_goal.clicked.connect(self._toggle_goal_tool)
         self.ping_b = UButton("刷新状态", variant="ghost", size="sm", icon_name="refresh", parent=bar.body_widget); self.ping_b.clicked.connect(self.refresh_fleet_health)
 
-        for w in (self.play_stop_b, self.pause_resume_b, self.emg_b, self.clear_emg_b, self.phase_badge): bl.addWidget(w)
+        for w in (self.play_b, self.stop_b, self.pause_resume_b, self.emg_b, self.clear_emg_b, self.phase_badge): bl.addWidget(w)
         bl.addStretch(1)
         for w in (self.nav_target_sel, self.btn_relocalize, self.btn_tool_goal, self.ping_b): bl.addWidget(w)
         bar.body_layout.addLayout(bl); root.addWidget(bar)
@@ -130,6 +131,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
 
     def _flush_ui_refresh(self) -> None:
         self._sync_live_3d_poses(); self._sync_live_nav_overlay_from_store()
+        if self._show_state == "idle": self._sync_show_buttons("idle")
         self._sync_lock_badge_recovery(); self._refresh_table()
 
     def _sync_lock_badge_recovery(self) -> None:

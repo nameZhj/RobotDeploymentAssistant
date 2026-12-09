@@ -28,8 +28,7 @@ state = {
 ev = threading.Event()
 io_lock = threading.Lock()
 cloud_lock = threading.Lock()
-last_cloud_ts = [0.0]
-last_pose_ts = [0.0]
+last_cloud_ts, last_pose_ts, last_cmd_ts = [0.0], [0.0], [0.0]
 accum_voxels = {}
 subs = {}
 sub_topics = {}
@@ -109,7 +108,7 @@ def on_path(msg):
     state["global_path"] = [[round(ps.pose.position.x, 3), round(ps.pose.position.y, 3)] for ps in msg.poses[::step]]; ev.set()
 def on_cmd(msg):
     v = [round(float(msg.linear.x), 3), round(float(msg.linear.y), 3), round(float(msg.angular.z), 3)]
-    state["cmd_vel"], state["cmd_vel_nz"] = v, (abs(v[0]) > 0.01 or abs(v[1]) > 0.01 or abs(v[2]) > 0.01); ev.set()
+    state["cmd_vel"], state["cmd_vel_nz"], last_cmd_ts[0] = v, (abs(v[0]) > 0.01 or abs(v[1]) > 0.01 or abs(v[2]) > 0.01), time.monotonic(); ev.set()
 def on_scan(msg):
     pts, a = [], msg.angle_min
     step = max(1, len(msg.ranges) // 180)
@@ -284,6 +283,7 @@ def _poll_tf_fallback():
 
 while not rospy.is_shutdown():
     now_m = time.monotonic()
+    if state["cmd_vel_nz"] and last_cmd_ts[0] > 0.0 and (now_m - last_cmd_ts[0]) > 1.2: state["cmd_vel"], state["cmd_vel_nz"] = [0.0, 0.0, 0.0], False; ev.set()
     disc_period = 0.4 if state["pose"] is None else 2.0
     if now_m - last_discover_ts >= disc_period:
         last_discover_ts = now_m

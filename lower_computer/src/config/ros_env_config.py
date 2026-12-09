@@ -84,7 +84,7 @@ class RosEnvConfig:
     maps_dir: Path = field(default_factory=lambda: Path("/home/ubuntu/vsis_nav_maps"))
     cache_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2] / "runtime_cache")
     arrival_xy_tolerance_m: float = 0.18
-    arrival_yaw_tolerance_rad: float = 0.35
+    arrival_yaw_tolerance_rad: float = 0.15
     nav_poll_interval_s: float = 0.2
     nav_goal_timeout_s: float = 180.0
     motion_udp_enabled: bool = False

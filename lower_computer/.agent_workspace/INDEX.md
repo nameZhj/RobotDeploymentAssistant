@@ -58,6 +58,7 @@ src/task_chain/__init__.py | Exports for lower computer sequential task chain ex
 src/task_chain/chain_barrier_gate.py | Pre-barrier hardware/nav readiness helper and monotonic clock-scheduled barrier release wait for multi-robot sync. | prepare_node_hardware, wait_barrier_and_release
 src/task_chain/chain_nav_recovery.py | In-place rotation deadzone detection, closed-loop UDP yaw alignment, and stall recovery for chain navigation. | is_rotation_deadzone_stall, align_heading_to_goal_udp, handle_nav_stall_recovery, try_recover_nav_fault
 src/task_chain/chain_nav_runner.py | TaskChainState model and pause-aware sequential navigation waypoint runner extracted from TaskChainExecutor. | TaskChainState, wait_while_paused, navigate_to_pose, execute_nav_node
+src/task_chain/chain_nav_yaw_align.py | Shared pose extraction and closed-loop UDP yaw alignment helpers for mid-route deadzones and terminal heading. | wrap_angle, extract_pose_tuple, align_heading_to_yaw_udp, try_align_terminal_yaw
 src/task_chain/safety_coordinator.py | Coordinates UDP fault/ESTOP circuit breakers, LOC_LOST auto-relocalization, SSE pushes, and Webhook alerts. | SafetyCoordinator
 src/task_chain/task_chain_executor.py | Arrival-driven sequential task chain executor with one-click launch, auto-localization, pause/resume, and return-to-origin. | TaskChainState, TaskChainExecutor
 src/task_chain/task_chain_state.py | Thread-safe lower-computer task chain runtime state with monotonic state_seq and node completion tracking. | TaskChainState
