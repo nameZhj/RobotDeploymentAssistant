@@ -49,9 +49,14 @@ class TeleopMappingDock(UPanel):
         self.status_badge = UBadge("未建图", tone="neutral", parent=self.body_widget)
         row1.addWidget(self.target_sel, 1); row1.addWidget(self.status_badge)
         self.body_layout.addLayout(row1)
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.refresh_targets())
-        state.bus.subscribe(StudioEvent.GLOBAL_STATUS_UPDATED, self._on_global_status)
-        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self.sync_default_online_target())
+        self._pose_sync_timer = QTimer(self); self._pose_sync_timer.setSingleShot(True); self._pose_sync_timer.setInterval(250)
+        self._pose_sync_timer.timeout.connect(self.sync_default_online_target)
+        self._bus_subs = [
+            state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.refresh_targets()),
+            state.bus.subscribe(StudioEvent.GLOBAL_STATUS_UPDATED, self._on_global_status),
+            state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._pose_sync_timer.start() if (self.isVisible() and not self._pose_sync_timer.isActive()) else None),
+        ]
+        self.destroyed.connect(self._cleanup_bus_subs)
         self._fleetChangedSignal.connect(self.refresh_targets, Qt.ConnectionType.QueuedConnection)
         bind_fleet_targets_refresh(self, self._fleetChangedSignal.emit)
         self.refresh_targets()
@@ -152,43 +157,31 @@ class TeleopMappingDock(UPanel):
 
     def _clear_input_focus(self) -> None:
         self.map_name_edit.clearFocus(); self.target_sel.clearFocus()
-        if hasattr(self, "key_bridge"):
-            self.key_bridge.clear_stray_input_focus()
+        if hasattr(self, "key_bridge"): self.key_bridge.clear_stray_input_focus()
 
     def _on_start(self) -> Optional[TaskHandle]:
         data = self.target_sel.current_data()
-        if not isinstance(data, tuple):
-            return self.state.notify("暂无真实机器人轨道，请先添加机器人后再建图", "warn")
+        if not isinstance(data, tuple): return self.state.notify("暂无真实机器人轨道，请先添加机器人后再建图", "warn")
         tgt, ip = str(data[0]), str(data[1])
-        err = validate_mapping_start_prereqs(self.state, tgt)
-        if err: return self.state.notify(err, "warn")
+        if (err := validate_mapping_start_prereqs(self.state, tgt)): return self.state.notify(err, "warn")
         self._clear_input_focus(); self.status_badge.setText("建图启动中...")
         return run_in_background(
-            lambda: self._start_mapping_bg(tgt, ip),
-            on_done=lambda payload: self._on_start_done(tgt, ip, payload),
+            lambda: (self.state.slam_client.start_mapping(tgt, ip, map_name=self.map_name_edit.text().strip()), None),
+            on_done=lambda p: self._on_start_done(tgt, ip, (p[0][0], p[0][1], p[1])),
             on_error=lambda err: (self._sync_mapping_buttons(False), self.state.notify(f"启动建图异常: {err.splitlines()[0]}", "warn")),
-            busy_widgets=[self.start_b, self.cancel_b, self.save_b],
-            busy_text=f"正在启动机器人 {tgt} 遥控建图...",
+            busy_widgets=[self.start_b, self.cancel_b, self.save_b], busy_text=f"正在启动机器人 {tgt} 遥控建图...",
             notifier=self.state.notify, button_labels={self.start_b: "启动中..."},
         )
 
-    def _start_mapping_bg(self, tgt: str, ip: str) -> Tuple[bool, str, Any]:
-        name = self.map_name_edit.text().strip()
-        ok, msg = self.state.slam_client.start_mapping(tgt, ip, map_name=name)
-        return ok, msg, None
-
     def _on_start_done(self, tgt: str, ip: str, payload: Tuple[bool, str, Any]) -> None:
-        ok, msg, pts = payload
-        self._clear_input_focus()
-        self.status_badge.setText("建图中" if ok else "启动失败")
-        self.status_badge.set_tone("ok" if ok else "danger")
+        ok, msg, pts = payload; self._clear_input_focus()
+        self.status_badge.setText("建图中" if ok else "启动失败"); self.status_badge.set_tone("ok" if ok else "danger")
         self._sync_mapping_buttons(bool(ok))
         if ok:
             self.targetChanged.emit(tgt, ip); self.mappingActiveChanged.emit(True)
             if (gt := getattr(self.state, "global_teleop", None)) is not None:
                 gt.set_mapping_target(tgt, ip); gt.notify_mapping_state_changed(True); gt.set_active(True, silent=True)
-            if pts is not None and len(pts) > 0:
-                self.slamCloudUpdated.emit(pts, None)
+            if pts is not None and len(pts) > 0: self.slamCloudUpdated.emit(pts, None)
         self.state.notify("已开启遥控建图" if ok else f"启动建图失败: {msg}", "ok" if ok else "warn")
 
     def _trigger_pad_press(self, tok: str) -> None:
@@ -252,6 +245,11 @@ class TeleopMappingDock(UPanel):
             busy_widgets=[self.cancel_b, self.start_b, self.save_b], busy_text="正在取消建图并退出导航模式...",
             notifier=self.state.notify, button_labels={self.cancel_b: "取消中..."},
         )
+
+    def _cleanup_bus_subs(self) -> None:
+        self._pose_sync_timer.stop()
+        for sub in getattr(self, "_bus_subs", ()): self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
 
     def _on_stop(self) -> Optional[TaskHandle]: return self._on_cancel()
 

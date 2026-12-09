@@ -37,6 +37,7 @@ class MultiRobotShowCoordinator:
         self._active_show: Optional[CompiledMultiRobotShow] = None
         self._bus_sub: Optional[Subscription] = None
         self._clock_offsets: Dict[str, Tuple[float, bool, float]] = {}
+        self._last_clock_sync_mono: float = 0.0
 
     def stop_session_only(self) -> None:
         """Stop background coordination thread and event subscription cleanly."""
@@ -97,6 +98,7 @@ class MultiRobotShowCoordinator:
             samples = get_clock_sync_service().ensure_synced_multi(sync_targets, max_age_s=20.0)
             for tid, smp in samples.items():
                 self._clock_offsets[tid] = (float(smp.offset_ms), bool(smp.supported and smp.health in ("SYNCED", "DEGRADED")), float(smp.min_rtt_ms))
+            self._last_clock_sync_mono = time.monotonic()
 
         def _launch_one(chain: CompiledRobotChain) -> Dict[str, Any]:
             cb_url = self.state.callback_listener.callback_url_for(chain.robot_ip)
@@ -151,15 +153,26 @@ class MultiRobotShowCoordinator:
             list(pool.map(_stop_one, items))
 
     def _release_gate_participants(
-        self, show: CompiledMultiRobotShow, gate: BarrierGateSpec, need_ack: List[str], acked: Set[str],
+        self, show: CompiledMultiRobotShow, gate: BarrierGateSpec, need_ack: List[str], acked: Set[str], gate_exec_ms: Dict[str, int],
     ) -> None:
         fast = RobotHttpClient(timeout_s=2.5)
         exec_at_ms, max_late = 0, 0
-        if gate.mode == "sync_wave" and len(gate.participants) > 1 and not acked:
-            max_rtt = max((self._clock_offsets.get(p, (0.0, False, 30.0))[2] for p in gate.participants), default=30.0)
-            lead_ms = max(250, min(600, int(max_rtt * 2.5 + 220)))
-            exec_at_ms = int(time.time() * 1000) + lead_ms
-            max_late = 450
+        if gate.mode == "sync_wave" and len(gate.participants) > 1:
+            if not acked and (time.monotonic() - self._last_clock_sync_mono) > 45.0:
+                sync_targets = [(show.chains[p].target_id, show.chains[p].robot_ip, show.chains[p].robot_port) for p in gate.participants if p in show.chains]
+                if sync_targets:
+                    samples = get_clock_sync_service().ensure_synced_multi(sync_targets, max_age_s=15.0)
+                    for tid_s, smp in samples.items():
+                        self._clock_offsets[tid_s] = (float(smp.offset_ms), bool(smp.supported and smp.health in ("SYNCED", "DEGRADED")), float(smp.min_rtt_ms))
+                    self._last_clock_sync_mono = time.monotonic()
+            all_synced = all(self._clock_offsets.get(p, (0.0, False, 0.0))[1] for p in gate.participants)
+            if all_synced and not acked:
+                max_rtt = max((self._clock_offsets.get(p, (0.0, False, 30.0))[2] for p in gate.participants), default=30.0)
+                lead_ms = max(250, min(900, int(max_rtt * 2.5 + 220 + max(0, len(gate.participants) - 6) * 20)))
+                exec_at_ms = int(time.time() * 1000) + lead_ms; max_late = 600; gate_exec_ms[gate.barrier_id] = exec_at_ms
+            elif all_synced:
+                prev_ms = gate_exec_ms.get(gate.barrier_id, 0)
+                if prev_ms > int(time.time() * 1000) + 50: exec_at_ms, max_late = prev_ms, 600
 
         def _send_one(tid: str) -> Tuple[str, bool]:
             c = show.chains[tid]
@@ -187,69 +200,52 @@ class MultiRobotShowCoordinator:
         waiting_by_robot: Dict[str, str] = {}
         fail_streak: Dict[str, int] = {tid: 0 for tid in show.chains}
         released_ack: Dict[str, Set[str]] = {bid: set() for bid in show.gates}
+        gate_exec_ms: Dict[str, int] = {}
         fast = RobotHttpClient(timeout_s=1.5)
 
-        while not self._stop_ev.is_set():
-            pending_chains = [c for tid, c in show.chains.items() if status_by_robot.get(tid) != "COMPLETED"]
-            if not pending_chains:
-                break
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(show.chains)))) as poll_pool:
+            while not self._stop_ev.is_set():
+                pending_chains = [c for tid, c in show.chains.items() if status_by_robot.get(tid) != "COMPLETED"]
+                if not pending_chains: break
+                polled = list(poll_pool.map(lambda c: (c.target_id, fast.get_task_chain_status(c.robot_ip, port=c.robot_port)), pending_chains))
 
-            with ThreadPoolExecutor(max_workers=min(32, len(pending_chains))) as pool:
-                polled = list(pool.map(lambda c: (c.target_id, fast.get_task_chain_status(c.robot_ip, port=c.robot_port)), pending_chains))
-
-            fault_msg = ""
-            for tid, resp in polled:
-                if not resp.ok or not isinstance(resp.data, dict):
-                    fail_streak[tid] += 1
-                    if fail_streak[tid] >= 7:
-                        fault_msg = f"机器人 [{tid}] 状态轮询连续超时失联，已触发安全联动停机"
-                        break
-                    continue
-                fail_streak[tid] = 0
-                st = resp.data.get("state") if isinstance(resp.data.get("state"), dict) else {}
-                r_status = str(st.get("status") or "").upper()
-                if r_status:
-                    status_by_robot[tid] = r_status
-                waiting_by_robot[tid] = str(st.get("waiting_barrier_id") or "").strip()
-                for nuid in st.get("completed_node_ids") or []:
-                    if str(nuid).strip():
-                        completed_nodes.add(str(nuid).strip())
-                if r_status == "COMPLETED":
-                    completed_nodes.update(show.chains[tid].node_uids)
-                if r_status == "ERROR" or resp.data.get("estop_locked") or resp.data.get("safety_locked"):
-                    err_detail = str(st.get("last_error") or ("急停/安全锁定" if (resp.data.get("estop_locked") or resp.data.get("safety_locked")) else "执行异常"))
-                    fault_msg = f"机器人 [{tid}] 异常中止 ({err_detail})，已联动停止全队"
-                    break
-                if r_status in ("STOPPED", "IDLE") and not self._stop_ev.is_set():
-                    fault_msg = f"机器人 [{tid}] 任务链意外停止 ({r_status})，已联动停止全队"
-                    break
-
-            if fault_msg and not self._stop_ev.is_set():
-                self._abort_chains_parallel([c for t, c in show.chains.items() if status_by_robot.get(t) != "COMPLETED"], reason="PEER_FAULT")
-                self._emit_poll_terminal(show, "CHAIN_ABORTED", fault_msg)
-                self.state.notify(fault_msg, "danger")
-                get_receipt_bus().emit(robot_id="FLEET", category="SAFETY", level="ERROR", code="MULTI_SHOW_PEER_ABORT", message=fault_msg)
-                break
-
-            if all(status_by_robot.get(t) == "COMPLETED" for t in show.chains):
-                self._emit_poll_terminal(show, "CHAIN_COMPLETED")
-                break
-
-            if not self._paused:
-                for bid, gate in show.gates.items():
-                    acked = released_ack[bid]
-                    if gate.participants <= acked:
+                fault_msg = ""
+                for tid, resp in polled:
+                    if not resp.ok or not isinstance(resp.data, dict):
+                        fail_streak[tid] += 1
+                        if fail_streak[tid] >= 7: fault_msg = f"机器人 [{tid}] 状态轮询连续超时失联，已触发安全联动停机"; break
                         continue
-                    if not (gate.required_completed_nodes <= completed_nodes):
-                        continue
-                    if not all((p in acked) or (waiting_by_robot.get(p) == bid) for p in gate.participants):
-                        continue
-                    need_ack = [p for p in gate.participants if p not in acked and waiting_by_robot.get(p) == bid]
-                    if need_ack:
-                        self._release_gate_participants(show, gate, need_ack, acked)
+                    fail_streak[tid] = 0
+                    st = resp.data.get("state") if isinstance(resp.data.get("state"), dict) else {}
+                    r_status = str(st.get("status") or "").upper()
+                    if r_status: status_by_robot[tid] = r_status
+                    waiting_by_robot[tid] = str(st.get("waiting_barrier_id") or "").strip()
+                    for nuid in st.get("completed_node_ids") or []:
+                        if str(nuid).strip(): completed_nodes.add(str(nuid).strip())
+                    if r_status == "COMPLETED": completed_nodes.update(show.chains[tid].node_uids)
+                    if r_status == "ERROR" or resp.data.get("estop_locked") or resp.data.get("safety_locked"):
+                        err_detail = str(st.get("last_error") or ("急停/安全锁定" if (resp.data.get("estop_locked") or resp.data.get("safety_locked")) else "执行异常"))
+                        fault_msg = f"机器人 [{tid}] 异常中止 ({err_detail})，已联动停止全队"; break
+                    if r_status in ("STOPPED", "IDLE") and not self._stop_ev.is_set():
+                        fault_msg = f"机器人 [{tid}] 任务链意外停止 ({r_status})，已联动停止全队"; break
 
-            self._wake_ev.wait(timeout=0.45)
-            self._wake_ev.clear()
+                if fault_msg and not self._stop_ev.is_set():
+                    self._abort_chains_parallel([c for t, c in show.chains.items() if status_by_robot.get(t) != "COMPLETED"], reason="PEER_FAULT")
+                    self._emit_poll_terminal(show, "CHAIN_ABORTED", fault_msg); self.state.notify(fault_msg, "danger")
+                    get_receipt_bus().emit(robot_id="FLEET", category="SAFETY", level="ERROR", code="MULTI_SHOW_PEER_ABORT", message=fault_msg); break
+
+                if all(status_by_robot.get(t) == "COMPLETED" for t in show.chains):
+                    self._emit_poll_terminal(show, "CHAIN_COMPLETED"); break
+
+                if not self._paused:
+                    for bid, gate in show.gates.items():
+                        acked = released_ack[bid]
+                        if gate.participants <= acked or not (gate.required_completed_nodes <= completed_nodes): continue
+                        if not all((p in acked) or (waiting_by_robot.get(p) == bid) for p in gate.participants): continue
+                        need_ack = [p for p in gate.participants if p not in acked and waiting_by_robot.get(p) == bid]
+                        if need_ack: self._release_gate_participants(show, gate, need_ack, acked, gate_exec_ms)
+
+                self._wake_ev.wait(timeout=0.45); self._wake_ev.clear()
 
         self.stop_session_only()
 

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSplitter, QStackedWidget, QWidget
 
 from src.core.event_bus import StudioEvent
@@ -84,9 +84,13 @@ class NavigationMapPage(QWidget):
         self.teleop_dock.mappingActiveChanged.connect(self._on_mapping_active_changed)
         self.teleop_dock.targetChanged.connect(self._on_target_switched)
         self._key_filter = MappingKeyEventFilter(self, self.teleop_dock, self)
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_active_robot_stream())
-        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.teleop_dock.is_mapping_active() else self._on_external_map_loaded())
+        self._pose_timer = QTimer(self); self._pose_timer.setSingleShot(True); self._pose_timer.setInterval(100)
+        self._pose_timer.timeout.connect(self._sync_live_pose_views)
+        self._bus_subs = [
+            state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_active_robot_stream()),
+            state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._pose_timer.start() if (self.isVisible() and not self._pose_timer.isActive()) else None),
+            state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: None if self.teleop_dock.is_mapping_active() else self._on_external_map_loaded()),
+        ]
         self.destroyed.connect(self._cleanup_page); self._sync_rotation_bar_from_active_map()
 
     def _on_external_map_loaded(self) -> None:
@@ -134,7 +138,7 @@ class NavigationMapPage(QWidget):
         if self.state.live_poses.get_stage_pose(tid) is None: self._ensure_live_loc_bg(ip)
 
     def hideEvent(self, event) -> None:
-        super().hideEvent(event)
+        super().hideEvent(event); self._pose_timer.stop()
         gt = getattr(self.state, "global_teleop", None)
         if gt is None:
             self.teleop_dock.release_all_teleop_keys(send_stop=True)
@@ -142,6 +146,9 @@ class NavigationMapPage(QWidget):
         if not self.teleop_dock.is_mapping_active(): self.live_worker.stop_stream()
 
     def _cleanup_page(self, _=None) -> None:
+        self._pose_timer.stop()
+        for sub in getattr(self, "_bus_subs", ()): self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
         if (app := QApplication.instance()) is not None: app.removeEventFilter(self._key_filter)
         self._cloud_builder.stop(); self.live_worker.stop_stream()
 
@@ -239,6 +246,7 @@ class NavigationMapPage(QWidget):
 
     def _sync_live_pose_views(self) -> None:
         if self.teleop_dock.is_mapping_active(): return
+        if not self.isVisible(): return
         tid, _ = self._active_target_and_ip()
         poses = self.state.live_poses.sync_stage_views(self.map2d, self.vp3d, tf=self._rot_helper.preview_tf, include_targets=({tid} if tid else None))
         rec, stage_p = self.state.live_poses.get_record(tid), poses.get(tid) or self.state.live_poses.get_stage_pose(tid, tf=self._rot_helper.preview_tf)
@@ -271,28 +279,22 @@ class NavigationMapPage(QWidget):
                 })
         else:
             tid, ip = self._active_target_and_ip()
-            self.state.live_poses.update_from_sse(tid, ip, state)
-            self._sync_live_pose_views()
+            self.state.live_poses.update_from_sse(tid, ip, state); self._sync_live_pose_views()
         self.map2d._live_nav.scan_xy = []
-        (self.map2d if self.stack.currentIndex() == 1 else self.vp3d).update()
+        if self.isVisible(): (self.map2d if self.stack.currentIndex() == 1 else self.vp3d).update()
         self.teleop_dock.update_live_telemetry(state)
 
     def _on_live_cloud(self, pts, seq: int) -> None:
-        if not self.teleop_dock.is_mapping_active():
-            return
+        if not self.teleop_dock.is_mapping_active(): return
         if seq > 0 and self._last_mapping_cloud_seq > 0 and seq <= self._last_mapping_cloud_seq:
             self._cloud_builder.reset(); self._mapping_cloud_acc.clear()
-        if seq > 0:
-            self._last_mapping_cloud_seq = seq
+        if seq > 0: self._last_mapping_cloud_seq = seq
         self._cloud_builder.submit(pts, replace=(seq > 0))
 
     def _on_cloud_frame_ready(self, merged, rgb, img, ox: float, oy: float, res: float) -> None:
-        if not self.teleop_dock.is_mapping_active():
-            return
+        if not self.teleop_dock.is_mapping_active(): return
         self.vp3d.set_point_cloud(merged, rgb, repaint=(self.stack.currentIndex() == 0))
-        if img is not None:
-            self.map2d.set_occupancy_qimage(img, ox, oy, res)
-        if self._mapping_raw_pose is not None:
-            self._apply_mapping_pose(self._mapping_raw_pose)
+        if img is not None: self.map2d.set_occupancy_qimage(img, ox, oy, res)
+        if self._mapping_raw_pose is not None: self._apply_mapping_pose(self._mapping_raw_pose)
         pose = self.state.slam_client.state.pose
         self.teleop_dock.pose_lbl.setText(f"当前位置: ({pose[0]:.2f}m, {pose[1]:.2f}m)")

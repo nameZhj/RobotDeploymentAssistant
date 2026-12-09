@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import time
 from typing import Any, Dict, Tuple
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget
@@ -40,6 +41,7 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         self._show_state: str = "idle"
         self._health_cache: Dict[str, str] = {}
         self._latest_health: Dict[str, Any] = {}
+        self._last_prog_log_mono: Dict[str, float] = {}
 
         root = QVBoxLayout(self); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
         bar = UPanel(title="演出与现场控制", parent=self, help_text="点击「开始演出」即可自动完成定位与流程编排并启动演出；支持「暂停/继续」、「急停」、机器人「重定位」及 2D 地图「指点前往」。")
@@ -186,7 +188,12 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
                 if phase == "nav_switching": self.phase_badge.setText("切换导航中..."); self.phase_badge.set_tone("accent")
                 elif phase == "nav_ready": self.phase_badge.setText("演出中"); self.phase_badge.set_tone("ok")
             elif not skip_log:
-                self.log_box.appendPlainText(f"[HTTP-CB {tgt}] {ev_name} {title}{rem_s}{diag_s}{err_s}".strip())
+                now_log = time.monotonic()
+                if ev_name == "STEP_PROGRESS" and (now_log - self._last_prog_log_mono.get(tgt, 0.0)) < 2.0:
+                    pass
+                else:
+                    if ev_name == "STEP_PROGRESS": self._last_prog_log_mono[tgt] = now_log
+                    self.log_box.appendPlainText(f"[HTTP-CB {tgt}] {ev_name} {title}{rem_s}{diag_s}{err_s}".strip())
             cb_rec = self.state.callback_listener.latest_by_target.get(tgt)
             self.state.live_poses.update_from_callback(tgt, p, cb_rec if isinstance(cb_rec, dict) else None)
             if ev_name in ("CHAIN_STOPPED", "CHAIN_COMPLETED", "CHAIN_ABORTED", "TASK_ERROR", "CHAIN_PAUSED") or (ev_name == "ROBOT_FAULT" and p.get("level") in ("ERROR", "FATAL")):
@@ -201,11 +208,15 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             elif ev_name == "CHAIN_RESUMED":
                 self._sync_show_buttons("running"); self.phase_badge.setText("演出中"); self.phase_badge.set_tone("ok")
             elif ev_name == "ROBOT_FAULT" and p.get("level") in ("ERROR", "FATAL"):
-                self.state.arbiter.apply_command(tgt, "EMERGENCY"); self._sync_show_buttons("idle")
-                self.phase_badge.setText("安全保护"); self.phase_badge.set_tone("danger")
+                self.state.arbiter.apply_command(tgt, "EMERGENCY")
+                still_choreo = any(self.state.arbiter.get_state(tr.target_id).value == "CHOREO" for tr in self.state.tracks)
+                if not still_choreo: self._sync_show_buttons("idle")
+                self.phase_badge.setText("安全保护" if not still_choreo else "安全停机中..."); self.phase_badge.set_tone("danger")
             elif ev_name == "ROBOT_STATE_CHANGED" and p.get("state") in ("ESTOP", "FAULT", "MANUAL_OVERRIDE"):
-                self.state.arbiter.apply_command(tgt, "EMERGENCY"); self._sync_show_buttons("idle")
-                self.phase_badge.setText("安全锁定"); self.phase_badge.set_tone("danger")
+                self.state.arbiter.apply_command(tgt, "EMERGENCY")
+                still_choreo = any(self.state.arbiter.get_state(tr.target_id).value == "CHOREO" for tr in self.state.tracks)
+                if not still_choreo: self._sync_show_buttons("idle")
+                self.phase_badge.setText("安全锁定" if not still_choreo else "安全停机中..."); self.phase_badge.set_tone("danger")
             elif ev_name == "ROBOT_FAULT_CLEARED" and not p.get("safety_locked"):
                 cb_map = self.state.callback_listener.latest_by_target
                 if not any(isinstance(r, dict) and r.get("safety_locked") for r in cb_map.values()):
@@ -214,8 +225,10 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
             elif ev_name == "ROBOT_STATE_CHANGED" and p.get("state") in ("GAIT", "STAND", "FREE") and not p.get("safety_locked"):
                 self._sync_lock_badge_recovery()
             elif ev_name == "TASK_ERROR":
-                self.state.arbiter.apply_command(tgt, "STOP"); self._sync_show_buttons("idle")
-                self.phase_badge.setText("演出异常"); self.phase_badge.set_tone("warn")
+                self.state.arbiter.apply_command(tgt, "STOP")
+                still_choreo = any(self.state.arbiter.get_state(tr.target_id).value == "CHOREO" for tr in self.state.tracks)
+                if not still_choreo: self._sync_show_buttons("idle")
+                self.phase_badge.setText("演出异常" if not still_choreo else "异常停机中..."); self.phase_badge.set_tone("warn")
             elif ev_name == "CHAIN_COMPLETED":
                 self.state.arbiter.apply_command(tgt, "STOP")
                 still_choreo = any(self.state.arbiter.get_state(tr.target_id).value == "CHOREO" for tr in self.state.tracks)

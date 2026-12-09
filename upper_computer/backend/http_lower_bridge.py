@@ -35,7 +35,8 @@ class HttpLowerBridge:
 
     def __init__(self, default_port: Optional[int] = None, storage_file: Optional[Path] = None) -> None:
         self.client = RobotHttpClient(timeout_s=5.0)
-        self._cmd_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="HttpCmd")
+        self._cmd_pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="HttpCmd")
+        self._estop_pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="HttpEstop")
         self._custom_registry: Optional[RobotFleetRegistry] = (
             None
             if (storage_file is None and default_port is None)
@@ -209,7 +210,7 @@ class HttpLowerBridge:
                 "msg": resp.message, "data": resp.data,
             }
 
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
             results = list(pool.map(_probe_one, targets))
         failed = [r["target"] for r in results if not r.get("ok") and r.get("status_code", 0) == 0]
         rebound = self.auto_rebind_stale_robots(missing_ids=failed) if failed else {}
@@ -249,7 +250,7 @@ class HttpLowerBridge:
         results: Dict[str, Dict[str, Any]] = {}
         rebound: Dict[str, Dict[str, Any]] = {}
         offline_ids: List[str] = []
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(items)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(items)))) as pool:
             for rid, info, req_ip in pool.map(_probe, items):
                 results[rid] = info
                 if not info.get("online"):
@@ -447,7 +448,7 @@ class HttpLowerBridge:
         failed_targets: List[str] = []
         rebound: Dict[str, Dict[str, Any]] = {}
 
-        def _try_target(tgt: str, prefer_backend: bool = False) -> None:
+        def _try_target(tgt: str, prefer_backend: bool = False) -> Tuple[str, Optional[List[Dict[str, Any]]], Optional[int], Optional[Dict[str, Any]], str]:
             meta = {} if prefer_backend else (tmap.get(tgt) or {})
             tmap_ip = str(meta.get("ip", "")).strip() if isinstance(meta, dict) else ""
             if prefer_backend:
@@ -455,30 +456,40 @@ class HttpLowerBridge:
             else:
                 use_ip, use_port = self._resolve_target_from_map(tgt, tmap, robot_ip, None, reg_map)
             if not use_ip:
-                errors[tgt] = f"{tgt} 未配置 IP"
-                failed_targets.append(tgt)
-                return
+                return tgt, None, None, None, f"{tgt} 未配置 IP"
             res = self.fetch_dance_list(use_ip, port=use_port)
             if res.get("ok"):
-                if not prefer_backend and tgt in reg_map and tmap_ip and use_ip != tmap_ip:
-                    rebound[tgt] = {"old_ip": tmap_ip, "ip": use_ip, "port": use_port}
-                per_groups[tgt] = res["groups"]
-                per_counts[tgt] = res["total_count"]
-                errors.pop(tgt, None)
-            else:
-                errors[tgt] = f"{tgt}@{use_ip}: {res.get('msg')}"
-                failed_targets.append(tgt)
+                rb = {"old_ip": tmap_ip, "ip": use_ip, "port": use_port} if (not prefer_backend and tgt in reg_map and tmap_ip and use_ip != tmap_ip) else None
+                return tgt, res["groups"], res["total_count"], rb, ""
+            return tgt, None, None, None, f"{tgt}@{use_ip}: {res.get('msg')}"
 
-        for tgt in targets:
-            _try_target(tgt, False)
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
+            probe_out = list(pool.map(lambda t: _try_target(t, False), targets))
+        for tgt, groups, total_cnt, rb, err_msg in probe_out:
+            if groups is not None and total_cnt is not None:
+                per_groups[tgt] = groups
+                per_counts[tgt] = total_cnt
+                if rb is not None:
+                    rebound[tgt] = rb
+            else:
+                errors[tgt] = err_msg
+                failed_targets.append(tgt)
 
         if failed_targets:
             new_binds = self.auto_rebind_stale_robots(missing_ids=failed_targets)
             if new_binds:
                 rebound.update(new_binds)
-                for tgt in list(failed_targets):
-                    if tgt in new_binds:
-                        _try_target(tgt, True)
+                retry_ids = [tgt for tgt in failed_targets if tgt in new_binds]
+                if retry_ids:
+                    with ThreadPoolExecutor(max_workers=min(32, len(retry_ids))) as pool:
+                        retry_out = list(pool.map(lambda t: _try_target(t, True), retry_ids))
+                    for tgt, groups, total_cnt, _rb, err_msg in retry_out:
+                        if groups is not None and total_cnt is not None:
+                            per_groups[tgt] = groups
+                            per_counts[tgt] = total_cnt
+                            errors.pop(tgt, None)
+                        else:
+                            errors[tgt] = err_msg
 
         pool_engine = get_common_action_pool()
         for tgt, gs in per_groups.items():
@@ -705,7 +716,8 @@ class HttpLowerBridge:
                 )
                 return {"target": tgt, **res}
 
-            results = [_stop_one(targets[0])] if len(targets) == 1 else list(self._cmd_pool.map(_stop_one, targets))
+            stop_pool = self._estop_pool if emergency else self._cmd_pool
+            results = [_stop_one(targets[0])] if len(targets) == 1 else list(stop_pool.map(_stop_one, targets))
             ok_cnt = sum(1 for r in results if r.get("ok"))
             summary = "; ".join(f"{r['target']}: {r.get('msg', '')}" for r in results)
             return {
@@ -756,8 +768,7 @@ class HttpLowerBridge:
                 "status_code": int(last_resp.status_code if last_resp else 0), "msg": msg,
             }
 
-        with ThreadPoolExecutor(max_workers=min(12, len(robots))) as pool:
-            results = list(pool.map(_estop_one, robots))
+        results = list(self._estop_pool.map(_estop_one, robots))
         ok_cnt = sum(1 for r in results if r.get("ok"))
         summary = "; ".join(f"{r['target']}: {'已急停' if r.get('ok') else r.get('msg')}" for r in results)
         return {
@@ -789,7 +800,7 @@ class HttpLowerBridge:
             )
             return {"target": tgt, "robot_ip": ip, "ok": resp.ok, "msg": resp.message}
 
-        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
             results = list(pool.map(_clear_one, targets))
         ok_cnt = sum(1 for r in results if r.get("ok"))
         return {
@@ -872,7 +883,7 @@ class HttpLowerBridge:
                 self.active_robot_ip = c_ip
             return c_ip, c_port, h0
 
-        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(candidates)))) as pool:
             health_list = list(pool.map(lambda item: self.check_health(item[0], item[1]), candidates))
         for (cand_ip, cand_port), health in zip(candidates, health_list):
             if health.get("online"):

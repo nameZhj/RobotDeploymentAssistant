@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, Tuple
 from PySide6.QtCore import QObject, QTimer
 
@@ -104,6 +105,10 @@ class GlobalStatusMonitor(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self.poll_once)
+        self._bar_timer = QTimer(self)
+        self._bar_timer.setSingleShot(True)
+        self._bar_timer.setInterval(150)
+        self._bar_timer.timeout.connect(self.refresh_bar)
 
         self._bus_subs = [
             state.bus.subscribe(StudioEvent.TRACKS_UPDATED, self._on_tracks_updated),
@@ -112,7 +117,7 @@ class GlobalStatusMonitor(QObject):
         ]
         self.destroyed.connect(self._unsub_bus)
         self._sync_timer()
-        self.refresh_bar()
+        self._schedule_bar_refresh()
 
     def _unsub_bus(self) -> None:
         for sub in getattr(self, "_bus_subs", ()):
@@ -121,7 +126,7 @@ class GlobalStatusMonitor(QObject):
 
     def _on_tracks_updated(self, _payload=None) -> None:
         self._sync_timer()
-        self.refresh_bar()
+        self._schedule_bar_refresh()
 
     def _on_global_status(self, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -136,7 +141,7 @@ class GlobalStatusMonitor(QObject):
         self._telemetry_by_ip[ip] = entry
         if "online" in payload:
             self._health_by_ip[ip] = {**self._health_by_ip.get(ip, {}), "online": bool(payload["online"])}
-        self.refresh_bar()
+        self._schedule_bar_refresh()
 
     def _on_robot_telemetry(self, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -177,9 +182,8 @@ class GlobalStatusMonitor(QObject):
         self._in_flight = True
 
         def _probe() -> Dict[str, Dict[str, Any]]:
-            out: Dict[str, Dict[str, Any]] = {}
             client = RobotHttpClient(timeout_s=1.5)
-            for ip in ips:
+            def _probe_one(ip: str) -> Tuple[str, Dict[str, Any]]:
                 resp = client.health(ip)
                 data = resp.data if isinstance(resp.data, dict) else {}
                 raw_rs = data.get("robot_state") if isinstance(data.get("robot_state"), dict) else {}
@@ -193,14 +197,15 @@ class GlobalStatusMonitor(QObject):
                     "needs_relocalization": bool(raw_rs.get("needs_relocalization", data.get("needs_relocalization", False))),
                 }
                 ms = str(rs.get("motion_state") or "").strip()
-                out[ip] = {
+                return ip, {
                     "online": bool(resp.ok),
                     "robot_state": rs,
                     "motion_state": ms,
                     "faults": list(rs.get("active_faults") or []),
                     "ros_available": bool(data.get("ros_available", data.get("ros_master_reachable", False))),
                 }
-            return out
+            with ThreadPoolExecutor(max_workers=min(32, max(1, len(ips)))) as pool:
+                return dict(pool.map(_probe_one, ips))
 
         def _done(results: Dict[str, Dict[str, Any]]) -> None:
             self._in_flight = False
@@ -212,9 +217,14 @@ class GlobalStatusMonitor(QObject):
                     tel = dict(self._telemetry_by_ip.get(ip, {}))
                     tel.update({"online": True, "ros_available": info["ros_available"], "motion_state": info["motion_state"], "robot_state": info["robot_state"], "faults": info["faults"]})
                     self._telemetry_by_ip[ip] = tel
-            self.refresh_bar()
+            self._schedule_bar_refresh()
 
         run_in_background(_probe, on_done=_done, on_error=lambda _e: setattr(self, "_in_flight", False), busy_text=None)
 
+    def _schedule_bar_refresh(self) -> None:
+        if not self._bar_timer.isActive():
+            self._bar_timer.start()
+
     def stop(self) -> None:
         self._timer.stop()
+        self._bar_timer.stop()

@@ -137,7 +137,7 @@ def fleet_health_op(svc: StudioStateService, timeout_s: float = 1.2) -> Dict[str
     results: Dict[str, RobotHttpResponse] = {}
     if not targets:
         return results
-    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+    with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
         for tid, resp in pool.map(_probe, targets):
             results[tid] = resp
 
@@ -147,7 +147,7 @@ def fleet_health_op(svc: StudioStateService, timeout_s: float = 1.2) -> Dict[str
         if rebound:
             retry_tracks = [tr for tr in svc.tracks if tr.target_id.upper() in rebound and _endpoint_for_track(svc, tr)[0]]
             if retry_tracks:
-                with ThreadPoolExecutor(max_workers=min(8, len(retry_tracks))) as pool:
+                with ThreadPoolExecutor(max_workers=min(32, len(retry_tracks))) as pool:
                     for tid, resp in pool.map(_probe, retry_tracks):
                         results[tid] = resp
     return results
@@ -189,39 +189,33 @@ def compile_and_upload_chains_http_op(
         return [{"target_id": tr.target_id, "robot_ip": "", "upload_ok": False, "prep_ok": False, "status_code": 400, "message": msg} for tr in tracks] or [
             {"target_id": "ALL", "robot_ip": "", "upload_ok": False, "prep_ok": False, "status_code": 400, "message": msg}
         ]
-    results: List[Dict[str, Any]] = []
-    for chain in show.chains.values():
+    def _upload_one(chain) -> Dict[str, Any]:
         if not chain.robot_ip:
-            results.append({
-                "target_id": chain.target_id, "robot_ip": "", "upload_ok": False,
-                "prep_ok": False, "status_code": 0, "message": _missing_ip_msg(chain.target_id),
-            })
-            continue
+            return {"target_id": chain.target_id, "robot_ip": "", "upload_ok": False, "prep_ok": False, "status_code": 0, "message": _missing_ip_msg(chain.target_id)}
         up = svc.http_rpc.upload_task_chain(chain.robot_ip, chain.target_id, chain.payload, port=chain.robot_port)
-        item: Dict[str, Any] = {
-            "target_id": chain.target_id, "robot_ip": chain.robot_ip, "upload_ok": up.ok,
-            "prep_ok": False, "status_code": up.status_code, "message": up.message,
-        }
+        item: Dict[str, Any] = {"target_id": chain.target_id, "robot_ip": chain.robot_ip, "upload_ok": up.ok, "prep_ok": False, "status_code": up.status_code, "message": up.message}
         if up.ok and prep:
-            cb_url = svc.callback_listener.callback_url_for(chain.robot_ip)
-            pr = svc.http_rpc.prep_task_chain(chain.robot_ip, run_id, callback_url=cb_url, port=chain.robot_port)
+            pr = svc.http_rpc.prep_task_chain(chain.robot_ip, run_id, callback_url=svc.callback_listener.callback_url_for(chain.robot_ip), port=chain.robot_port)
             item["prep_ok"], item["status_code"], item["message"] = pr.ok, pr.status_code, pr.message
-        results.append(item)
-    return results
+        return item
+
+    chains = list(show.chains.values())
+    with ThreadPoolExecutor(max_workers=min(32, max(1, len(chains)))) as pool:
+        return list(pool.map(_upload_one, chains))
 
 
 def start_task_chains_http_op(svc: StudioStateService, run_id: str = "9001") -> List[Dict[str, Any]]:
     """Start uploaded task chains on selected unmuted tracks over Wi-Fi HTTP with live callback URL."""
-    results: List[Dict[str, Any]] = []
-    for tr in _selected_unmuted_tracks(svc):
+    def _start_one(tr) -> Dict[str, Any]:
         ip, port = _endpoint_for_track(svc, tr)
-        if not ip:
-            results.append({"target_id": tr.target_id, "robot_ip": "", "ok": False, "status_code": 0, "message": _missing_ip_msg(tr.target_id)})
-            continue
-        cb_url = svc.callback_listener.callback_url_for(ip)
-        res = svc.http_rpc.start_task_chain(ip, run_id, callback_url=cb_url, port=port)
-        results.append({"target_id": tr.target_id, "robot_ip": ip, "ok": res.ok, "status_code": res.status_code, "message": res.message})
-    return results
+        if not ip: return {"target_id": tr.target_id, "robot_ip": "", "ok": False, "status_code": 0, "message": _missing_ip_msg(tr.target_id)}
+        res = svc.http_rpc.start_task_chain(ip, run_id, callback_url=svc.callback_listener.callback_url_for(ip), port=port)
+        return {"target_id": tr.target_id, "robot_ip": ip, "ok": res.ok, "status_code": res.status_code, "message": res.message}
+
+    targets = _selected_unmuted_tracks(svc)
+    if not targets: return []
+    with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
+        return list(pool.map(_start_one, targets))
 
 
 def barrier_task_chains_http_op(svc: StudioStateService, run_id: str, barrier_id: str = "1") -> List[Dict[str, Any]]:

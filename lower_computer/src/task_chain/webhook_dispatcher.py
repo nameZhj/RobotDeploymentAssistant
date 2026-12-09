@@ -55,14 +55,22 @@ class WebhookDispatcher:
     ) -> None:
         self.timeout_s = max(0.5, timeout_s)
         self._lock = threading.Lock()
-        self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
+        self._tls = threading.local()
         self.history: List[CallbackReceipt] = []
         self._async_cap = max(1, async_queue_cap)
         self._async_attempts = max(1, async_max_attempts)
         self._async_backoff_s = max(0.0, async_backoff_s)
+        self._urgent: Deque[Tuple[str, str, Dict[str, Any], bool]] = deque()
         self._pending: Deque[Tuple[str, str, Dict[str, Any], bool]] = deque()
         self._pending_cond = threading.Condition()
         self._async_worker: Optional[threading.Thread] = None
+
+    def _get_opener(self) -> urlrequest.OpenerDirector:
+        opener = getattr(self._tls, "opener", None)
+        if opener is None:
+            opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
+            self._tls.opener = opener
+        return opener
 
     def emit(self, callback_url: str, event: str, payload: Dict[str, Any]) -> CallbackReceipt:
         url = (callback_url or "").strip()
@@ -82,7 +90,7 @@ class WebhookDispatcher:
         )
         t0 = time.monotonic()
         try:
-            with self._opener.open(req, timeout=self.timeout_s) as resp:
+            with self._get_opener().open(req, timeout=self.timeout_s) as resp:
                 elapsed = (time.monotonic() - t0) * 1000.0
                 rec = CallbackReceipt(200 <= resp.status < 300, int(resp.status), event, url, elapsed)
         except urlerror.HTTPError as ex:
@@ -122,9 +130,9 @@ class WebhookDispatcher:
         with self._pending_cond:
             if urgent:
                 self._drop_progress_unlocked(url)
-                if len(self._pending) >= self._async_cap:
-                    self._pending.pop()
-                self._pending.appendleft(item)
+                if len(self._urgent) >= self._async_cap:
+                    self._urgent.popleft()
+                self._urgent.append(item)
             elif len(self._pending) >= self._async_cap:
                 rec = CallbackReceipt(False, 0, event, url, 0.0, error="异步回调队列已满，本次事件未入队（已记录）")
                 self._record(rec)
@@ -144,9 +152,9 @@ class WebhookDispatcher:
     def _async_worker_loop(self) -> None:
         while True:
             with self._pending_cond:
-                while not self._pending:
+                while not self._urgent and not self._pending:
                     self._pending_cond.wait()
-                url, event, payload, urgent = self._pending.popleft()
+                url, event, payload, urgent = self._urgent.popleft() if self._urgent else self._pending.popleft()
             attempts = self._async_attempts + (1 if urgent else 0)
             for attempt in range(1, attempts + 1):
                 rec = self.emit(url, event, payload)

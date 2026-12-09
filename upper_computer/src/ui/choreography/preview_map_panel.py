@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional, Tuple
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from src.core.event_bus import StudioEvent
@@ -97,15 +98,43 @@ class PreviewMapPanel(UPanel):
         self.canvas_2d.draftPointsChanged.connect(self.draw_toolbar.update_draft_status)
         self.canvas_2d.trajectoryFinishRequested.connect(self._open_save_drawn)
         self.canvas_2d.exitDrawModeRequested.connect(self.draw_toolbar.reset_to_view)
-        state.bus.subscribe(StudioEvent.SCENE_CHANGED, lambda _s: self.stage_pill.setText(self._stage_label()))
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.resume_live_localization_if_enabled())
-        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._sync_live_pose_views())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self._sync_live_pose_views())
+        self._last_ensure_mono: Dict[str, float] = {}
+        self._pose_timer = QTimer(self); self._pose_timer.setSingleShot(True); self._pose_timer.setInterval(100)
+        self._pose_timer.timeout.connect(self._sync_live_pose_views)
+        self._bus_subs = [
+            state.bus.subscribe(StudioEvent.SCENE_CHANGED, lambda _s: self.stage_pill.setText(self._stage_label())),
+            state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.resume_live_localization_if_enabled()),
+            state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._schedule_pose_sync()),
+            state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: self._schedule_pose_sync(immediate=True)),
+        ]
         self._fleetChangedSignal.connect(self.resume_live_localization_if_enabled, Qt.ConnectionType.QueuedConnection)
         self._fleet_cb = lambda _s: self._emit_fleet_changed()
         get_fleet_selection_store().subscribe(self._fleet_cb)
-        self.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(self._fleet_cb))
+        self.destroyed.connect(self._cleanup_subs)
         self._sync_live_pose_views()
+
+    def _cleanup_subs(self) -> None:
+        self._pose_timer.stop()
+        get_fleet_selection_store().unsubscribe(self._fleet_cb)
+        for sub in getattr(self, "_bus_subs", ()):
+            self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
+
+    def _schedule_pose_sync(self, immediate: bool = False) -> None:
+        if not self.isVisible():
+            return
+        if immediate:
+            self._pose_timer.stop(); self._sync_live_pose_views()
+        elif not self._pose_timer.isActive():
+            self._pose_timer.start()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._schedule_pose_sync(immediate=True)
+
+    def hideEvent(self, event) -> None:
+        self._pose_timer.stop()
+        super().hideEvent(event)
 
     def _emit_fleet_changed(self) -> None:
         try:
@@ -118,6 +147,8 @@ class PreviewMapPanel(UPanel):
         return self.stage_pill.clicked
 
     def _ensure_all_loc_bg(self) -> None:
+        if not self.isVisible():
+            return
         live = self.state.live_poses.get_all_stage_poses(selected_only=False)
         robots = get_fleet_registry().get_robots()
         sel_ids = set(get_fleet_selection_store().get_selected_ids()) if robots else None
@@ -130,14 +161,20 @@ class PreviewMapPanel(UPanel):
             tid, ip = str(getattr(tr, "target_id", "") or "").strip().upper(), str(getattr(tr, "robot_ip", "") or "").strip()
             if tid and ip and tid not in candidates and (sel_ids is None or tid in sel_ids):
                 candidates[tid] = ip
+        now = time.monotonic()
         missing_ips = sorted({ip for tid, ip in candidates.items() if tid not in live})
         for ip in missing_ips:
+            if (now - self._last_ensure_mono.get(ip, 0.0)) < 20.0:
+                continue
+            self._last_ensure_mono[ip] = now
             run_in_background(
                 lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False),
                 busy_text=None,
             )
 
     def _sync_live_pose_views(self) -> None:
+        if not self.isVisible():
+            return
         if self.live_loc_toggle.isChecked():
             self.state.live_poses.sync_stage_views(self.canvas_2d, self.viewport_3d)
         else:

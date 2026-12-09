@@ -103,7 +103,7 @@ class CasHmdDispatcher:
 
         if not fleet:
             return expected_hash, []
-        with ThreadPoolExecutor(max_workers=min(8, len(fleet))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, len(fleet))) as pool:
             found = [x for x in pool.map(_query, fleet.values()) if x is not None]
         found.sort(key=lambda s: float(s.get("rtt_ms", 9999.0)))
         resolved_hash = found[0]["content_hash"] if found else expected_hash
@@ -127,7 +127,7 @@ class CasHmdDispatcher:
             c, d = _http_json("POST", f"http://{tgt['ip']}:{tgt['port']}/api/v1/maps/probe", {"map_id": map_id, "expected_content_hash": expected_hash}, timeout_s=3.5)
             return tgt, c, d, (time.monotonic() - t0) * 1000.0
 
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
             for tgt, code, data, rtt_ms in pool.map(_probe_one, targets):
                 rid = tgt["id"]
                 st = str(data.get("status") or ("OFFLINE" if code == 0 else "ERROR"))

@@ -32,24 +32,11 @@ class StudioFleetCard(QFrame):
         super().__init__(parent)
         self.robot_id = str(robot.get("id") or "").strip().upper()
         self.robot_ip = str(robot.get("ip") or "").strip()
-        h = health if isinstance(health, dict) else {}
-        self._has_conflict = bool(conflict) or bool(h.get("identity_conflict"))
-        self._estop_locked = bool(h.get("estop_locked"))
-        safety_locked = bool(h.get("safety_locked"))
-        alert = safety_locked or self._estop_locked or self._has_conflict
+        self._has_conflict, self._estop_locked = False, False
 
         self.setObjectName("StudioFleetPill")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(36)
-
-        bg = "rgba(46, 123, 247, 0.20)" if selected else "#16181f"
-        bg_hover = "rgba(46, 123, 247, 0.28)" if selected else "#1d212b"
-        border = C_DANGER if alert else (C_ACCENT if selected else "rgba(236, 239, 243, 0.14)")
-        hover_border = C_DANGER if alert else ("#6fa3ff" if selected else "rgba(236, 239, 243, 0.30)")
-        self.setStyleSheet(
-            f"#StudioFleetPill {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
-            f"#StudioFleetPill:hover {{ background: {bg_hover}; border-color: {hover_border}; }}"
-        )
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(7, 0, 5, 0)
@@ -57,7 +44,6 @@ class StudioFleetCard(QFrame):
 
         self.chk = QCheckBox(self)
         self.chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.chk.setChecked(selected)
         self.chk.setStyleSheet(
             "QCheckBox { spacing: 0px; background: transparent; }"
             "QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(236,239,243,0.34); background: #0e1015; }"
@@ -71,14 +57,11 @@ class StudioFleetCard(QFrame):
         info_lay.setContentsMargins(0, 1, 0, 1)
         info_lay.setSpacing(0)
 
-        model_lbl = QLabel(f"G1-{self.robot_id}", info_wrap)
-        model_lbl.setStyleSheet(
-            f"color: {'#f4f7fb' if selected else C_TEXT_1}; font-size: 11px; font-weight: {'600' if selected else '500'}; background: transparent;"
-        )
-        ip_lbl = QLabel(self.robot_ip or "未配置 IP", info_wrap)
-        ip_lbl.setStyleSheet("color: #94a3b8; font-size: 9px; font-family: Consolas, monospace; background: transparent;")
-        info_lay.addWidget(model_lbl)
-        info_lay.addWidget(ip_lbl)
+        self._model_lbl = QLabel("", info_wrap)
+        self._ip_lbl = QLabel("", info_wrap)
+        self._ip_lbl.setStyleSheet("color: #94a3b8; font-size: 9px; font-family: Consolas, monospace; background: transparent;")
+        info_lay.addWidget(self._model_lbl)
+        info_lay.addWidget(self._ip_lbl)
 
         rm_btn = QPushButton("×", self)
         rm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -94,6 +77,30 @@ class StudioFleetCard(QFrame):
         lay.addWidget(self.chk)
         lay.addWidget(info_wrap)
         lay.addWidget(rm_btn)
+        self.update_state(robot, selected, health=health, conflict=conflict)
+
+    def update_state(
+        self, robot: Dict[str, Any], selected: bool, health: Optional[Dict[str, Any]] = None, conflict: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Refresh selection state, IP, health/fault styling, and tooltip in-place without recreating widgets."""
+        self.robot_ip = str(robot.get("ip") or "").strip()
+        h = health if isinstance(health, dict) else {}
+        self._has_conflict = bool(conflict) or bool(h.get("identity_conflict"))
+        self._estop_locked = bool(h.get("estop_locked"))
+        alert = bool(h.get("safety_locked")) or self._estop_locked or self._has_conflict
+
+        bg = "rgba(46, 123, 247, 0.20)" if selected else "#16181f"
+        bg_hover = "rgba(46, 123, 247, 0.28)" if selected else "#1d212b"
+        border = C_DANGER if alert else (C_ACCENT if selected else "rgba(236, 239, 243, 0.14)")
+        hover_border = C_DANGER if alert else ("#6fa3ff" if selected else "rgba(236, 239, 243, 0.30)")
+        self.setStyleSheet(
+            f"#StudioFleetPill {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+            f"#StudioFleetPill:hover {{ background: {bg_hover}; border-color: {hover_border}; }}"
+        )
+        self.chk.blockSignals(True); self.chk.setChecked(selected); self.chk.blockSignals(False)
+        self._model_lbl.setText(f"G1-{self.robot_id}")
+        self._model_lbl.setStyleSheet(f"color: {'#f4f7fb' if selected else C_TEXT_1}; font-size: 11px; font-weight: {'600' if selected else '500'}; background: transparent;")
+        self._ip_lbl.setText(self.robot_ip or "未配置 IP")
 
         online = bool(h.get("online"))
         state_s = "在线" if online else ("离线" if h else "检测中")

@@ -110,9 +110,18 @@ class NavLiveStreamWorker(QObject):
         self._stop_ev.clear()
         self._cloud_wake.clear()
         self._sse_thread = threading.Thread(target=self._run_sse_loop, args=(gen,), daemon=True, name=f"NavSSE-{ip}")
-        self._cloud_thread = threading.Thread(target=self._run_cloud_loop, args=(gen,), daemon=True, name=f"NavCloud-{ip}")
-        self._threads = [t for t in self._threads if t.is_alive()] + [self._sse_thread, self._cloud_thread]
+        self._threads = [t for t in self._threads if t.is_alive()] + [self._sse_thread]
         self._sse_thread.start()
+        if self._cloud_enabled:
+            self._ensure_cloud_thread(gen)
+
+    def _ensure_cloud_thread(self, gen: int) -> None:
+        if not self._cloud_enabled or not self._is_current(gen):
+            return
+        if self._cloud_thread is not None and self._cloud_thread.is_alive():
+            return
+        self._cloud_thread = threading.Thread(target=self._run_cloud_loop, args=(gen,), daemon=True, name=f"NavCloud-{self._robot_ip}")
+        self._threads = [t for t in self._threads if t.is_alive()] + [self._cloud_thread]
         self._cloud_thread.start()
 
     def stop_stream(self) -> None:
@@ -244,6 +253,8 @@ class NavLiveStreamWorker(QObject):
         self._cloud_gen += 1
         if self._cloud_enabled:
             self.reset_cloud_cursor()
+            if self._sse_thread is not None and self._sse_thread.is_alive():
+                self._ensure_cloud_thread(self._gen)
         else:
             self._last_cloud_seq = 0
             self._target_cloud_seq = 0

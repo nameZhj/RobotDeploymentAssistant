@@ -78,6 +78,9 @@ class BackgroundTaskRunner(QObject):
         super().__init__(parent)
         self._completed.connect(self._on_completed)
         self._pool = QThreadPool.globalInstance()
+        self._pool.setMaxThreadCount(max(16, self._pool.maxThreadCount()))
+        self._bg_pool = QThreadPool(self)
+        self._bg_pool.setMaxThreadCount(16)
         self._handles: Dict[int, TaskHandle] = {}
         self._callbacks: Dict[
             int, Tuple[Optional[CallbackFn], Optional[CallbackFn], Tuple[Tuple[QWidget, bool, Optional[str]], ...]]
@@ -186,7 +189,8 @@ class BackgroundTaskRunner(QObject):
                 timer.timeout.connect(lambda tid=task_id: self._show_progress_for(tid))
                 self._modal_timers[task_id] = timer
                 timer.start()
-        self._pool.start(_Runnable(task_id, fn, self._completed))
+        pool = self._pool if (busy_text or widgets) else self._bg_pool
+        pool.start(_Runnable(task_id, fn, self._completed))
         return handle
 
     def _on_completed(self, task_id: int, ok: bool, payload: Any) -> None:

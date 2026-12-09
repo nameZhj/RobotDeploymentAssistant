@@ -62,13 +62,13 @@ class SyncActionScheduler:
                 "status_code": resp.status_code, "msg": resp.message, "data": resp.data,
             }
 
-        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
             prep_results = list(pool.map(_prep_one, targets))
 
         if any(r.get("status_code") == 404 for r in prep_results) and fallback_fn is not None:
             ok_prep = [r for r in prep_results if r.get("ok")]
             if ok_prep:
-                with ThreadPoolExecutor(max_workers=min(8, len(ok_prep))) as pool:
+                with ThreadPoolExecutor(max_workers=min(32, max(1, len(ok_prep)))) as pool:
                     list(pool.map(lambda r: use_client.abort_scheduled_action(r["robot_ip"], batch_id, "LEGACY_FALLBACK", port=r["port"]), ok_prep))
             bus.emit(
                 robot_id=",".join(t[0] for t in targets), category="SYNC_DANCE", level="WARN",
@@ -80,7 +80,7 @@ class SyncActionScheduler:
         if failed_prep:
             ok_prep = [r for r in prep_results if r.get("ok")]
             if ok_prep:
-                with ThreadPoolExecutor(max_workers=min(8, len(ok_prep))) as pool:
+                with ThreadPoolExecutor(max_workers=min(32, max(1, len(ok_prep)))) as pool:
                     list(pool.map(lambda r: use_client.abort_scheduled_action(r["robot_ip"], batch_id, "PREPARE_FAILED", port=r["port"]), ok_prep))
             fail_msg = "; ".join(f"{r['target']}: {r['msg']}" for r in failed_prep)
             bus.emit(
@@ -98,7 +98,7 @@ class SyncActionScheduler:
             sync_map = fresh_sync
 
         max_rtt = max((s.min_rtt_ms for s in sync_map.values() if s.min_rtt_ms < 800.0), default=25.0)
-        lead_ms = max(600, min(1800, int(round(4.0 * max_rtt + 450.0))))
+        lead_ms = max(600, min(2200, int(round(4.0 * max_rtt + 450.0 + max(0, len(targets) - 6) * 25.0))))
         exec_at_f = time.time_ns() / 1_000_000.0 + lead_ms
         exec_at_ms = int(round(exec_at_f))
 
@@ -109,7 +109,7 @@ class SyncActionScheduler:
             local_target_ms = int(round(exec_at_f + offset))
             resp = use_client.commit_scheduled_action(
                 ip, batch_id, clean_alias, local_target_ms=local_target_ms,
-                exec_at_ms=exec_at_ms, max_late_tolerance_ms=80, port=port,
+                exec_at_ms=exec_at_ms, max_late_tolerance_ms=120, port=port,
             )
             code = str((resp.data or {}).get("code") or ("SCHEDULED_COMMITTED" if resp.ok else "COMMIT_FAIL"))
             bus.emit(
@@ -122,13 +122,13 @@ class SyncActionScheduler:
                 "status_code": resp.status_code, "msg": resp.message, "data": resp.data,
             }
 
-        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(targets)))) as pool:
             commit_results = list(pool.map(_commit_one, targets))
 
         ok_cnt = sum(1 for r in commit_results if r.get("ok"))
         if 0 < ok_cnt < len(commit_results):
             ok_commits = [r for r in commit_results if r.get("ok")]
-            with ThreadPoolExecutor(max_workers=min(8, len(ok_commits))) as pool:
+            with ThreadPoolExecutor(max_workers=min(32, max(1, len(ok_commits)))) as pool:
                 list(pool.map(lambda r: use_client.abort_scheduled_action(r["robot_ip"], batch_id, "PARTIAL_COMMIT_ABORT", port=r["port"]), ok_commits))
             fail_msg = "; ".join(f"{r['target']}: {r['msg']}" for r in commit_results if not r.get("ok"))
             msg = f"部分机器人提交失败已全队撤回起跳 ({fail_msg})"

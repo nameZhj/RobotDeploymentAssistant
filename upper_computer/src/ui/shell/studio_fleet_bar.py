@@ -36,8 +36,10 @@ class StudioFleetBar(QFrame):
         self._health_map: Dict[str, Dict[str, Any]] = {}
         self._poll_in_flight: bool = False
         self._running: bool = False
+        self._card_order: List[str] = []
+        self._card_widgets: Dict[str, StudioFleetCard] = {}
         self.setObjectName("StudioFleetBar")
-        self.setFixedHeight(46)
+        self.setFixedHeight(56)
         self.setStyleSheet(f"#StudioFleetBar {{ background: {C_PANEL}; border-bottom: 1px solid {LINE}; }}")
 
         root = QHBoxLayout(self)
@@ -61,10 +63,10 @@ class StudioFleetBar(QFrame):
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setFixedHeight(42)
+        self.scroll.setFixedHeight(50)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollBar:horizontal { height: 5px; background: transparent; } QScrollBar::handle:horizontal { background: rgba(148,163,184,0.35); border-radius: 2px; min-width: 24px; }")
         self.cards_host = QWidget(self.scroll)
         self.cards_host.setStyleSheet("background: transparent;")
         self.cards_lay = QHBoxLayout(self.cards_host)
@@ -118,19 +120,27 @@ class StudioFleetBar(QFrame):
         get_fleet_selection_store().unsubscribe(self._store_cb)
 
     def render_cards(self) -> None:
-        while self.cards_lay.count():
-            item = self.cards_lay.takeAt(0)
-            if item.widget(): item.widget().deleteLater()
         store = get_fleet_selection_store()
         robots = store.get_robots()
         sel_ids = store.get_selected_ids()
-        sel_set = set(sel_ids)
-        conflicts = store.get_all_identity_conflicts()
+        sel_set, conflicts = set(sel_ids), store.get_all_identity_conflicts()
         self.count_badge.setText(f"{len(sel_ids)}/{len(robots)}" if robots else "0")
         is_all = bool(robots) and len(sel_ids) == len(robots)
         self.sel_all_b.setEnabled(bool(robots))
         self.sel_all_b.setText("取消全选" if is_all else "全选")
 
+        order = [str(r.get("id") or "").strip().upper() for r in robots if r.get("id")]
+        if order and order == self._card_order and all(rid in self._card_widgets for rid in order):
+            for r in robots:
+                rid = str(r.get("id") or "").strip().upper()
+                if rid in self._card_widgets:
+                    self._card_widgets[rid].update_state(r, rid in sel_set, self._health_map.get(rid), conflicts.get(rid))
+            return
+
+        self._card_order.clear(); self._card_widgets.clear()
+        while self.cards_lay.count():
+            item = self.cards_lay.takeAt(0)
+            if item.widget(): item.widget().deleteLater()
         if not robots:
             empty = QLabel("暂无机器人，点击右侧「+ 添加」或「扫描」接入", self.cards_host)
             empty.setStyleSheet(f"color: {C_TEXT_3}; font-size: 11px;")
@@ -138,10 +148,9 @@ class StudioFleetBar(QFrame):
         for r in robots:
             rid = str(r.get("id") or "").strip().upper()
             card = StudioFleetCard(r, rid in sel_set, self._health_map.get(rid), conflicts.get(rid), self.cards_host)
-            card.toggled.connect(self._on_card_toggled)
-            card.removeClicked.connect(self._on_remove_robot)
-            card.rebindClicked.connect(self._on_rebind_identity)
-            card.clearEstopClicked.connect(self._on_clear_estop)
+            card.toggled.connect(self._on_card_toggled); card.removeClicked.connect(self._on_remove_robot)
+            card.rebindClicked.connect(self._on_rebind_identity); card.clearEstopClicked.connect(self._on_clear_estop)
+            self._card_order.append(rid); self._card_widgets[rid] = card
             self.cards_lay.addWidget(card)
         self.cards_lay.addStretch(1)
 

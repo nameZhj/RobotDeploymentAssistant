@@ -39,7 +39,8 @@ class UnifiedQtTeleopController(QObject):
         self._on_emergency_stop = on_emergency_stop
         self._pad_groups: List[Tuple[Dict[str, Any], str]] = [(pad_buttons, active_variant)] if pad_buttons else []
         self._exit_nav, self._on_frame_sent = bool(exit_nav_on_posture), on_frame_sent
-        self._pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopHTTP")
+        self._pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=12, thread_name_prefix="TeleopHTTP")
+        self._stop_pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopStop")
         self._shutting_down = False
         self._cmd_gen, self._seq = 0, TeleopSessionSequencer()
         self._track_busy: Dict[str, bool] = {"translation": False, "rotation": False}
@@ -53,8 +54,10 @@ class UnifiedQtTeleopController(QObject):
     def rearm(self) -> None:
         """Restore worker thread pool when a hidden Studio window is shown again."""
         if self._shutting_down or self._pool is None:
-            self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopHTTP")
+            self._pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="TeleopHTTP")
             self._shutting_down = False
+        if self._stop_pool is None:
+            self._stop_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopStop")
         self._cmd_gen += 1
         self._track_busy = {"translation": False, "rotation": False}
 
@@ -81,6 +84,16 @@ class UnifiedQtTeleopController(QObject):
             self._shutting_down = True; self.rearm()
             if self._pool is not None:
                 self._pool.submit(fn)
+
+    def _submit_stop(self, fn: Callable[[], None]) -> None:
+        if self._shutting_down or self._stop_pool is None:
+            self.rearm()
+        try:
+            if self._stop_pool is not None:
+                self._stop_pool.submit(fn)
+        except RuntimeError:
+            self._stop_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="TeleopStop")
+            self._stop_pool.submit(fn)
 
     def _is_track_busy(self, track: str) -> bool:
         if self._track_busy.get(track) and (time.monotonic() - self._track_started.get(track, 0.0)) > 1.5:
@@ -142,7 +155,7 @@ class UnifiedQtTeleopController(QObject):
                 if self._track_gen.get(track) == tgen:
                     self._track_busy[track] = False
 
-        self._submit(_bg)
+        self._submit_stop(_bg)
 
     def send_cmd_async(self, cmd_str: str, movement_tick: bool = False) -> None:
         if cmd_str.strip().upper() == "STOP":
@@ -180,7 +193,7 @@ class UnifiedQtTeleopController(QObject):
             except Exception as ex:
                 self.errorOccurred.emit(f"遥控停止异常: {ex}")
 
-        self._submit(_bg)
+        self._submit_stop(_bg)
 
     def _send_active_tick(self) -> None:
         if not self._is_active():
@@ -263,3 +276,5 @@ class UnifiedQtTeleopController(QObject):
             self._shutting_down = True; self.timer.stop()
             if self._pool is not None:
                 self._pool.shutdown(wait=False, cancel_futures=True); self._pool = None
+            if self._stop_pool is not None:
+                self._stop_pool.shutdown(wait=False, cancel_futures=True); self._stop_pool = None

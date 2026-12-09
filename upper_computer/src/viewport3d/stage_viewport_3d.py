@@ -133,12 +133,17 @@ class StageViewport3D(QOpenGLWidget):
         self.update()
 
     def set_live_robot_poses(self, poses: Dict[str, Tuple[float, float, float]]) -> None:
-        self._motion_ctrl.set_poses(poses); self._sync_live_timer(); self.update()
+        self._motion_ctrl.set_poses(poses)
+        if self.isVisible(): self._sync_live_timer(); self.update()
 
     def set_live_robot_states(self, states: Dict[str, Dict[str, object]]) -> None:
-        self._motion_ctrl.set_states(states); self._sync_live_timer(); self.update()
+        self._motion_ctrl.set_states(states)
+        if self.isVisible(): self._sync_live_timer(); self.update()
 
     def _sync_live_timer(self) -> None:
+        if not self.isVisible():
+            self._live_anim_timer.stop()
+            return
         active = self._motion_ctrl.decay_and_check_active()
         if active and not self._live_anim_timer.isActive(): self._live_anim_timer.start()
         elif not active and self._live_anim_timer.isActive(): self._live_anim_timer.stop()

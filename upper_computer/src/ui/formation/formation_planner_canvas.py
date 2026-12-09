@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 from typing import List, Optional, Tuple
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPen, QPolygonF, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
@@ -44,9 +44,26 @@ class FormationPlannerCanvas(QWidget):
         self._grid_meta = (0.0, 0.0, 0.05)
         self._synced_map_key: Optional[tuple] = None
         self.setMinimumSize(360, 280)
-        state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (setattr(self, "_synced_map_key", None), self._sync_active_map(), self.update()))
-        state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self.update())
+        self._pose_timer = QTimer(self)
+        self._pose_timer.setSingleShot(True)
+        self._pose_timer.setInterval(100)
+        self._pose_timer.timeout.connect(self.update)
+        self._bus_subs = [
+            state.bus.subscribe(StudioEvent.MAP_LOADED, lambda _p: (setattr(self, "_synced_map_key", None), self._sync_active_map(), self.update() if self.isVisible() else None)),
+            state.bus.subscribe(StudioEvent.LIVE_POSE_UPDATED, lambda _p: self._pose_timer.start() if (self.isVisible() and not self._pose_timer.isActive()) else None),
+        ]
+        self.destroyed.connect(self._cleanup_subs)
         self._sync_active_map()
+
+    def _cleanup_subs(self) -> None:
+        self._pose_timer.stop()
+        for sub in getattr(self, "_bus_subs", ()):
+            self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
+
+    def hideEvent(self, event) -> None:
+        self._pose_timer.stop()
+        super().hideEvent(event)
 
     @staticmethod
     def _map_key(m) -> Optional[tuple]:

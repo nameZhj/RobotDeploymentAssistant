@@ -95,7 +95,7 @@ class MultiRobotMapSwitchCoordinator:
             return tg["id"], c, d
 
         if targets:
-            with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
                 for rid, code, hd in pool.map(_check_health, targets):
                     if code != 200 or not hd.get("ok"):
                         blockers.append(f"[{rid}] 离线或无法连通")
@@ -196,7 +196,7 @@ class MultiRobotMapSwitchCoordinator:
 
         switched, failed = [], []
         if ready_ids:
-            with ThreadPoolExecutor(max_workers=min(8, len(ready_ids))) as pool:
+            with ThreadPoolExecutor(max_workers=min(32, len(ready_ids))) as pool:
                 for rid, ok_s, _msg in pool.map(_switch_one, ready_ids):
                     (switched if ok_s else failed).append(rid)
         msg = f"多机切图完成：成功 {len(switched)} 台 [{','.join(switched)}]" + (f"，失败 {len(failed)} 台" if failed else "，请完成重定位")
@@ -248,7 +248,7 @@ class MultiRobotMapSwitchCoordinator:
 
         converged, failed = [], []
         if targets:
-            with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
                 for rid, ok_r, _m in pool.map(_reloc_one, targets):
                     (converged if ok_r else failed).append(rid)
         return {"ok": len(failed) == 0 and len(converged) > 0, "converged_ids": converged, "failed_ids": failed, "message": f"编队重定位完成：{len(converged)}/{len(targets)} 台已就绪"}
