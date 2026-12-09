@@ -135,6 +135,7 @@ class G1RobotStateTracker:
         self.state_seq: int = 0
         self.active_faults: Dict[str, FaultRecord] = {}
         self.last_dance_result: str = ""
+        self.last_dance_done_ts: float = 0.0
         self.last_ack: str = ""
         self.last_error: str = ""
         self.reachable: Optional[bool] = None
@@ -235,6 +236,7 @@ class G1RobotStateTracker:
                 }
             if rep.kind == "DANCE_START":
                 self.active_dance = rep.alias
+                self.last_dance_done_ts = 0.0
                 if self.mode not in _LOCKING_MODES:
                     self.mode = "DANCING"
                 self.state_seq += 1
@@ -242,8 +244,10 @@ class G1RobotStateTracker:
             if rep.kind == "DANCE_DONE":
                 self.active_dance = ""
                 self.last_dance_result = f"{rep.alias}:{rep.result}" + (f":{rep.reason}" if rep.reason else "")
-                if rep.result == "OK" and self.mode in ("DANCE", "DANCING"):
-                    self.mode = "STAND"
+                if rep.result == "OK":
+                    self.last_dance_done_ts = time.monotonic()
+                    if not self.has_nav_input and self.mode in ("DANCE", "DANCING"):
+                        self.mode = "STAND"
                 self.state_seq += 1
                 ok = rep.result == "OK"
                 return "DANCE_DONE", {

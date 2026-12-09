@@ -10,7 +10,7 @@ import traceback
 from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QRunnable, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from src.ui.common.busy_progress_dialog import BusyProgressDialog
 
@@ -85,7 +85,7 @@ class BackgroundTaskRunner(QObject):
         self._next_id = 0
         self._pending = 0
         self._modal_timers: Dict[int, QTimer] = {}
-        self._modal_tasks: Dict[int, Tuple[str, float]] = {}
+        self._modal_tasks: Dict[int, Tuple[str, float, Optional[QWidget]]] = {}
         self._modal_shown_ids: Set[int] = set()
         self._progress_dialog: Optional[BusyProgressDialog] = None
 
@@ -103,11 +103,25 @@ class BackgroundTaskRunner(QObject):
             tm.deleteLater()
         if task_id not in self._handles or task_id not in self._modal_tasks:
             return
-        msg, started_mono = self._modal_tasks[task_id]
+        msg, started_mono, anchor_win = self._modal_tasks[task_id]
         self._modal_shown_ids.add(task_id)
         if self._progress_dialog is None:
             self._progress_dialog = BusyProgressDialog()
-        self._progress_dialog.show_for_task(msg, started_mono)
+        self._progress_dialog.show_for_task(msg, started_mono, anchor_win)
+
+    def _resolve_anchor_window(self, raw_widgets: list[QWidget]) -> Optional[QWidget]:
+        for w in raw_widgets:
+            try:
+                win = w.window()
+                if win is not None and win is not self._progress_dialog and win.isVisible() and not win.isMinimized():
+                    return win
+            except RuntimeError:
+                continue
+        app = QApplication.instance()
+        active = app.activeWindow() if app is not None else None
+        if active is not None and active is not self._progress_dialog and active.isVisible() and not active.isMinimized():
+            return active
+        return None
 
     def cleanup_modal(self) -> None:
         for tm in list(self._modal_timers.values()):
@@ -162,7 +176,7 @@ class BackgroundTaskRunner(QObject):
         self._callbacks[task_id] = (on_done, on_error, widgets)
         self._pending += 1
         if busy_text and blocking_delay_ms >= 0:
-            self._modal_tasks[task_id] = (busy_text, time.monotonic())
+            self._modal_tasks[task_id] = (busy_text, time.monotonic(), self._resolve_anchor_window(raw_widgets))
             if blocking_delay_ms == 0:
                 self._show_progress_for(task_id)
             else:

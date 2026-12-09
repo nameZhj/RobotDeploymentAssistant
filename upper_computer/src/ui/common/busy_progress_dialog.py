@@ -51,6 +51,7 @@ class BusyProgressDialog(QDialog):
         lay.addWidget(self.bar)
         lay.addWidget(self.elapsed_lbl)
 
+        self._restore_window: Optional[QWidget] = None
         self._started_mono: float = time.monotonic()
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(100)
@@ -60,13 +61,36 @@ class BusyProgressDialog(QDialog):
         sec = max(0.0, time.monotonic() - self._started_mono)
         self.elapsed_lbl.setText(f"已等待 {sec:.1f}s")
 
-    def show_for_task(self, message: str, started_mono: float) -> None:
+    def _is_usable_window(self, w: Optional[QWidget]) -> Optional[QWidget]:
+        if w is None:
+            return None
+        try:
+            win = w.window()
+            if win is not None and win is not self and win.isVisible() and not win.isMinimized():
+                return win
+        except RuntimeError:
+            return None
+        return None
+
+    def show_for_task(self, message: str, started_mono: float, anchor_window: Optional[QWidget] = None) -> None:
         """Display application-modal progress dialog centered on active screen/window."""
+        app = QApplication.instance()
+        target = (
+            self._is_usable_window(anchor_window)
+            or self._is_usable_window(self._restore_window)
+            or self._is_usable_window(app.activeWindow() if app is not None else None)
+        )
+        switched_anchor = target is not None and target is not self._restore_window
+        if target is not None:
+            self._restore_window = target
         self._started_mono = float(started_mono)
         self.msg_lbl.setText((message or "正在与设备通信...").strip())
         self._update_elapsed()
         if not self._tick_timer.isActive():
             self._tick_timer.start()
+        if target is not None and (not self.isVisible() or switched_anchor):
+            self.adjustSize()
+            self.move(target.frameGeometry().center() - self.rect().center())
         if not self.isVisible():
             self.show()
         self.raise_()
@@ -74,16 +98,31 @@ class BusyProgressDialog(QDialog):
     def hide_modal(self) -> None:
         self._tick_timer.stop()
         if not self.isVisible():
+            self._restore_window = None
             return
         app = QApplication.instance()
         qt_was_foreground = app is not None and app.activeWindow() is not None
+        target = self._is_usable_window(self._restore_window)
+        self._restore_window = None
         self.hide()
         if qt_was_foreground and app is not None:
-            for w in app.topLevelWidgets():
-                if w is not self and isinstance(w, QMainWindow) and w.isVisible() and not w.isMinimized():
-                    w.raise_()
-                    w.activateWindow()
-                    break
+            if target is None:
+                for w in reversed(app.topLevelWidgets()):
+                    if w is not self and isinstance(w, QMainWindow) and w.isVisible() and not w.isMinimized():
+                        target = w
+                        break
+            if target is not None:
+                target.raise_()
+                target.activateWindow()
+                def _re_raise(win: QWidget = target) -> None:
+                    app_now = QApplication.instance()
+                    if app_now is None or app_now.activeWindow() is None:
+                        return
+                    live = self._is_usable_window(win)
+                    if live is not None and app_now.activeWindow() is not live:
+                        live.raise_()
+                        live.activateWindow()
+                QTimer.singleShot(0, _re_raise)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:

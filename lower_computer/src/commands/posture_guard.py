@@ -12,10 +12,7 @@ from src.config.agent_logger import log_agent_event
 
 
 def wait_posture_settled(
-    motion_udp: Any,
-    target_posture: str,
-    timeout_s: float,
-    stop_event: Optional[threading.Event] = None,
+    motion_udp: Any, target_posture: str, timeout_s: float, stop_event: Optional[threading.Event] = None,
 ) -> Tuple[bool, str]:
     """Wait until G1 tracker reaches the requested posture mode."""
     if motion_udp is None or not motion_udp.tracker.has_nav_input:
@@ -30,10 +27,7 @@ def wait_posture_settled(
 
 
 def recover_stand_from_standing(
-    motion_exec: Any,
-    auth: str,
-    failed_res: Any,
-    stop_event: Optional[threading.Event] = None,
+    motion_exec: Any, auth: str, failed_res: Any, stop_event: Optional[threading.Event] = None,
 ) -> Any:
     """When STAND fails with NOT_READY in unlocked STANDING (HoldPassive), reset via PASSIVE -> STAND."""
     udp = motion_exec.motion_udp
@@ -78,16 +72,22 @@ def recover_stand_from_standing(
     return res_cls(True, "STAND", [], "REAL", auth, "已自动从 STANDING 复位 PASSIVE 并切换至 STAND", extra)
 
 
-def _wait_leave_busy_mode(udp: Any, rid: str, timeout_s: float, stop_event: Optional[threading.Event]) -> Tuple[bool, str]:
+def _wait_leave_busy_mode(
+    udp: Any, rid: str, timeout_s: float, stop_event: Optional[threading.Event],
+    include_nav: bool = True, poll_s: float = 0.45,
+) -> Tuple[bool, str]:
     deadline, last_err = time.monotonic() + max(0.3, float(timeout_s)), ""
-    pred = lambda t: (t.mode or "").upper() not in ("DANCE", "DANCING", "NAV_ACTIVE") and not (t.active_dance or "").strip() and (t.nav_input or "").upper() != "ACTIVE"
+    pred = (
+        (lambda t: (t.mode or "").upper() not in ("DANCE", "DANCING", "NAV_ACTIVE") and not (t.active_dance or "").strip() and (t.nav_input or "").upper() != "ACTIVE")
+        if include_nav else (lambda t: (t.mode or "").upper() not in ("DANCE", "DANCING") and not (t.active_dance or "").strip())
+    )
     while True:
         if stop_event is not None and stop_event.is_set():
             return False, "任务已中止"
         rem = deadline - time.monotonic()
         if rem <= 0.0:
             return False, last_err or "等待退出当前动作超时"
-        ok, err = udp.wait_for_state(pred, min(0.45, rem), stop_event)
+        ok, err = udp.wait_for_state(pred, min(poll_s, rem), stop_event)
         if ok:
             return True, ""
         last_err = err
@@ -148,22 +148,16 @@ def _finish(trace: Dict[str, Any], tr: Any, ok: bool, msg: str) -> Tuple[bool, s
     trace["final_state"] = tr.mode or trace.get("final_state", "")
     trace["nav_input"] = tr.nav_input
     log_agent_event(
-        "POSTURE_GUARD",
-        "ready" if ok else (msg or "failed"),
-        ok=ok,
-        initial=trace.get("initial_state"),
-        final=trace.get("final_state"),
-        nav_input=trace.get("nav_input"),
-        steps=",".join(trace.get("steps") or []),
+        "POSTURE_GUARD", "ready" if ok else (msg or "failed"), ok=ok,
+        initial=trace.get("initial_state"), final=trace.get("final_state"),
+        nav_input=trace.get("nav_input"), steps=",".join(trace.get("steps") or []),
     )
     return ok, msg, trace
 
 
 def ensure_gait_for_nav(
-    motion_exec: Any,
-    stop_event: Optional[threading.Event] = None,
-    allow_stand_from_passive: bool = True,
-    sync_timeout_s: float = 0.6,
+    motion_exec: Any, stop_event: Optional[threading.Event] = None,
+    allow_stand_from_passive: bool = True, sync_timeout_s: float = 0.6,
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """Sync live state first and step PASSIVE->STAND->GAIT, STANDING->PASSIVE->STAND->GAIT, STAND->GAIT, or GAIT directly."""
     trace: Dict[str, Any] = {"initial_state": "", "steps": [], "final_state": "", "nav_input": ""}
@@ -182,15 +176,21 @@ def ensure_gait_for_nav(
     tr = udp.tracker
     motion_exec.arbiter.set_safety_lock(tr.is_safety_locked, tr.safety_lock_reason())
     if tr.is_safety_locked:
-        trace["initial_state"] = tr.mode or ""
-        return _finish(trace, tr, False, tr.safety_lock_reason())
+        trace["initial_state"] = tr.mode or ""; return _finish(trace, tr, False, tr.safety_lock_reason())
 
     cur_mode = (tr.mode or str(motion_exec._active_motion.get("state") or "PASSIVE")).upper()
     cur_dance = tr.active_dance or str(motion_exec._active_motion.get("active_dance") or "")
-    trace["initial_state"] = cur_mode
-    trace["nav_input"] = tr.nav_input
+    trace["initial_state"], trace["nav_input"] = cur_mode, tr.nav_input
     if cur_dance or cur_mode in ("DANCE", "DANCING"):
-        return _finish(trace, tr, False, f"机器人正在执行舞蹈 ({cur_dance or cur_mode})，禁止下发导航或建图")
+        is_settling = (not cur_dance) or (getattr(tr, "last_dance_done_ts", 0.0) > 0.0 and (time.monotonic() - float(tr.last_dance_done_ts)) <= 5.0)
+        if is_settling:
+            trace["steps"].append("WAIT_DANCE_EXIT")
+            _wait_leave_busy_mode(udp, rid, min(3.5, float(motion_exec._transition_timeout_s)), stop_event, include_nav=False, poll_s=0.25)
+            motion_exec.arbiter.set_safety_lock(tr.is_safety_locked, tr.safety_lock_reason())
+            if tr.is_safety_locked: return _finish(trace, tr, False, tr.safety_lock_reason())
+            cur_mode, cur_dance, trace["nav_input"] = (tr.mode or cur_mode).upper(), tr.active_dance or "", tr.nav_input
+        if cur_dance or cur_mode in ("DANCE", "DANCING"):
+            return _finish(trace, tr, False, f"机器人正在执行舞蹈 ({cur_dance or cur_mode})，禁止下发导航或建图")
 
     if tr.is_nav_ready() or (not tr.mode and str(motion_exec._active_motion.get("state") or "").upper() == "GAIT"):
         trace["steps"].append("ALREADY_GAIT")
@@ -213,28 +213,22 @@ def ensure_gait_for_nav(
                 return _finish(trace, tr, False, "机器人停留在 STANDING 未就绪态，需先复位 PASSIVE 再 STAND")
             trace["steps"].append("RESET_PASSIVE")
             res_p = motion_exec._dispatch_posture_or_stop("PASSIVE", [], auth)
-            if not res_p.ok:
-                return _finish(trace, tr, False, f"STANDING 复位 PASSIVE 失败: {res_p.message}")
+            if not res_p.ok: return _finish(trace, tr, False, f"STANDING 复位 PASSIVE 失败: {res_p.message}")
             ok_p, err_p = wait_posture_settled(udp, "PASSIVE", min(3.0, tmo), stop_event)
-            if not ok_p:
-                return _finish(trace, tr, False, err_p)
+            if not ok_p: return _finish(trace, tr, False, err_p)
             cur_mode = "PASSIVE"
 
     if cur_mode not in ("STAND", "GAIT", "NAV_ACTIVE"):
-        if not allow_stand_from_passive:
-            return _finish(trace, tr, False, "机器人处于 PASSIVE 卸力态，请先执行站立 (STAND)")
+        if not allow_stand_from_passive: return _finish(trace, tr, False, "机器人处于 PASSIVE 卸力态，请先执行站立 (STAND)")
         trace["steps"].append("SEND_STAND")
         res_st = motion_exec._dispatch_posture_or_stop("STAND", [], auth)
         if not res_st.ok:
             udp.sync_state(rid, timeout_s=0.4)
-            if tr.mode in ("STAND", "GAIT", "NAV_ACTIVE"):
-                trace["steps"].append("STAND_NOT_READY_RECONCILED")
-            else:
-                return _finish(trace, tr, False, f"站立预备 STAND 失败: {res_st.message}")
+            if tr.mode in ("STAND", "GAIT", "NAV_ACTIVE"): trace["steps"].append("STAND_NOT_READY_RECONCILED")
+            else: return _finish(trace, tr, False, f"站立预备 STAND 失败: {res_st.message}")
         else:
             ok_s, err_s = wait_posture_settled(udp, "STAND", tmo, stop_event)
-            if not ok_s:
-                return _finish(trace, tr, False, err_s)
+            if not ok_s: return _finish(trace, tr, False, err_s)
 
     if tr.is_nav_ready():
         trace["steps"].append("ALREADY_GAIT")
@@ -280,6 +274,7 @@ def wait_dance_settled(
                 if not res_ok:
                     return False, res_reason
                 pending_done, settled_after_done_at = (res_ok, res_reason), time.monotonic() + 4.0
+                next_poll_ts = min(next_poll_ts, time.monotonic() + 0.25)
             if pending_done is not None and ((cur_mode not in ("DANCE", "DANCING") and not cur_dance) or (settled_after_done_at is not None and time.monotonic() >= settled_after_done_at)):
                 return pending_done
             if saw_dancing and cur_mode in ("STAND", "GAIT", "NAV_ACTIVE", "STANDING") and not cur_dance:
@@ -290,7 +285,7 @@ def wait_dance_settled(
             if now >= deadline:
                 return (False, f"等待舞蹈 {target_alias} 完成超时") if (cur_mode in ("DANCE", "DANCING") or bool(cur_dance)) else (True, "DURATION_ELAPSED")
             if tr.has_nav_input and now >= next_poll_ts:
-                next_poll_ts, need_poll = now + 3.0, True
+                next_poll_ts, need_poll = now + (0.25 if pending_done is not None else 3.0), True
             else:
                 motion_udp._dance_cond.wait(timeout=min(0.05, max(0.01, deadline - now)))
         if need_poll:

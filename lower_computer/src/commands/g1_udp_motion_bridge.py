@@ -136,7 +136,7 @@ class G1UdpMotionBridge:
                 self._state_cond.notify_all()
             elif rep.kind in ("STATE", "NAV_STATUS", "FAULT", "DANCE_START"):
                 self._state_cond.notify_all()
-                if self.tracker.is_safety_locked:
+                if rep.kind == "STATE" or self.tracker.is_safety_locked:
                     self._dance_cond.notify_all()
         if ev_name and payload is not None:
             self._enqueue_event(ev_name, payload)
