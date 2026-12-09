@@ -105,11 +105,19 @@ class GlobalStatusMonitor(QObject):
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self.poll_once)
 
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, self._on_tracks_updated)
-        state.bus.subscribe(StudioEvent.GLOBAL_STATUS_UPDATED, self._on_global_status)
-        state.bus.subscribe(StudioEvent.ROBOT_TELEMETRY_UPDATED, self._on_robot_telemetry)
+        self._bus_subs = [
+            state.bus.subscribe(StudioEvent.TRACKS_UPDATED, self._on_tracks_updated),
+            state.bus.subscribe(StudioEvent.GLOBAL_STATUS_UPDATED, self._on_global_status),
+            state.bus.subscribe(StudioEvent.ROBOT_TELEMETRY_UPDATED, self._on_robot_telemetry),
+        ]
+        self.destroyed.connect(self._unsub_bus)
         self._sync_timer()
         self.refresh_bar()
+
+    def _unsub_bus(self) -> None:
+        for sub in getattr(self, "_bus_subs", ()):
+            self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
 
     def _on_tracks_updated(self, _payload=None) -> None:
         self._sync_timer()
@@ -135,8 +143,20 @@ class GlobalStatusMonitor(QObject):
             return
         tid = str(payload.get("target_id") or "").upper()
         ip = next((tr.robot_ip.strip() for tr in self.state.tracks if tr.target_id.upper() == tid and tr.robot_ip), "")
-        if ip:
-            self._on_global_status({"ip": ip, "online": True, "robot_state": payload})
+        if not ip:
+            return
+        inner = payload.get("payload")
+        if isinstance(inner, dict) and isinstance(inner.get("robot_state"), dict):
+            rs = dict(inner["robot_state"])
+        elif isinstance(inner, dict):
+            rs = {k: inner.get(k) for k in ("motion_state", "active_dance", "safety_locked", "estop_locked", "active_faults", "operational_state") if k in inner}
+            if inner.get("event") == "ROBOT_FAULT" and inner.get("level") in ("ERROR", "FATAL"):
+                rs["safety_locked"] = True
+            elif inner.get("event") == "ROBOT_FAULT_CLEARED" and not inner.get("safety_locked"):
+                rs["safety_locked"] = False
+        else:
+            rs = {}
+        self._on_global_status({"ip": ip, "online": True, "robot_state": rs, "faults": rs.get("active_faults") or []})
 
     def _sync_timer(self) -> None:
         has_ips = any(bool(getattr(tr, "robot_ip", "").strip()) for tr in self.state.tracks)
@@ -162,12 +182,22 @@ class GlobalStatusMonitor(QObject):
             for ip in ips:
                 resp = client.health(ip)
                 data = resp.data if isinstance(resp.data, dict) else {}
-                rs = data.get("robot_state") if isinstance(data.get("robot_state"), dict) else {}
-                ms = str(rs.get("motion_state") or data.get("motion_state") or "").strip()
+                raw_rs = data.get("robot_state") if isinstance(data.get("robot_state"), dict) else {}
+                rs = {
+                    "motion_state": raw_rs.get("motion_state", data.get("motion_state", "")),
+                    "active_dance": raw_rs.get("active_dance", data.get("active_dance", "")),
+                    "safety_locked": bool(raw_rs.get("safety_locked", data.get("safety_locked", False))),
+                    "estop_locked": bool(raw_rs.get("estop_locked", data.get("estop_locked", False))),
+                    "active_faults": raw_rs.get("active_faults", data.get("active_faults", [])),
+                    "operational_state": raw_rs.get("operational_state", data.get("operational_state", "")),
+                    "needs_relocalization": bool(raw_rs.get("needs_relocalization", data.get("needs_relocalization", False))),
+                }
+                ms = str(rs.get("motion_state") or "").strip()
                 out[ip] = {
                     "online": bool(resp.ok),
                     "robot_state": rs,
                     "motion_state": ms,
+                    "faults": list(rs.get("active_faults") or []),
                     "ros_available": bool(data.get("ros_available", data.get("ros_master_reachable", False))),
                 }
             return out
@@ -178,6 +208,10 @@ class GlobalStatusMonitor(QObject):
                 self._health_by_ip[ip] = info
                 if not info.get("online"):
                     self._telemetry_by_ip[ip] = {"online": False}
+                else:
+                    tel = dict(self._telemetry_by_ip.get(ip, {}))
+                    tel.update({"online": True, "ros_available": info["ros_available"], "motion_state": info["motion_state"], "robot_state": info["robot_state"], "faults": info["faults"]})
+                    self._telemetry_by_ip[ip] = tel
             self.refresh_bar()
 
         run_in_background(_probe, on_done=_done, on_error=lambda _e: setattr(self, "_in_flight", False), busy_text=None)

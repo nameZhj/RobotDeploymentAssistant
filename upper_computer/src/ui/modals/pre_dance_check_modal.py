@@ -149,6 +149,8 @@ class PreDanceCheckModal(UDialog):
         for tr in tracks:
             resp = results.get(tr.target_id.upper()) if tr.robot_ip else None
             if resp and resp.ok:
+                if isinstance(resp.data, dict):
+                    self.state.live_poses.update_from_health(tr.target_id.upper(), tr.robot_ip, resp.data, publish=False)
                 ok_cnt += 1
                 ros_ok = bool(resp.data.get("ros_master_reachable", False))
                 udp_en = bool(resp.data.get("motion_udp_enabled", False))

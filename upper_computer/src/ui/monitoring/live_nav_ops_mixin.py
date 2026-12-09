@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import time
 from typing import Any, Dict, Optional, Tuple
 
 from src.core.diag_logger import log_diag_event
@@ -23,6 +24,7 @@ class LiveNavOpsMixin:
     def _init_live_nav_ops(self) -> None:
         self._last_nav_alert_key: str = ""
         self._last_nav_tid: str = ""
+        self._last_ensure_loc_mono: Dict[str, float] = {}
         self.refresh_nav_targets()
         self._refresh_map_level_tf()
         self._sync_live_nav_overlay_from_store()
@@ -102,8 +104,16 @@ class LiveNavOpsMixin:
             tid, ip = str(getattr(tr, "target_id", "") or "").strip().upper(), str(getattr(tr, "robot_ip", "") or "").strip()
             if tid and ip and tid not in cands and (sel_ids is None or tid in sel_ids):
                 cands[tid] = ip
+        now = time.monotonic()
+        throttle_map = getattr(self, "_last_ensure_loc_mono", None)
+        if throttle_map is None:
+            throttle_map = {}
+            self._last_ensure_loc_mono = throttle_map
         for ip in sorted({ip for tid, ip in cands.items() if tid not in live}):
-            run_in_background(lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False))
+            if (now - throttle_map.get(ip, 0.0)) < 20.0:
+                continue
+            throttle_map[ip] = now
+            run_in_background(lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False))
 
     def _require_nav_ip(self, msg: str = "请先添加并选择机器人") -> str:
         ip = self._active_nav_target_ip()

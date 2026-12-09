@@ -144,7 +144,7 @@ class TrajectoryEditorModal(UDialog):
             store = get_fleet_selection_store()
             sel = set(store.get_selected_ids()) if store.get_robots() else None
             for r_ip in sorted({str(t.robot_ip).strip() for t in state.tracks if getattr(t, "robot_ip", "").strip() and (sel is None or t.target_id.strip().upper() in sel)}):
-                run_in_background(lambda rip=r_ip: state.http_rpc.ensure_localization(rip, prepare_posture=False, allow_interrupt_mapping=False), busy_text=None)
+                run_in_background(lambda rip=r_ip: state.http_rpc.ensure_localization(rip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False), busy_text=None)
 
     def done(self, r: int) -> None:
         self.teleop_panel.stop_teleop(); self.canvas.cleanup(); super().done(r)

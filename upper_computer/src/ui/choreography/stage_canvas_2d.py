@@ -60,10 +60,17 @@ class StageCanvas2D(QWidget):
         self._calib_drag: str = ""; self._calib_last_w: Optional[Tuple[float, float]] = None
         self._live_robot_poses: Dict[str, Tuple[float, float, float]] = {}; self._live_nav = LiveNavOverlayState()
         self.setMinimumSize(240, 180); self.setMouseTracking(True); self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):
-            state.bus.subscribe(ev, lambda _p: self.update())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded)
+        self._bus_subs = [state.bus.subscribe(ev, self._on_bus_update) for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED)]
+        self._bus_subs.append(state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded))
+        self.destroyed.connect(self._unsub_bus)
         self._sync_active_map()
+
+    def _on_bus_update(self, _p=None) -> None:
+        if self.isVisible(): self.update()
+
+    def _unsub_bus(self) -> None:
+        for sub in getattr(self, "_bus_subs", ()): self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
 
     def set_draw_mode(self, mode: str) -> None:
         valid = ("view", "draw_traj", "sketch", "set_initialpose", "set_nav_goal")

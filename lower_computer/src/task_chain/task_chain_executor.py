@@ -36,6 +36,8 @@ class TaskChainExecutor:
 
     def set_safety_coordinator(self, coordinator: Any) -> None: self._safety_coordinator = coordinator
     def set_ensure_localization_hook(self, fn: Callable[[], Tuple[bool, str]]) -> None: self._ensure_loc_fn = fn
+    def _clear_nav_path(self) -> None:
+        if self.slam_tap is not None and hasattr(self.slam_tap, "clear_nav_path"): self.slam_tap.clear_nav_path()
     def _bind_callback_url(self, callback_url: str) -> str:
         cb = (callback_url or "").strip() or self._callback_url
         if cb:
@@ -174,7 +176,7 @@ class TaskChainExecutor:
                 return {"ok": False, "status_code": 409, "message": "当前没有运行中的演出"}
             self._pre_pause_status = "WAITING_BARRIER" if self.state.waiting_barrier_id else "RUNNING"
             self._pause_event.set(); self.state.status = "PAUSED"; self.state.bump(); snap = self.state.to_dict()
-        self.ros_bridge.cancel_planning(); self.ros_bridge.stop_cmd_vel(); self.motion_exec.pause_motion_hold()
+        self.ros_bridge.cancel_planning(); self._clear_nav_path(); self.ros_bridge.stop_cmd_vel(); self.motion_exec.pause_motion_hold()
         self.webhook.emit_async(self._callback_url, "CHAIN_PAUSED", {"target_id": snap["target_id"], "state": snap}, urgent=True)
         return {"ok": True, "status_code": 200, "message": "演出已暂停", "state": snap}
 
@@ -209,16 +211,13 @@ class TaskChainExecutor:
     def abort_running_chain(self, reason: str = "STOP", emit_terminal: bool = True) -> None:
         """Immediately signal and join any running chain worker (used by EMERGENCY/STOP/FAULT)."""
         self._stop_event.set(); self._pause_event.clear()
-        with self._barrier_cond:
-            self._barrier_cond.notify_all()
+        with self._barrier_cond: self._barrier_cond.notify_all()
         worker = self._worker
-        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
-            worker.join(timeout=1.5)
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread(): worker.join(timeout=1.5)
         with self._lock:
             aborted = self.state.status in ("RUNNING", "PAUSED", "WAITING_BARRIER", "PREPARING", "READY")
-            if aborted:
-                self.state.status, self.state.waiting_barrier_id, self.state.last_error = "STOPPED", "", reason
-        self.arbiter.release_choreo_on_finish()
+            if aborted: self.state.status, self.state.waiting_barrier_id, self.state.last_error = "STOPPED", "", reason
+        self.arbiter.release_choreo_on_finish(); self._clear_nav_path()
         if emit_terminal and aborted:
             st = self.state.to_dict()
             self.webhook.emit_async(self._callback_url, "CHAIN_ABORTED", {"target_id": st["target_id"], "reason": reason, "state": st}, urgent=True)
@@ -227,10 +226,10 @@ class TaskChainExecutor:
         self.abort_running_chain("STOP_RETURN_ORIGIN" if return_to_origin else "STOP", emit_terminal=False)
         cb = self._bind_callback_url(callback_url)
         with self._lock:
-            if origin_pose:
-                self.state.origin_pose = {k: float(origin_pose.get(k, 0.0)) for k in ("x", "y", "yaw")}
+            if origin_pose: self.state.origin_pose = {k: float(origin_pose.get(k, 0.0)) for k in ("x", "y", "yaw")}
             ox, oy, oyaw = self.state.origin_pose["x"], self.state.origin_pose["y"], self.state.origin_pose["yaw"]
         cancel_res, cmd_stop, stop_res = self.ros_bridge.cancel_planning(), self.ros_bridge.stop_cmd_vel(), self.motion_exec.execute("STOP")
+        self._clear_nav_path()
         ev_name, msg = "STOPPED_RETURNING_ORIGIN", "已停止演出"
         if not return_to_origin:
             goal_res: Dict[str, Any] = {"ok": False, "skipped": True, "reason": "原地停止"}
@@ -253,6 +252,7 @@ class TaskChainExecutor:
         return {"ok": True, "status_code": 200, "message": msg, "cancel_result": cancel_res, "cmd_vel_stop": cmd_stop, "stop_result": stop_res.to_dict(), "return_goal_result": goal_res, "state": self.state.to_dict()}
 
     def _fail_step(self, idx: int, node_uid: str, title: str, err: str) -> None:
+        self._clear_nav_path()
         with self._lock:
             self.state.status, self.state.last_error, self.state.failed_node_id = "ERROR", err, node_uid
             self.state.active_node_id = ""; self.state.bump(); snap = self.state.to_dict()
@@ -261,8 +261,7 @@ class TaskChainExecutor:
     def _run_chain_loop(self) -> None:
         try:
             for idx, node in enumerate(list(self._nodes), start=1):
-                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event):
-                    return
+                if self._stop_event.is_set() or not wait_while_paused(self._pause_event, self._stop_event): return
                 title = str(node.get("title") or node.get("name") or f"Node_{idx}")
                 ntype = str(node.get("node_type") or node.get("type") or "trajectory").lower()
                 node_uid = str(node.get("node_id") or node.get("node_uid") or f"step_{idx}")
@@ -296,5 +295,4 @@ class TaskChainExecutor:
                 self.state.status = "COMPLETED"; self.state.active_node_id = ""; self.state.bump(); snap_all = self.state.to_dict()
             self.webhook.emit_async(self._callback_url, "CHAIN_COMPLETED", {"state": snap_all}, urgent=True)
         finally:
-            self._pause_event.clear()
-            self.arbiter.release_choreo_on_finish()
+            self._pause_event.clear(); self._clear_nav_path(); self.arbiter.release_choreo_on_finish()

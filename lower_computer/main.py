@@ -74,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[LowerComputer] LoRa Wi-Fi provisioning listener active on {lora_daemon.serial_port}@{args.lora_baud}")
     srv = LowerComputerHttpServer(ctx, host=args.host, port=args.port)
     ctx.safety.schedule_startup_auto_relocalize()
+    if not ctx.ros_bridge.is_ros_master_reachable() and ctx.navctl.is_available():
+        ctx.mapping_mgr.schedule_boot_prewarm_localization()
     udp_info = f"{cfg.motion_udp_host}:{cfg.motion_udp_port}" if cfg.motion_udp_enabled else "disabled"
     print(f"[LowerComputer] Listening on http://{args.host}:{args.port} (ROS: {cfg.ros_master_uri}, navctl={auto_navctl}, motion_udp={udp_info})")
     try:

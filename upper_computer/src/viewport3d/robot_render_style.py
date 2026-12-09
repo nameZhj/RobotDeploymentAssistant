@@ -152,10 +152,15 @@ def draw_ground_positioning_ring(
 
 def project_to_screen(x: float, y: float, z: float, dpr: float = 1.0) -> Optional[Tuple[float, float]]:
     """Project world point using active GL matrices into Qt logical pixel coordinates (top-left origin)."""
-    model = GL.glGetDoublev(GL.GL_MODELVIEW_MATRIX).flatten().tolist()
-    proj = GL.glGetDoublev(GL.GL_PROJECTION_MATRIX).flatten().tolist()
-    viewport = [int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)]
-    win_x, win_y, win_z = GLU.gluProject(float(x), float(y), float(z), model, proj, viewport)
+    try:
+        model = GL.glGetDoublev(GL.GL_MODELVIEW_MATRIX).flatten().tolist()
+        proj = GL.glGetDoublev(GL.GL_PROJECTION_MATRIX).flatten().tolist()
+        viewport = [int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)]
+        if len(viewport) < 4 or viewport[2] <= 0 or viewport[3] <= 0:
+            return None
+        win_x, win_y, win_z = GLU.gluProject(float(x), float(y), float(z), model, proj, viewport)
+    except Exception:
+        return None
     if float(win_z) < 0.0 or float(win_z) > 1.0:
         return None
     scale = max(1.0, float(dpr))

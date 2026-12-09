@@ -35,6 +35,7 @@ from PySide6.QtWidgets import QApplication
 from backend.dance_updater import dance_updater
 from backend.serial_manager import serial_manager
 from backend.ssh_client import ssh_manager
+from src.core.crash_guard import install_crash_guard
 from src.core.paths import get_paths
 from src.services.studio_launcher import close_studio_window, launch_studio_window, notify_studio_fleet_updated
 from src.ui.home.home_main_window import HomeMainWindow
@@ -52,6 +53,7 @@ try:
         _root_log.addHandler(_fh)
 except Exception:
     pass
+install_crash_guard()
 
 
 def main() -> int:

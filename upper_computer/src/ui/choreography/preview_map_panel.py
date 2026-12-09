@@ -133,7 +133,7 @@ class PreviewMapPanel(UPanel):
         missing_ips = sorted({ip for tid, ip in candidates.items() if tid not in live})
         for ip in missing_ips:
             run_in_background(
-                lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False),
+                lambda r_ip=ip: self.state.http_rpc.ensure_localization(r_ip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False),
                 busy_text=None,
             )
 

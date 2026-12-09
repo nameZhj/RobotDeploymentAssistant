@@ -44,6 +44,9 @@ class NavLiveStreamWorker(QObject):
         self._robot_ip: str = ""
         self._robot_port: int = 0
         self._gen: int = 0
+        self._alive: bool = True
+        self._emit_lock = threading.Lock()
+        self._threads: list[threading.Thread] = []
         self._last_cloud_seq: int = 0
         self._target_cloud_seq: int = 0
         self._force_cloud_fetch: bool = False
@@ -62,9 +65,35 @@ class NavLiveStreamWorker(QObject):
         return self._robot_ip
 
     def _is_current(self, gen: int) -> bool:
-        return gen == self._gen and not self._stop_ev.is_set()
+        return self._alive and gen == self._gen and not self._stop_ev.is_set()
+
+    def _safe_emit(self, sig, *args) -> None:
+        with self._emit_lock:
+            if not self._alive:
+                return
+            try:
+                sig.emit(*args)
+            except (RuntimeError, ReferenceError):
+                pass
+
+    def has_active_threads(self) -> bool:
+        self._threads = [t for t in self._threads if t.is_alive()]
+        return bool(self._threads)
+
+    def shutdown(self) -> None:
+        """Permanently silence Qt signal emissions before retiring/deleting worker."""
+        with self._emit_lock:
+            self._alive = False
+        self.stop_stream()
+        for sig in (self.liveStateReceived, self.liveCloudReceived, self.streamStatusChanged, self._wakeDrain):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
 
     def start_stream(self, robot_ip: str) -> None:
+        if not self._alive:
+            return
         ip = (robot_ip or "").strip()
         cur_port = (get_fleet_registry().resolve_port_for_ip(ip) or get_default_http_port()) if ip else 0
         if ip == self._robot_ip and cur_port == self._robot_port and self._sse_thread is not None and self._sse_thread.is_alive():
@@ -74,7 +103,7 @@ class NavLiveStreamWorker(QObject):
         self._robot_port = cur_port
         self._last_cloud_seq = self._target_cloud_seq = 0
         if not ip:
-            self.streamStatusChanged.emit(False, "尚未选择机器人")
+            self._safe_emit(self.streamStatusChanged, False, "尚未选择机器人")
             return
         self._gen += 1
         gen = self._gen
@@ -82,6 +111,7 @@ class NavLiveStreamWorker(QObject):
         self._cloud_wake.clear()
         self._sse_thread = threading.Thread(target=self._run_sse_loop, args=(gen,), daemon=True, name=f"NavSSE-{ip}")
         self._cloud_thread = threading.Thread(target=self._run_cloud_loop, args=(gen,), daemon=True, name=f"NavCloud-{ip}")
+        self._threads = [t for t in self._threads if t.is_alive()] + [self._sse_thread, self._cloud_thread]
         self._sse_thread.start()
         self._cloud_thread.start()
 
@@ -118,18 +148,20 @@ class NavLiveStreamWorker(QObject):
             if not self._drain_scheduled:
                 self._drain_scheduled = True
                 trigger = True
-        if trigger:
-            self._wakeDrain.emit()
+        if trigger and self._alive:
+            self._safe_emit(self._wakeDrain)
 
     def _flush_to_ui(self) -> None:
+        if not self._alive:
+            return
         with self._mail_lock:
             st, cl = self._pending_state, self._pending_cloud
             self._pending_state = self._pending_cloud = None
             self._drain_scheduled = False
         if st is not None:
-            self.liveStateReceived.emit(st)
+            self._safe_emit(self.liveStateReceived, st)
         if cl is not None and self._cloud_enabled:
-            self.liveCloudReceived.emit(cl[0], cl[1])
+            self._safe_emit(self.liveCloudReceived, cl[0], cl[1])
 
     def _run_sse_loop(self, gen: int) -> None:
         ip = self._robot_ip
@@ -160,7 +192,7 @@ class NavLiveStreamWorker(QObject):
                 status_line = hdr_bytes.split(b"\r\n", 1)[0].decode("ascii", errors="ignore")
                 if " 200 " not in status_line:
                     raise RuntimeError(status_line)
-                self.streamStatusChanged.emit(True, "已连接")
+                self._safe_emit(self.streamStatusChanged, True, "已连接")
                 buf = rest
                 while self._is_current(gen):
                     while b"\n" in buf and self._is_current(gen):
@@ -192,11 +224,11 @@ class NavLiveStreamWorker(QObject):
                     break
                 fb = self._http.fetch_slam_live_state(ip, port=reg_port)
                 if self._is_current(gen) and fb.ok and isinstance(fb.data, dict):
-                    self.streamStatusChanged.emit(True, "已连接")
+                    self._safe_emit(self.streamStatusChanged, True, "已连接")
                     self._enqueue_ui(state=fb.data)
                 else:
-                    self.streamStatusChanged.emit(False, "未连接到机器人")
-                self._stop_ev.wait(1.2)
+                    self._safe_emit(self.streamStatusChanged, False, "未连接到机器人")
+                self._stop_ev.wait(0.5)
             finally:
                 if self._active_sock is sock:
                     self._active_sock = None

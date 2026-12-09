@@ -12,6 +12,7 @@ src/algorithms/target_assignment.py | Greedy nearest-neighbor + 2-opt swap solve
 src/algorithms/text_formation.py | Character/text glyph bitmap sampler converting any Chinese or ASCII text into evenly spaced 2D targets. | generate_text_formation
 src/algorithms/timeline_collision_worker.py | Multi-robot timeline collision detector sampling every 0.05s and outputting red warning intervals. | CollisionInterval, detect_timeline_collisions
 src/core/__init__.py | Core infrastructure exports for paths, settings, logging, event bus, and undo stack. | WorkspacePaths, get_paths, StudioSettings, get_settings, StudioEvent, StudioEventBus, get_event_bus, StudioUndoStack
+src/core/crash_guard.py | Process-wide native faulthandler & Python/threading uncaught-exception capture for field diagnostics. | install_crash_guard
 src/core/diag_logger.py | Rotating structured diagnostic logger for upper-computer mapping, navigation, and HTTP control. | get_diag_log_path, set_diag_log_listener, log_diag_event
 src/core/event_bus.py | Thread-safe decoupled pub/sub event bus coordinating domain services and desktop v3 UI panels with cross-thread marshalling. | StudioEvent, StudioEventBus, get_event_bus
 src/core/logger.py | Isolated logging configurator directing Studio logs strictly under .agent_workspace/runtime/logs/. | get_studio_logger, configure_studio_logging
@@ -74,7 +75,7 @@ src/protocol/timeline_lrmp_compiler.py | Compiles multi-track timeline blocks in
 src/protocol/virtual_robot_server.py | Local virtual robot HTTP receiver simulating robot-side choreography upload verification and storage. | HttpUploadReceipt, VirtualRobotServer
 src/protocol/virtual_slam_generator.py | Virtual SLAM scan synthesizer generating realistic ASCII PCD files driven by teleop pose integration. | VirtualSlamGenerator
 src/services/__init__.py | Public exports for StudioStateService and PlaybackCoordinator. | StudioStateService, PlaybackCoordinator
-src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters (robot ID@IP tagged) and error fingerprint normalizer for log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
+src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters and error fingerprint normalizer for GitHub log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
 src/services/ai_log_reporter.py | Fleet-aware deduplicated log collector, disconnect-silence gate, lower-computer relay, and 8h/incident GitHub uploader. | AiLogReporter, get_ai_log_reporter
 src/services/cas_hmd_dispatcher.py | Pure star Host-Hub CAS map distribution with weak-network adaptive chunk/concurrency & codec negotiation. | CasHmdDispatcher, get_cas_hmd_dispatcher
 src/services/common_action_pool.py | Multi-robot common action intersection engine with version/duration compatibility warnings and offline snapshot cache. | CommonActionPoolEngine, get_common_action_pool

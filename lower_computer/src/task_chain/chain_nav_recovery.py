@@ -1,6 +1,6 @@
 # @file: src/task_chain/chain_nav_recovery.py
 # @brief: In-place rotation deadzone detection, closed-loop UDP yaw alignment, and stall recovery for chain navigation.
-# @exports: is_rotation_deadzone_stall, align_heading_to_goal_udp, handle_nav_stall_recovery
+# @exports: is_rotation_deadzone_stall, align_heading_to_goal_udp, handle_nav_stall_recovery, try_recover_nav_fault
 
 from __future__ import annotations
 
@@ -159,3 +159,66 @@ def handle_nav_stall_recovery(
             hint = "已有路径但/teb_polar_node/cmd_vel无非零速度，请检查 teb_polar 节点、障碍物或定位TF"
         return False, f"导航至 '{title}' ({tx:.2f},{ty:.2f}) 停滞未移动(距目标 {dist:.2f}m, 路径={path_len}点, {v_tag}, 状态={m.get('state','')}/{nav_in}/{local_nav_st or ''})：{hint}", {}
     return True, "", {}
+
+
+def try_recover_nav_fault(
+    title: str, tx: float, ty: float, tyaw: float,
+    source: str, fault_reason: str, dist_val: Optional[float], ever_reached_xy: bool,
+    fault_retry_count: int, max_retries: int, deadline: float,
+    stop_event: threading.Event, motion_exec: MotionCommandExecutor,
+    ros_bridge: RosTopicServiceBridge, slam_tap: Any,
+    is_safety_locked_fn: Callable[[], Tuple[bool, str]],
+    webhook: WebhookDispatcher, callback_url: Optional[str],
+    target_id: str, state_dict_fn: Callable[[], Dict[str, Any]], idx: int,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """无安全锁且运控仍健康的导航 FAILED/FAULT 自动取消重发闭环恢复。"""
+    rsn_up = (fault_reason or "").strip().upper()
+    if fault_retry_count >= max_retries or (deadline - time.monotonic()) <= 1.5:
+        return False, "retries_exhausted", {}
+    if rsn_up == "LOC_LOST":
+        return False, "loc_lost", {}
+    locked, lock_rsn = is_safety_locked_fn()
+    if locked:
+        return False, f"safety_locked:{lock_rsn}", {}
+    st = motion_exec.get_state() or {}
+    m = st.get("motion") if isinstance(st.get("motion"), dict) else {}
+    if bool(m.get("safety_locked")):
+        return False, "motion_safety_locked", {}
+    if list(m.get("active_faults") or []):
+        return False, "active_faults_present", {}
+    mode_up = str(m.get("state") or "").upper()
+    if mode_up in ("ESTOP", "FAULT", "PASSIVE", "MANUAL_OVERRIDE"):
+        return False, f"unhealthy_mode:{mode_up}", {}
+
+    next_retry = fault_retry_count + 1
+    ros_bridge.cancel_planning()
+    if slam_tap is not None and hasattr(slam_tap, "clear_nav_path"):
+        slam_tap.clear_nav_path()
+    ros_bridge.stop_cmd_vel()
+    if stop_event.wait(0.25):
+        return False, "stopped", {}
+
+    ok_g, err_g = motion_exec.ensure_gait_for_nav(stop_event, allow_stand_from_passive=False)
+    if not ok_g:
+        return False, f"ensure_gait_failed:{err_g}", {}
+
+    udp = getattr(motion_exec, "motion_udp", None)
+    nav_seq0 = udp.tracker.get_nav_state()[0] if udp is not None else 0
+    pub_res = ros_bridge.publish_nav_goal(
+        tx, ty, tyaw, force_cli=(next_retry >= 2), bypass_web=(next_retry >= 2),
+    )
+    if not pub_res.get("ok"):
+        return False, str(pub_res.get("reason") or "republish_failed"), {}
+
+    dist_txt = f"{dist_val:.2f}m" if dist_val is not None else "unknown"
+    log_agent_event(
+        "CHAIN_NAV_FAULT_RETRY",
+        f"step={idx} retry={next_retry}/{max_retries} src={source} reason={fault_reason} dist={dist_txt} xy_reached={ever_reached_xy} mode={mode_up}",
+        ok=True, target_id=target_id, source=source, reason=fault_reason,
+    )
+    webhook.emit_async(callback_url, "STEP_STATUS", {
+        "step_index": idx, "title": title, "target_id": target_id,
+        "phase": "nav_retry", "state": state_dict_fn(),
+        "message": f"导航 '{title}' 触发{source}({fault_reason}, 距目标{dist_txt}), 运控{mode_up}正常，自动第{next_retry}/{max_retries}次重发目标",
+    })
+    return True, "", {"retry": next_retry, "nav_seq0": nav_seq0}

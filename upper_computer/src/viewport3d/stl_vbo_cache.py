@@ -167,6 +167,9 @@ class StlGpuVboPool:
         gl_mod.glDrawArrays(gl_mod.GL_TRIANGLES, 0, cnt)
         gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, 0)
 
+    def reset_handles(self) -> None:
+        self._vbos.clear()
+
     def release_all(self, gl_mod) -> None:
         ids = [bid for v, n, _ in self._vbos.values() for bid in (v, n) if bid]
         self._vbos.clear()
@@ -204,6 +207,11 @@ class PointCloudVbo:
         self._count = count
         self._dirty = True
 
+    def reset_handles(self, count: int = 0) -> None:
+        self._vbo_xyz = self._vbo_rgb = 0
+        self._count = count
+        self._dirty = count > 0
+
     def release(self, gl_mod) -> None:
         ids = [b for b in (self._vbo_xyz, self._vbo_rgb) if b]
         self._vbo_xyz = self._vbo_rgb = 0
@@ -227,17 +235,24 @@ class PointCloudVbo:
                 gl_mod.glDisableClientState(gl_mod.GL_COLOR_ARRAY)
             return
 
-        if self._dirty:
+        if self._dirty or not self._vbo_xyz:
             self.release(gl_mod)
-            self._vbo_xyz = int(gl_mod.glGenBuffers(1))
-            gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, self._vbo_xyz)
-            gl_mod.glBufferData(gl_mod.GL_ARRAY_BUFFER, xyz.nbytes, xyz, gl_mod.GL_DYNAMIC_DRAW)
-            if rgb is not None:
-                self._vbo_rgb = int(gl_mod.glGenBuffers(1))
-                gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, self._vbo_rgb)
-                gl_mod.glBufferData(gl_mod.GL_ARRAY_BUFFER, rgb.nbytes, rgb, gl_mod.GL_DYNAMIC_DRAW)
+            try:
+                self._vbo_xyz = int(gl_mod.glGenBuffers(1))
+                gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, self._vbo_xyz)
+                gl_mod.glBufferData(gl_mod.GL_ARRAY_BUFFER, xyz.nbytes, xyz, gl_mod.GL_DYNAMIC_DRAW)
+                if rgb is not None:
+                    self._vbo_rgb = int(gl_mod.glGenBuffers(1))
+                    gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, self._vbo_rgb)
+                    gl_mod.glBufferData(gl_mod.GL_ARRAY_BUFFER, rgb.nbytes, rgb, gl_mod.GL_DYNAMIC_DRAW)
+                gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, 0)
+            except Exception:
+                self.release(gl_mod)
+                return
             self._dirty = False
 
+        if not self._vbo_xyz or self._count <= 0:
+            return
         gl_mod.glBindBuffer(gl_mod.GL_ARRAY_BUFFER, self._vbo_xyz)
         gl_mod.glVertexPointer(3, gl_mod.GL_FLOAT, 0, None)
         if self._vbo_rgb and rgb is not None:

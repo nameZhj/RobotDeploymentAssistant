@@ -173,7 +173,7 @@ class SafetyCoordinator:
         ).start()
 
     def schedule_startup_auto_relocalize(
-        self, wait_ros_timeout_s: float = 45.0, poll_interval_s: float = 2.0, settle_delay_s: float = 3.0,
+        self, wait_ros_timeout_s: float = 45.0, poll_interval_s: float = 0.8, settle_delay_s: float = 1.5,
     ) -> bool:
         """Wait for ROS Master after agent startup and trigger one initial auto-relocalization."""
         with self._lock:
@@ -195,6 +195,13 @@ class SafetyCoordinator:
             if settle_delay_s > 0.0:
                 self._stop_bg.wait(timeout=float(settle_delay_s))
             if self._stop_bg.is_set() or self.get_nav_mode() == "mapping" or self.arbiter.is_safety_locked or self.arbiter.is_estop_locked:
+                return
+            st_live = self.slam_tap.get_live_state()
+            p_live, c_live = st_live.get("pose"), st_live.get("localization_confidence")
+            if isinstance(p_live, dict) and "x" in p_live and (c_live is None or float(c_live) >= 0.65):
+                with self._lock:
+                    self._startup_reloc_done = True
+                log_agent_event("STARTUP_RELOCALIZE", "pose already converged on startup; skipped relocalize", ok=True)
                 return
             res = self.trigger_relocalize(mode="auto", allow_restart=False, emit_webhook=True)
             with self._lock:
@@ -221,6 +228,7 @@ class SafetyCoordinator:
         if (is_blocking_fault or is_locking_state) and (not was_locked or active_chain):
             reason = payload.get("lock_reason") or payload.get("code") or payload.get("state") or "FAULT"
             self.ros_bridge.cancel_planning()
+            self.slam_tap.clear_nav_path()
             self.ros_bridge.stop_cmd_vel()
             if self.task_chain is not None:
                 self.task_chain.abort_running_chain(reason=f"安全熔断: {reason}")
@@ -229,6 +237,7 @@ class SafetyCoordinator:
                 log_agent_event("SAFETY", "ignore LOC_LOST auto-relocalize during mapping/dance", is_dancing=is_dancing)
             else:
                 self.ros_bridge.cancel_planning()
+                self.slam_tap.clear_nav_path()
                 self.ros_bridge.stop_cmd_vel()
                 self._maybe_start_auto_reloc()
         with self._lock:

@@ -83,10 +83,48 @@ class HttpCallbackListener:
             self._thread.start()
             return self.bound_port
 
+    def reconcile_live_state(self, target_id: str, live_state: Dict[str, Any]) -> None:
+        """Clear or sync stale webhook lock/fault fields when fresh health or SSE state arrives."""
+        if not isinstance(live_state, dict) or not live_state:
+            return
+        tgt = str(target_id or "A").strip().upper()
+        sync_keys = (
+            "motion_state", "active_dance", "safety_locked", "estop_locked", "active_faults",
+            "lock_reason", "operational_state", "nav_status", "nav_reason", "relocalize_status",
+        )
+        with self._lock:
+            existing = self.latest_by_target.get(tgt)
+            if existing is None and not any(k in live_state for k in sync_keys):
+                return
+            merged = dict(existing or {})
+            for key in sync_keys:
+                if key in live_state and live_state[key] is not None:
+                    merged[key] = list(live_state[key]) if key == "active_faults" else live_state[key]
+            if any(k in live_state for k in ("safety_locked", "estop_locked", "operational_state", "motion_state")):
+                ms_up = str(live_state.get("motion_state") or "").strip().upper()
+                op_up = str(live_state.get("operational_state") or "").strip().upper()
+                is_locked = (
+                    bool(live_state.get("safety_locked"))
+                    or bool(live_state.get("estop_locked"))
+                    or ms_up in ("ESTOP", "FAULT", "MANUAL_OVERRIDE")
+                    or op_up == "ESTOP_LOCKED"
+                )
+                merged["safety_locked"] = bool(live_state.get("safety_locked")) if "safety_locked" in live_state else is_locked
+                merged["estop_locked"] = bool(live_state.get("estop_locked", False))
+                if not is_locked:
+                    merged["safety_locked"] = False
+                    merged["estop_locked"] = False
+                    merged["lock_reason"] = ""
+                    merged["active_faults"] = list(live_state.get("active_faults") or []) if "active_faults" in live_state else []
+                    if merged.get("last_event") == "ROBOT_FAULT":
+                        merged["error"] = ""
+            self.latest_by_target[tgt] = merged
+
     def _handle_event(self, payload: Dict[str, Any]) -> None:
         state_obj = payload.get("state") if isinstance(payload.get("state"), dict) else {}
         rstate_obj = payload.get("robot_state") if isinstance(payload.get("robot_state"), dict) else {}
         tgt = str(payload.get("target_id") or rstate_obj.get("target_id") or state_obj.get("target_id") or "A").upper()
+        ev_name = str(payload.get("event") or "")
         with self._lock:
             self.events.append(payload)
             if len(self.events) > 300:
@@ -94,14 +132,24 @@ class HttpCallbackListener:
             merged = dict(self.latest_by_target.get(tgt, {}))
             merged.update(rstate_obj)
             merged.update(state_obj)
-            merged["last_event"] = payload.get("event", "")
+            merged["last_event"] = ev_name
             for key in (
                 "pose", "remaining_distance_m", "localization_confidence", "localization_delay_ms",
                 "local_nav_status", "error", "motion_state", "active_dance", "nav_input", "nav_status", "nav_reason",
-                "active_faults", "safety_locked", "lock_reason", "relocalize_status",
+                "active_faults", "safety_locked", "estop_locked", "lock_reason", "relocalize_status",
             ):
                 if key in payload:
                     merged[key] = payload[key]
+            if ev_name == "ROBOT_FAULT_CLEARED" or (
+                isinstance(rstate_obj, dict) and rstate_obj.get("safety_locked") is False and not rstate_obj.get("estop_locked")
+            ):
+                merged["safety_locked"] = bool(payload.get("safety_locked", False))
+                merged["estop_locked"] = bool(rstate_obj.get("estop_locked", False))
+                if not merged["safety_locked"] and not merged["estop_locked"]:
+                    merged["lock_reason"] = ""
+                    merged["error"] = ""
+                    if "active_faults" not in payload and "active_faults" not in rstate_obj:
+                        merged["active_faults"] = []
             if "title" in payload:
                 merged["current_node_title"] = payload["title"]
             self.latest_by_target[tgt] = merged

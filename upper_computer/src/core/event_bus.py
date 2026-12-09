@@ -64,6 +64,8 @@ class StudioEventBus:
         self._listeners: Dict[StudioEvent, List[CallbackFn]] = defaultdict(list)
         self._dispatcher: Optional[DispatcherFn] = None
         self._dispatch_thread_id: Optional[int] = None
+        self._dispatcher_ever_set: bool = False
+        self._gui_thread_id: Optional[int] = None
 
     def subscribe(self, topic: StudioEvent, callback: CallbackFn) -> Subscription:
         """Register callback for the given StudioEvent topic."""
@@ -86,6 +88,8 @@ class StudioEventBus:
         """
         self._dispatcher = dispatcher
         self._dispatch_thread_id = threading.get_ident()
+        self._dispatcher_ever_set = True
+        self._gui_thread_id = self._dispatch_thread_id
 
     def clear_dispatcher(self) -> None:
         """Drop the registered dispatcher (e.g. when the owning window closes)."""
@@ -98,19 +102,18 @@ class StudioEventBus:
 
     def publish(self, topic: StudioEvent, payload: Any = None) -> int:
         """Notify all listeners subscribed to topic; return delivered count (0 when marshalled)."""
-        if (
-            self._dispatcher is not None
-            and self._dispatch_thread_id is not None
-            and threading.get_ident() != self._dispatch_thread_id
-        ):
-            dispatcher = self._dispatcher
-            try:
-                dispatcher(lambda: self._dispatch(topic, payload))
-                return 0
-            except RuntimeError as ex:
-                # Dispatcher owner destroyed (window closing): fall back to direct delivery.
-                logger.debug("事件总线跨线程投递失败，回退同线程直发: %s", ex)
-                self.clear_dispatcher()
+        if self._dispatcher is not None:
+            if self._dispatch_thread_id is not None and threading.get_ident() != self._dispatch_thread_id:
+                dispatcher = self._dispatcher
+                try:
+                    dispatcher(lambda: self._dispatch(topic, payload))
+                    return 0
+                except RuntimeError as ex:
+                    logger.debug("事件总线跨线程投递跳过（窗口已关闭）: %s", ex)
+                    self.clear_dispatcher()
+                    return 0
+        elif self._dispatcher_ever_set and self._gui_thread_id is not None and threading.get_ident() != self._gui_thread_id:
+            return 0
         return self._dispatch(topic, payload)
 
     def _dispatch(self, topic: StudioEvent, payload: Any) -> int:

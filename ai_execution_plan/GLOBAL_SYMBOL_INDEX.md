@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (Hydrogen High Fast Lookup)
 
-## upper_computer (235 modules)
+## upper_computer (236 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
@@ -11,6 +11,7 @@ upper_computer/src/algorithms/target_assignment.py | Greedy nearest-neighbor + 2
 upper_computer/src/algorithms/text_formation.py | Character/text glyph bitmap sampler converting any Chinese or ASCII text into evenly spaced 2D targets. | generate_text_formation
 upper_computer/src/algorithms/timeline_collision_worker.py | Multi-robot timeline collision detector sampling every 0.05s and outputting red warning intervals. | CollisionInterval, detect_timeline_collisions
 upper_computer/src/core/__init__.py | Core infrastructure exports for paths, settings, logging, event bus, and undo stack. | WorkspacePaths, get_paths, StudioSettings, get_settings, StudioEvent, StudioEventBus, get_event_bus, StudioUndoStack
+upper_computer/src/core/crash_guard.py | Process-wide native faulthandler & Python/threading uncaught-exception capture for field diagnostics. | install_crash_guard
 upper_computer/src/core/diag_logger.py | Rotating structured diagnostic logger for upper-computer mapping, navigation, and HTTP control. | get_diag_log_path, set_diag_log_listener, log_diag_event
 upper_computer/src/core/event_bus.py | Thread-safe decoupled pub/sub event bus coordinating domain services and desktop v3 UI panels with cross-thread marshalling. | StudioEvent, StudioEventBus, get_event_bus
 upper_computer/src/core/logger.py | Isolated logging configurator directing Studio logs strictly under .agent_workspace/runtime/logs/. | get_studio_logger, configure_studio_logging
@@ -73,7 +74,7 @@ upper_computer/src/protocol/timeline_lrmp_compiler.py | Compiles multi-track tim
 upper_computer/src/protocol/virtual_robot_server.py | Local virtual robot HTTP receiver simulating robot-side choreography upload verification and storage. | HttpUploadReceipt, VirtualRobotServer
 upper_computer/src/protocol/virtual_slam_generator.py | Virtual SLAM scan synthesizer generating realistic ASCII PCD files driven by teleop pose integration. | VirtualSlamGenerator
 upper_computer/src/services/__init__.py | Public exports for StudioStateService and PlaybackCoordinator. | StudioStateService, PlaybackCoordinator
-upper_computer/src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters (robot ID@IP tagged) and error fingerprint normalizer for log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
+upper_computer/src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters and error fingerprint normalizer for GitHub log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
 upper_computer/src/services/ai_log_reporter.py | Fleet-aware deduplicated log collector, disconnect-silence gate, lower-computer relay, and 8h/incident GitHub uploader. | AiLogReporter, get_ai_log_reporter
 upper_computer/src/services/cas_hmd_dispatcher.py | Pure star Host-Hub CAS map distribution with weak-network adaptive chunk/concurrency & codec negotiation. | CasHmdDispatcher, get_cas_hmd_dispatcher
 upper_computer/src/services/common_action_pool.py | Multi-robot common action intersection engine with version/duration compatibility warnings and offline snapshot cache. | CommonActionPoolEngine, get_common_action_pool
@@ -292,7 +293,7 @@ lower_computer/src/ros_bridge/ros_slam_tap_worker.py | Onboard rospy subscriber 
 lower_computer/src/ros_bridge/ros_topic_service_bridge.py | Authentic ROS 1.17.4 topic/TF/service bridge without synthetic or demo telemetry. | RosTelemetrySnapshot, RosTopicServiceBridge
 lower_computer/src/task_chain/__init__.py | Exports for lower computer sequential task chain executor, safety coordinator, and real HTTP webhook callback dispatcher. | CallbackReceipt, WebhookDispatcher, SafetyCoordinator, TaskChainState, TaskChainExecutor
 lower_computer/src/task_chain/chain_barrier_gate.py | Pre-barrier hardware/nav readiness helper and monotonic clock-scheduled barrier release wait for multi-robot sync. | prepare_node_hardware, wait_barrier_and_release
-lower_computer/src/task_chain/chain_nav_recovery.py | In-place rotation deadzone detection, closed-loop UDP yaw alignment, and stall recovery for chain navigation. | is_rotation_deadzone_stall, align_heading_to_goal_udp, handle_nav_stall_recovery
+lower_computer/src/task_chain/chain_nav_recovery.py | In-place rotation deadzone detection, closed-loop UDP yaw alignment, and stall recovery for chain navigation. | is_rotation_deadzone_stall, align_heading_to_goal_udp, handle_nav_stall_recovery, try_recover_nav_fault
 lower_computer/src/task_chain/chain_nav_runner.py | TaskChainState model and pause-aware sequential navigation waypoint runner extracted from TaskChainExecutor. | TaskChainState, wait_while_paused, navigate_to_pose, execute_nav_node
 lower_computer/src/task_chain/safety_coordinator.py | Coordinates UDP fault/ESTOP circuit breakers, LOC_LOST auto-relocalization, SSE pushes, and Webhook alerts. | SafetyCoordinator
 lower_computer/src/task_chain/task_chain_executor.py | Arrival-driven sequential task chain executor with one-click launch, auto-localization, pause/resume, and return-to-origin. | TaskChainState, TaskChainExecutor

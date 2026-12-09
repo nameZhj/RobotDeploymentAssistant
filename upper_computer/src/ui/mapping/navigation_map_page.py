@@ -118,7 +118,7 @@ class NavigationMapPage(QWidget):
 
     def _ensure_live_loc_bg(self, ip: str) -> None:
         if ip and self.isVisible() and not self.teleop_dock.is_mapping_active():
-            run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False))
+            run_in_background(lambda: self.state.http_rpc.ensure_localization(ip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False))
 
     def sync_active_robot_stream(self) -> None:
         tid, ip = self._active_target_and_ip(); self.lib_dock.active_robot_ip = ip

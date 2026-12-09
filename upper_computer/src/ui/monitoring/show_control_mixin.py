@@ -73,10 +73,12 @@ class ShowControlMixin:
                 self._health_cache[tid] = "未配置"
             elif resp.ok:
                 ok_cnt += 1
-                latest[tid] = resp.data if isinstance(resp.data, dict) else {}
-                ros_tag = "已定位" if resp.data.get("ros_master_reachable") else "待定位"
-                faults = [f for f in (resp.data.get("active_faults") or []) if isinstance(f, dict)]
-                if resp.data.get("safety_locked") or resp.data.get("estop_locked"):
+                data = resp.data if isinstance(resp.data, dict) else {}
+                latest[tid] = data
+                self.state.live_poses.update_from_health(tid, tr.robot_ip, data, publish=False)
+                ros_tag = "已定位" if data.get("ros_master_reachable") else "待定位"
+                faults = [f for f in (data.get("active_faults") or []) if isinstance(f, dict)]
+                if data.get("safety_locked") or data.get("estop_locked"):
                     self._health_cache[tid] = "安全锁定"
                 elif faults:
                     self._health_cache[tid] = "设备告警"
@@ -93,6 +95,8 @@ class ShowControlMixin:
                 })
         self._latest_health = latest
         self.log_box.appendPlainText(f"[状态] 机群检测完成: {ok_cnt}/{len(self.state.tracks)} 台在线")
+        if hasattr(self, "_sync_lock_badge_recovery"):
+            self._sync_lock_badge_recovery()
         self._refresh_table()
 
     # ------------------------------------------------------------------ show actions
@@ -111,17 +115,17 @@ class ShowControlMixin:
             self.state.notify("暂无真实机器人轨道，请先添加机器人", "warn")
             return None
         sel_ids = get_fleet_selection_store().get_selected_ids()
-        gate = evaluate_show_readiness(self.state, selected_ids=sel_ids, health_map=getattr(self, "_latest_health", None))
+        gate = evaluate_show_readiness(self.state, selected_ids=sel_ids, health_map=None, block_trajectory_collisions=False)
         for w in gate["warnings"]:
             self.log_box.appendPlainText(f"[PRECHECK WARN] {w}")
+        for c in gate.get("collision_warnings") or ():
+            self.log_box.appendPlainText(f"[PRECHECK WARN] {c}")
         if not gate["ok"]:
             for b in gate["blockers"]:
                 self.log_box.appendPlainText(f"[PRECHECK BLOCK] {b}")
             first_blocker = gate["blockers"][0]
             self.state.notify(first_blocker, "danger")
-            get_receipt_bus().emit(
-                robot_id="FLEET", category="SAFETY", level="WARN", code="SHOW_PRECHECK_BLOCKED", message=first_blocker,
-            )
+            get_receipt_bus().emit(robot_id="FLEET", category="SAFETY", level="WARN", code="SHOW_PRECHECK_BLOCKED", message=first_blocker)
             return None
         target_set = set(gate["target_ids"])
         target_tracks = [tr for tr in self.state.tracks if tr.target_id.strip().upper() in target_set and ordered_track_chain(self.state.blocks, tr.id or 0)]
@@ -146,12 +150,9 @@ class ShowControlMixin:
         self.phase_badge.set_tone("accent")
         return run_in_background(
             lambda: self.state.launch_show_chains_http(plan_id=plan.plan_id, run_id=plan.run_id),
-            on_done=self._on_launch_done,
-            on_error=lambda _err, acq=list(acquired): self._on_launch_error(acq),
-            busy_widgets=[self.play_stop_b, self.pause_resume_b],
-            busy_text="正在准备并启动演出...",
-            notifier=self.state.notify,
-            button_labels={self.play_stop_b: "启动中..."},
+            on_done=self._on_launch_done, on_error=lambda _err, acq=list(acquired): self._on_launch_error(acq),
+            busy_widgets=[self.play_stop_b, self.pause_resume_b], busy_text="正在准备并启动演出...",
+            notifier=self.state.notify, button_labels={self.play_stop_b: "启动中..."},
         )
 
     def _on_launch_error(self, acquired: List[str]) -> None:
@@ -187,51 +188,36 @@ class ShowControlMixin:
         self._refresh_table()
 
     def _cmd_pause_show(self) -> Optional[TaskHandle]:
-        if not self.state.tracks:
-            return None
+        if not self.state.tracks: return None
         return run_in_background(
-            self.state.pause_show_chains_http,
-            on_done=self._on_pause_done,
+            self.state.pause_show_chains_http, on_done=self._on_pause_done,
             on_error=lambda err: (self._sync_show_buttons("running"), self.state.notify(f"暂停失败: {err.splitlines()[0]}", "warn")),
-            busy_widgets=[self.pause_resume_b],
-            busy_text="正在暂停演出...",
-            notifier=self.state.notify,
-            button_labels={self.pause_resume_b: "暂停中..."},
+            busy_widgets=[self.pause_resume_b], busy_text="正在暂停演出...",
+            notifier=self.state.notify, button_labels={self.pause_resume_b: "暂停中..."},
         )
 
     def _on_pause_done(self, results: List[Dict[str, Any]]) -> None:
-        for r in results:
-            self.log_box.appendPlainText(f"[HTTP-PAUSE {r['target_id']}@{r['robot_ip']}] {r['message']}")
-        ok_cnt = sum(1 for r in results if r.get("ok"))
-        if ok_cnt > 0:
-            self._sync_show_buttons("paused")
-            self.phase_badge.setText("已暂停")
-            self.phase_badge.set_tone("warn")
+        for r in results: self.log_box.appendPlainText(f"[HTTP-PAUSE {r['target_id']}@{r['robot_ip']}] {r['message']}")
+        if sum(1 for r in results if r.get("ok")) > 0:
+            self._sync_show_buttons("paused"); self.phase_badge.setText("已暂停"); self.phase_badge.set_tone("warn")
+            self.state.live_poses.clear_nav_paths(None); self._sync_live_nav_overlay_from_store()
         else:
             self._sync_show_buttons("running")
         self._refresh_table()
 
     def _cmd_resume_show(self) -> Optional[TaskHandle]:
-        if not self.state.tracks:
-            return None
+        if not self.state.tracks: return None
         return run_in_background(
-            self.state.resume_show_chains_http,
-            on_done=self._on_resume_done,
+            self.state.resume_show_chains_http, on_done=self._on_resume_done,
             on_error=lambda err: (self._sync_show_buttons("paused"), self.state.notify(f"继续失败: {err.splitlines()[0]}", "warn")),
-            busy_widgets=[self.pause_resume_b],
-            busy_text="正在继续演出...",
-            notifier=self.state.notify,
-            button_labels={self.pause_resume_b: "继续中..."},
+            busy_widgets=[self.pause_resume_b], busy_text="正在继续演出...",
+            notifier=self.state.notify, button_labels={self.pause_resume_b: "继续中..."},
         )
 
     def _on_resume_done(self, results: List[Dict[str, Any]]) -> None:
-        for r in results:
-            self.log_box.appendPlainText(f"[HTTP-RESUME {r['target_id']}@{r['robot_ip']}] {r['message']}")
-        ok_cnt = sum(1 for r in results if r.get("ok"))
-        if ok_cnt > 0:
-            self._sync_show_buttons("running")
-            self.phase_badge.setText("演出中")
-            self.phase_badge.set_tone("ok")
+        for r in results: self.log_box.appendPlainText(f"[HTTP-RESUME {r['target_id']}@{r['robot_ip']}] {r['message']}")
+        if sum(1 for r in results if r.get("ok")) > 0:
+            self._sync_show_buttons("running"); self.phase_badge.setText("演出中"); self.phase_badge.set_tone("ok")
         else:
             self._sync_show_buttons("paused")
         self._refresh_table()
@@ -240,25 +226,22 @@ class ShowControlMixin:
         self.playback.pause()
         stop_tids = set(getattr(self, "_active_show_tids", None) or ()) or set(get_fleet_selection_store().get_selected_ids())
         for tr in self.state.tracks:
-            if not stop_tids or tr.target_id.strip().upper() in stop_tids:
-                self.state.arbiter.apply_command(tr.target_id, "STOP")
+            if not stop_tids or tr.target_id.strip().upper() in stop_tids: self.state.arbiter.apply_command(tr.target_id, "STOP")
         self._active_show_tids = set()
-        self.phase_badge.setText("正在停止...")
-        self.phase_badge.set_tone("neutral")
+        self.state.live_poses.clear_nav_paths(stop_tids or None); self._sync_live_nav_overlay_from_store()
+        self.phase_badge.setText("正在停止..."); self.phase_badge.set_tone("neutral")
         return run_in_background(
             lambda: self.state.stop_all_robots_and_return_origin_http(return_to_origin=False, target_ids=(stop_tids or None)),
-            on_done=self._on_stop_done,
-            on_error=lambda _err: self._on_stop_done([]),
-            busy_widgets=[self.play_stop_b, self.pause_resume_b],
-            busy_text="正在停止演出...",
-            notifier=self.state.notify,
-            button_labels={self.play_stop_b: "停止中..."},
+            on_done=self._on_stop_done, on_error=lambda _err: self._on_stop_done([]),
+            busy_widgets=[self.play_stop_b, self.pause_resume_b], busy_text="正在停止演出...",
+            notifier=self.state.notify, button_labels={self.play_stop_b: "停止中..."},
         )
 
     def _on_stop_done(self, results: List[Dict[str, Any]]) -> None:
         for r in results:
             self.log_box.appendPlainText(f"[HTTP-STOP {r['target_id']}@{r['robot_ip']}] {r['message']}")
         self._sync_show_buttons("idle")
+        self.state.live_poses.clear_nav_paths(None); self._sync_live_nav_overlay_from_store()
         self.phase_badge.setText("已停止")
         self.phase_badge.set_tone("neutral")
         self._refresh_table()
@@ -266,6 +249,7 @@ class ShowControlMixin:
     def _cmd_emergency(self) -> Optional[TaskHandle]:
         self.playback.pause()
         self._sync_show_buttons("idle")
+        self.state.live_poses.clear_nav_paths(None); self._sync_live_nav_overlay_from_store()
         self.phase_badge.setText("已急停")
         self.phase_badge.set_tone("danger")
         for tr in self.state.tracks:
@@ -277,9 +261,14 @@ class ShowControlMixin:
         )
 
     def _cmd_clear_estop(self) -> Optional[TaskHandle]:
+        def _done_clear(p: Dict[str, Any]) -> None:
+            if p.get("ok"):
+                for tr in self.state.tracks:
+                    self.state.arbiter.apply_command(tr.target_id, "STOP")
+            self.state.notify(f"复位急停：{p.get('ok_count', 0)}/{p.get('total_count', 0)} 台完成", "ok" if p.get("ok") else "danger")
+            self.refresh_fleet_health()
         return run_in_background(
-            dispatch_clear_estop_all,
-            on_done=lambda p: (self.state.notify(f"复位急停：{p.get('ok_count', 0)}/{p.get('total_count', 0)} 台完成", "ok" if p.get("ok") else "danger"), self.refresh_fleet_health()),
+            dispatch_clear_estop_all, on_done=_done_clear,
             busy_widgets=[self.clear_emg_b], busy_text="正在解除全部在线机器人急停锁定...", notifier=self.state.notify,
         )
 

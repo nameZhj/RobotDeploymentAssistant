@@ -22,6 +22,9 @@ from src.ros_bridge.ros_runtime_discovery import RosRuntimeDiscovery
 from src.ros_bridge.ros_slam_tap_worker import ROSPY_WORKER_CODE
 
 
+_TERMINAL_NAV_STATUSES = frozenset({"IDLE", "SUCCEEDED", "REACHED", "ARRIVED", "CANCELLED", "CANCELED", "FAILED", "ABORTED", "ERROR"})
+
+
 class RosLiveSlamTap:
     """Streams live ROS pose/path/scan at actual ROS publish rate and serves compact Float32 cloud buffers."""
 
@@ -30,6 +33,8 @@ class RosLiveSlamTap:
         self._cond = threading.Condition()
         self._state_seq: int = 0
         self._cloud_seq: int = 0
+        self._path_seq: int = 0
+        self._cleared_path_seq: int = 0
         self._point_count: int = 0
         self._cloud_bytes: bytes = b""
         self._needs_relocalization: bool = False
@@ -43,12 +48,8 @@ class RosLiveSlamTap:
         self._confidence_seen: bool = False
         self._proc: Optional[subprocess.Popen[str]] = None
         self._reader_thread: Optional[threading.Thread] = None
-        self._stop_req = threading.Event()
-        self._proc_lock = threading.Lock()
-        self._mapping_mode: bool = False
-        self._started_mono: float = 0.0
-        self._last_rx_mono: float = 0.0
-        self._last_pose_mono: float = 0.0
+        self._stop_req, self._proc_lock = threading.Event(), threading.Lock()
+        self._mapping_mode, self._started_mono, self._last_rx_mono, self._last_pose_mono = False, 0.0, 0.0, 0.0
 
     @property
     def mapping_mode(self) -> bool:
@@ -64,7 +65,7 @@ class RosLiveSlamTap:
         """Start native onboard rospy subscriber worker in resolved ROS shell."""
         with self._proc_lock:
             self._stop_proc_locked()
-            ep = self.discovery.discover_topics(force=True)
+            ep = self.discovery.discover_topics(force=False)
             cfg = json.dumps({
                 "odom": ep.odom_topic, "cloud": ep.cloud_topic, "scan": ep.scan_topic,
                 "path": ep.global_path_topic, "status": ep.nav_status_topic, "cmd_vel": ep.cmd_vel_topic,
@@ -95,14 +96,12 @@ class RosLiveSlamTap:
                 proc = subprocess.Popen(cmd, **popen_kw)
                 self._proc = proc
                 with self._cond:
-                    self._cloud_seq = 0
-                    self._point_count = 0
+                    self._cloud_seq = self._path_seq = self._cleared_path_seq = self._point_count = 0
                     self._cloud_bytes = b""
                     self._state_seq += 1
                     self._latest_state.update({
                         "state_seq": self._state_seq, "cloud_seq": 0, "point_count": 0,
-                        "pose": None, "global_path": [], "scan_xy": [],
-                        "mapping_mode": bool(mapping_mode),
+                        "pose": None, "global_path": [], "scan_xy": [], "mapping_mode": bool(mapping_mode),
                     })
                     self._cond.notify_all()
                 self._reader_thread = threading.Thread(target=self._read_loop, args=(proc, stop_ev), daemon=True, name="RosSlamTapReader")
@@ -120,20 +119,13 @@ class RosLiveSlamTap:
     def stop(self, clear_pose: bool = False) -> None:
         with self._proc_lock:
             self._stop_proc_locked()
-            self._mapping_mode = False
-            self._started_mono = 0.0
-            self._last_rx_mono = 0.0
-            self._last_pose_mono = 0.0
+            self._mapping_mode, self._started_mono, self._last_rx_mono, self._last_pose_mono = False, 0.0, 0.0, 0.0
             with self._cond:
-                self._cloud_seq = 0
-                self._point_count = 0
+                self._cloud_seq = self._path_seq = self._cleared_path_seq = self._point_count = 0
                 self._cloud_bytes = b""
                 if clear_pose:
                     self._state_seq += 1
-                    self._latest_state.update({
-                        "state_seq": self._state_seq, "cloud_seq": 0, "point_count": 0,
-                        "pose": None, "global_path": [], "scan_xy": [],
-                    })
+                    self._latest_state.update({"state_seq": self._state_seq, "cloud_seq": 0, "point_count": 0, "pose": None, "global_path": [], "scan_xy": []})
                 self._cond.notify_all()
 
     def _stop_proc_locked(self) -> None:
@@ -176,7 +168,7 @@ class RosLiveSlamTap:
                     self._last_rx_mono = now_m
                     if isinstance(p.get("pose"), dict) and "x" in p["pose"]:
                         self._last_pose_mono = now_m
-                    self.push_external_frame(pose=p.get("pose"), confidence=p.get("localization_confidence"), delay_ms=p.get("localization_delay_ms"), nav_status=p.get("local_nav_status"), global_path=p.get("global_path"), scan_xy=p.get("scan_xy"), cmd_vel=p.get("cmd_vel"), cmd_vel_nz=p.get("cmd_vel_nz"), ros_available=True, tap_mode="rospy_stream")
+                    self.push_external_frame(pose=p.get("pose"), confidence=p.get("localization_confidence"), delay_ms=p.get("localization_delay_ms"), nav_status=p.get("local_nav_status"), global_path=p.get("global_path"), path_seq=p.get("path_seq"), scan_xy=p.get("scan_xy"), cmd_vel=p.get("cmd_vel"), cmd_vel_nz=p.get("cmd_vel_nz"), ros_available=True, tap_mode="rospy_stream")
                 except Exception:
                     pass
             elif s.startswith("C:"):
@@ -193,27 +185,32 @@ class RosLiveSlamTap:
         global_path: Optional[List[List[float]]] = None, scan_xy: Optional[List[List[float]]] = None,
         ros_available: bool = True, tap_mode: str = "cli_sync", reason: str = "",
         cmd_vel: Optional[List[float]] = None, cmd_vel_nz: Optional[bool] = None,
+        path_seq: Optional[int] = None,
     ) -> int:
         with self._cond:
             self._state_seq += 1
-            if confidence is not None and tap_mode in ("rospy_stream", "cli_sync"):
-                self._confidence_seen = True
+            if confidence is not None and tap_mode in ("rospy_stream", "cli_sync"): self._confidence_seen = True
             if isinstance(pose, dict) and "x" in pose and "y" in pose:
                 if (confidence is not None and float(confidence) >= 0.65) or (not self._confidence_seen and confidence is None):
                     self._last_good_pose = {"x": float(pose["x"]), "y": float(pose["y"]), "yaw": float(pose.get("yaw", 0.0))}
+            if path_seq is not None: self._path_seq = max(self._path_seq, int(path_seq))
+            nav_up = str(nav_status or "").strip().upper()
+            if nav_up in _TERMINAL_NAV_STATUSES:
+                self._cleared_path_seq = max(self._cleared_path_seq, self._path_seq)
+                eff_path = []
+            elif path_seq is not None and int(path_seq) <= self._cleared_path_seq:
+                eff_path = []
+            else:
+                eff_path = global_path if global_path is not None else self._latest_state.get("global_path", [])
             self._latest_state.update({
                 "ros_available": ros_available, "state_seq": self._state_seq, "cloud_seq": self._cloud_seq,
                 "point_count": self._point_count, "pose": pose, "localization_confidence": confidence,
-                "localization_delay_ms": delay_ms, "local_nav_status": nav_status,
-                "needs_relocalization": self._needs_relocalization,
-                "global_path": global_path if global_path is not None else self._latest_state.get("global_path", []),
-                "scan_xy": scan_xy if scan_xy is not None else self._latest_state.get("scan_xy", []),
+                "localization_delay_ms": delay_ms, "local_nav_status": nav_status, "needs_relocalization": self._needs_relocalization,
+                "global_path": eff_path, "scan_xy": scan_xy if scan_xy is not None else self._latest_state.get("scan_xy", []),
                 "tap_mode": tap_mode, "topics": self.discovery.current.to_dict(), "reason": reason,
             })
-            if cmd_vel is not None:
-                self._latest_state["cmd_vel"] = cmd_vel
-            if cmd_vel_nz is not None:
-                self._latest_state["cmd_vel_nz"] = bool(cmd_vel_nz)
+            if cmd_vel is not None: self._latest_state["cmd_vel"] = cmd_vel
+            if cmd_vel_nz is not None: self._latest_state["cmd_vel_nz"] = bool(cmd_vel_nz)
             self._cond.notify_all()
             return self._state_seq
 
@@ -268,12 +265,16 @@ class RosLiveSlamTap:
         return self.push_cloud_bytes(b"".join(struct.pack("<fff", float(x), float(y), float(z)) for x, y, z in xyz_points), len(xyz_points))
 
     def clear_nav_path(self) -> None:
-        """Clear cached global_path and local_nav_status before publishing a new navigation goal."""
+        """Clear cached global_path and local_nav_status and suppress stale latched paths."""
         with self._cond:
+            self._cleared_path_seq = max(self._cleared_path_seq, self._path_seq)
             self._latest_state["global_path"] = []
             self._latest_state["local_nav_status"] = None
             self._latest_state["cmd_vel"] = None
             self._latest_state["cmd_vel_nz"] = False
+            self._state_seq += 1
+            self._latest_state["state_seq"] = self._state_seq
+            self._cond.notify_all()
 
     def get_live_state(self) -> Dict[str, Any]:
         with self._cond:

@@ -26,14 +26,41 @@ class FleetLivePoseCoordinator(QObject):
         self.state = state
         self._running: bool = False
         self._workers: Dict[str, NavLiveStreamWorker] = {}
+        self._retired_workers: List[NavLiveStreamWorker] = []
         self._last_ensure_mono: Dict[str, float] = {}
         self._ensure_in_flight: set[str] = set()
         self._last_synced_fleet_sig: Optional[Set[Tuple[str, str]]] = None
         self._fleetChangedSignal.connect(self._on_fleet_store_changed, Qt.ConnectionType.QueuedConnection)
         self._store_cb = lambda _s: self._emit_fleet_changed()
         get_fleet_selection_store().subscribe(self._store_cb)
-        self.destroyed.connect(lambda: get_fleet_selection_store().unsubscribe(self._store_cb))
-        state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_fleet() if self._running else None)
+        self._tracks_sub = state.bus.subscribe(StudioEvent.TRACKS_UPDATED, lambda _p: self.sync_fleet() if self._running else None)
+        self.destroyed.connect(self._cleanup_subs)
+
+    def _cleanup_subs(self) -> None:
+        get_fleet_selection_store().unsubscribe(self._store_cb)
+        sub = getattr(self, "_tracks_sub", None)
+        if sub is not None:
+            self.state.bus.unsubscribe(sub.topic, sub.callback)
+            self._tracks_sub = None
+
+    def _retire_worker(self, w: NavLiveStreamWorker) -> None:
+        w.shutdown()
+        if w.has_active_threads():
+            self._retired_workers.append(w)
+        else:
+            w.deleteLater()
+
+    def _prune_retired_workers(self) -> None:
+        still_running: List[NavLiveStreamWorker] = []
+        for w in self._retired_workers:
+            if w.has_active_threads():
+                still_running.append(w)
+            else:
+                try:
+                    w.deleteLater()
+                except RuntimeError:
+                    pass
+        self._retired_workers = still_running
 
     def _emit_fleet_changed(self) -> None:
         try:
@@ -96,9 +123,9 @@ class FleetLivePoseCoordinator(QObject):
         self._running = False
         get_fleet_selection_store().unsubscribe(self._store_cb)
         for w in list(self._workers.values()):
-            w.stop_stream()
-            w.deleteLater()
+            self._retire_worker(w)
         self._workers.clear()
+        self._prune_retired_workers()
 
     def _ip_targets(self) -> Dict[str, List[str]]:
         grouped: Dict[str, List[str]] = {}
@@ -125,12 +152,11 @@ class FleetLivePoseCoordinator(QObject):
     def sync_fleet(self) -> None:
         if not self._running:
             return
+        self._prune_retired_workers()
         targets = self._ip_targets()
         self.state.live_poses.prune_missing_targets({tid for tids in targets.values() for tid in tids})
         for dead_ip in [ip for ip in self._workers if ip not in targets]:
-            w = self._workers.pop(dead_ip)
-            w.stop_stream()
-            w.deleteLater()
+            self._retire_worker(self._workers.pop(dead_ip))
         for ip in targets:
             w = self._workers.get(ip)
             if w is None:
@@ -192,7 +218,7 @@ class FleetLivePoseCoordinator(QObject):
 
             run_in_background(
                 lambda tgt_ip=cur_ip: self.state.http_rpc.ensure_localization(
-                    tgt_ip, prepare_posture=False, allow_interrupt_mapping=False,
+                    tgt_ip, prepare_posture=False, allow_interrupt_mapping=False, wait_timeout_s=4.0, wait_for_planner=False,
                 ),
                 on_done=_done,
                 on_error=_done,

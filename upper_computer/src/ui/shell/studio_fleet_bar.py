@@ -263,7 +263,7 @@ class StudioFleetBar(QFrame):
                 resp = fast.health(ip, port=port)
                 info: Dict[str, Any] = {"online": resp.ok, "ip": ip, "port": port}
                 if resp.ok and isinstance(resp.data, dict):
-                    info.update({k: resp.data.get(k) for k in ("robot_uuid", "motion_state", "active_dance", "safety_locked", "estop_locked", "active_faults", "ros_master_reachable")})
+                    info.update({k: resp.data.get(k) for k in ("robot_uuid", "motion_state", "active_dance", "safety_locked", "estop_locked", "active_faults", "ros_master_reachable", "operational_state", "needs_relocalization", "lock_reason")})
                 return rid, info
             with ThreadPoolExecutor(max_workers=min(32, len(robots))) as pool:
                 return dict(pool.map(_one, robots))
@@ -275,6 +275,7 @@ class StudioFleetBar(QFrame):
                 if info.get("online"):
                     id_ok, id_msg = verify_robot_identity(store, rid, str(info.get("robot_uuid") or ""), str(info.get("ip") or ""))
                     info["identity_conflict"], info["conflict_reason"] = not id_ok, id_msg
+                    self.state.live_poses.update_from_health(rid, str(info.get("ip") or ""), info, publish=True)
                 if info.get("ip"):
                     self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": info["ip"], "online": bool(info.get("online")), "ros_available": bool(info.get("ros_master_reachable")), "robot_state": info})
             self._health_map = results; self.render_cards()

@@ -23,7 +23,7 @@ voxel_size = [0.08]
 state = {
     "pose": None, "pose_source": "", "odom_child_frame": "", "tf_odom_to_base_yaw_deg": None,
     "localization_confidence": None, "localization_delay_ms": None,
-    "local_nav_status": None, "global_path": [], "scan_xy": [], "cmd_vel": None, "cmd_vel_nz": False, "cloud_seq": 0, "point_count": 0,
+    "local_nav_status": None, "global_path": [], "path_seq": 0, "scan_xy": [], "cmd_vel": None, "cmd_vel_nz": False, "cloud_seq": 0, "point_count": 0,
 }
 ev = threading.Event()
 io_lock = threading.Lock()
@@ -105,6 +105,7 @@ def on_status(msg):
     state["local_nav_status"] = str(val if val is not None else msg); ev.set()
 def on_path(msg):
     step = max(1, len(msg.poses) // 120)
+    state["path_seq"] = int(state.get("path_seq") or 0) + 1
     state["global_path"] = [[round(ps.pose.position.x, 3), round(ps.pose.position.y, 3)] for ps in msg.poses[::step]]; ev.set()
 def on_cmd(msg):
     v = [round(float(msg.linear.x), 3), round(float(msg.linear.y), 3), round(float(msg.angular.z), 3)]
@@ -283,7 +284,7 @@ def _poll_tf_fallback():
 
 while not rospy.is_shutdown():
     now_m = time.monotonic()
-    disc_period = 1.0 if state["pose"] is None else 2.0
+    disc_period = 0.4 if state["pose"] is None else 2.0
     if now_m - last_discover_ts >= disc_period:
         last_discover_ts = now_m
         _refresh_subscriptions(initial=False)

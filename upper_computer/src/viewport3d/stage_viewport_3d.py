@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+logger = logging.getLogger(__name__)
 
 from src.core.event_bus import StudioEvent
 from src.core.paths import get_paths
@@ -52,26 +55,25 @@ class StageViewport3D(QOpenGLWidget):
         self._motion_player = DanceMotionPlayer()
         self._motion_ctrl = LiveMotionController(self._motion_player)
         self._last_pos: Optional[QPoint] = None
-        self._pcd_xyz: Optional[np.ndarray] = None
-        self._pcd_rgb: Optional[np.ndarray] = None
-        self._synced_map_key: Optional[tuple] = None
-        self._live_pose: Optional[Tuple[float, float, float]] = None
-        self._live_path: list = []
-        self.live_only_mode: bool = False
-        self.suppress_active_map_sync: bool = False
+        self._pcd_xyz: Optional[np.ndarray] = None; self._pcd_rgb: Optional[np.ndarray] = None
+        self._synced_map_key: Optional[tuple] = None; self._live_pose: Optional[Tuple[float, float, float]] = None; self._live_path: list = []
+        self.live_only_mode: bool = False; self.suppress_active_map_sync: bool = False
         self.show_trajectories: bool = True; self.highlighted_traj_id: Optional[int] = None
-        self._cloud_vbo = PointCloudVbo()
-        self._id_labels: List[Tuple] = []; self._traj_labels: List[Tuple] = []
-        self._gl_cleanup_connected: bool = False
-        self._live_anim_timer = QTimer(self)
-        self._live_anim_timer.setInterval(33)
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._cloud_vbo = PointCloudVbo(); self._id_labels: List[Tuple] = []; self._traj_labels: List[Tuple] = []
+        self._connected_ctx: Optional[Any] = None
+        self._live_anim_timer = QTimer(self); self._live_anim_timer.setInterval(33)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.setMinimumSize(240, 180)
         self._live_anim_timer.timeout.connect(self._on_live_anim_tick)
-        self.setMinimumSize(240, 180)
-        for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED):
-            state.bus.subscribe(ev, lambda _p: self.update())
-        state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded)
-        self.sync_active_map_cloud()
+        self._bus_subs = [state.bus.subscribe(ev, self._on_bus_update) for ev in (StudioEvent.PLAYHEAD_MOVED, StudioEvent.SCENE_CHANGED, StudioEvent.TIMELINE_UPDATED, StudioEvent.TRACKS_UPDATED, StudioEvent.TRAJECTORY_LIB_UPDATED)]
+        self._bus_subs.append(state.bus.subscribe(StudioEvent.MAP_LOADED, self._on_map_loaded))
+        self.destroyed.connect(self._unsub_bus); self.sync_active_map_cloud()
+
+    def _on_bus_update(self, _p=None) -> None:
+        if self.isVisible(): self.update()
+
+    def _unsub_bus(self) -> None:
+        for sub in getattr(self, "_bus_subs", ()): self.state.bus.unsubscribe(sub.topic, sub.callback)
+        self._bus_subs = []
 
     @staticmethod
     def _map_key(m) -> Optional[tuple]:
@@ -85,6 +87,11 @@ class StageViewport3D(QOpenGLWidget):
         super().showEvent(event)
         if not self.suppress_active_map_sync and self._map_key(self.state.active_map) != self._synced_map_key:
             self.sync_active_map_cloud()
+        self._sync_live_timer()
+
+    def hideEvent(self, event) -> None:
+        self._live_anim_timer.stop()
+        super().hideEvent(event)
 
     def sync_active_map_cloud(self) -> None:
         self._synced_map_key = self._map_key(self.state.active_map)
@@ -137,16 +144,18 @@ class StageViewport3D(QOpenGLWidget):
         elif not active and self._live_anim_timer.isActive(): self._live_anim_timer.stop()
 
     def _on_live_anim_tick(self) -> None:
-        self._sync_live_timer(); self.update()
+        self._sync_live_timer()
+        if self.isVisible(): self.update()
 
     def initializeGL(self) -> None:
-        if not _HAS_GL:
-            return
+        if not _HAS_GL: return
         ctx = self.context()
-        if ctx is not None and not self._gl_cleanup_connected:
+        if ctx is not None and ctx is not self._connected_ctx:
             ctx.aboutToBeDestroyed.connect(self._on_gl_context_destroyed)
-            self._gl_cleanup_connected = True
-        self._mesh_vbos.release_all(GL)
+            self._connected_ctx = ctx
+        self._mesh_vbos.reset_handles()
+        self._cloud_vbo.reset_handles(len(self._pcd_xyz) if self._pcd_xyz is not None else 0)
+        self._shader.program, self._shader.available = 0, False
         self._shader.initialize(GL)
         GL.glClearColor(0.055, 0.068, 0.090, 1.0)
         GL.glLightModeli(GL.GL_LIGHT_MODEL_TWO_SIDE, GL.GL_TRUE)
@@ -159,9 +168,16 @@ class StageViewport3D(QOpenGLWidget):
 
     def _on_gl_context_destroyed(self) -> None:
         if _HAS_GL:
-            self._mesh_vbos.release_all(GL)
-            self._cloud_vbo.release(GL)
-            self._shader.release(GL)
+            made = False
+            try:
+                self.makeCurrent(); made = True
+                self._mesh_vbos.release_all(GL); self._cloud_vbo.release(GL); self._shader.release(GL)
+            except Exception:
+                self._mesh_vbos.reset_handles(); self._cloud_vbo.reset_handles(0); self._shader.program, self._shader.available = 0, False
+            finally:
+                if made:
+                    try: self.doneCurrent()
+                    except Exception: pass
 
     def resizeGL(self, w: int, h: int) -> None:
         if _HAS_GL:
@@ -169,23 +185,30 @@ class StageViewport3D(QOpenGLWidget):
             GL.glViewport(0, 0, max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
 
     def paintGL(self) -> None:
-        if not _HAS_GL:
+        if not _HAS_GL or not self.isValid() or self.width() <= 0 or self.height() <= 0:
             return
         painter = QPainter(self)
+        if not painter.isActive():
+            return
         try:
+            native_ok = False
             painter.beginNativePainting()
             GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
             GL.glPushClientAttrib(GL.GL_CLIENT_ALL_ATTRIB_BITS)
             try:
-                self._render_scene()
+                self._render_scene(); native_ok = True
+            except Exception:
+                logger.exception("StageViewport3D _render_scene 异常")
             finally:
-                self._shader.end(GL)
-                GL.glDisable(GL.GL_DEPTH_TEST)
-                GL.glPopClientAttrib()
-                GL.glPopAttrib()
-            painter.endNativePainting()
-            draw_trajectory_3d_labels(painter, self._traj_labels)
-            draw_robot_id_labels(painter, self._id_labels)
+                self._shader.end(GL); GL.glDisable(GL.GL_DEPTH_TEST)
+                GL.glPopClientAttrib(); GL.glPopAttrib()
+                painter.endNativePainting()
+            if native_ok:
+                try:
+                    draw_trajectory_3d_labels(painter, self._traj_labels)
+                    draw_robot_id_labels(painter, self._id_labels)
+                except Exception:
+                    logger.exception("StageViewport3D 3D 标签绘制异常")
         finally:
             painter.end()
 
@@ -193,22 +216,14 @@ class StageViewport3D(QOpenGLWidget):
         dpr = float(self.devicePixelRatioF() or 1.0)
         pw, ph = max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr)))
         GL.glViewport(0, 0, pw, ph)
-        GL.glDisable(GL.GL_SCISSOR_TEST)
-        GL.glDisable(GL.GL_BLEND)
-        GL.glDisable(GL.GL_CULL_FACE)
-        GL.glEnable(GL.GL_DEPTH_TEST)
-        GL.glDepthFunc(GL.GL_LEQUAL)
-        GL.glDepthMask(GL.GL_TRUE)
-        GL.glEnable(GL.GL_NORMALIZE)
-        GL.glShadeModel(GL.GL_SMOOTH)
-        GL.glClearColor(0.055, 0.068, 0.090, 1.0)
-        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        for cap in (GL.GL_SCISSOR_TEST, GL.GL_BLEND, GL.GL_CULL_FACE): GL.glDisable(cap)
+        for cap in (GL.GL_DEPTH_TEST, GL.GL_NORMALIZE): GL.glEnable(cap)
+        GL.glDepthFunc(GL.GL_LEQUAL); GL.glDepthMask(GL.GL_TRUE); GL.glShadeModel(GL.GL_SMOOTH)
+        GL.glClearColor(0.055, 0.068, 0.090, 1.0); GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
 
-        GL.glMatrixMode(GL.GL_PROJECTION)
-        GL.glLoadIdentity()
+        GL.glMatrixMode(GL.GL_PROJECTION); GL.glLoadIdentity()
         GLU.gluPerspective(45.0, pw / float(ph), 0.08, 220.0)
-        GL.glMatrixMode(GL.GL_MODELVIEW)
-        GL.glLoadIdentity()
+        GL.glMatrixMode(GL.GL_MODELVIEW); GL.glLoadIdentity()
         ex, ey, ez = self.camera.eye_position()
         GLU.gluLookAt(ex, ey, ez, self.camera.target_x, self.camera.target_y, self.camera.target_z, 0.0, 0.0, 1.0)
         view_mat = np.asarray(GL.glGetFloatv(GL.GL_MODELVIEW_MATRIX), dtype=np.float32).T
@@ -216,62 +231,42 @@ class StageViewport3D(QOpenGLWidget):
         GL.glLightfv(GL.GL_LIGHT1, GL.GL_POSITION, [-7.8, 4.2, 3.6, 0.0])
 
         draw_stage_grid(GL, float(self.state.scene.stage_width or 12.0), float(self.state.scene.stage_height or 8.0))
-        self._draw_point_cloud()
-        self._traj_labels = []
+        self._draw_point_cloud(); self._traj_labels = []
         if self.show_trajectories:
             draw_trajectories(GL, self.state, _hex_rgb, highlighted_traj_id=self.highlighted_traj_id, label_store=self._traj_labels, dpr=dpr)
         live_ring = None if (self.live_only_mode and self._motion_ctrl.live_poses) else self._live_pose
         draw_live_nav_3d(GL, live_ring, self._live_path)
-        self._draw_robots(view_mat, (ex, ey), dpr)
-        self._shader.end(GL)
-        if hasattr(GL, "glBindBuffer"):
-            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-        for state in (GL.GL_VERTEX_ARRAY, GL.GL_NORMAL_ARRAY, GL.GL_COLOR_ARRAY):
-            GL.glDisableClientState(state)
-        GL.glDisable(GL.GL_LIGHTING)
-        GL.glDisable(GL.GL_BLEND)
+        self._draw_robots(view_mat, (ex, ey), dpr); self._shader.end(GL)
+        if hasattr(GL, "glBindBuffer"): GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        for st_gl in (GL.GL_VERTEX_ARRAY, GL.GL_NORMAL_ARRAY, GL.GL_COLOR_ARRAY): GL.glDisableClientState(st_gl)
+        GL.glDisable(GL.GL_LIGHTING); GL.glDisable(GL.GL_BLEND)
 
     def _draw_point_cloud(self) -> None:
         if self._pcd_xyz is None or len(self._pcd_xyz) == 0:
-            self._cloud_vbo.release(GL)
-            return
-        GL.glDisable(GL.GL_LIGHTING)
-        GL.glPointSize(2.0)
-        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-        self._cloud_vbo.draw(GL, self._pcd_xyz, self._pcd_rgb)
-        GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            self._cloud_vbo.release(GL); return
+        GL.glDisable(GL.GL_LIGHTING); GL.glPointSize(2.0); GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        self._cloud_vbo.draw(GL, self._pcd_xyz, self._pcd_rgb); GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
 
     def _draw_robots(self, view_mat: np.ndarray, eye_xy: Tuple[float, float], dpr: float) -> None:
-        t, now_mono = self.state.playhead_s, time.monotonic()
-        self._id_labels = []
+        t, now_mono = self.state.playhead_s, time.monotonic(); self._id_labels = []
         colliding_names: Set[str] = {n for c in self.state.collisions if c.start_time <= t <= c.end_time for n in (c.track_a, c.track_b)}
         solved = collect_viewport_robots(self.state, self._motion_ctrl, self._kinematics, _hex_rgb, now_mono, colliding_names, self.live_only_mode)
 
         use_shader = self._shader.begin(GL, view_mat)
         if not use_shader:
-            for cap in (GL.GL_LIGHTING, GL.GL_LIGHT0, GL.GL_LIGHT1, GL.GL_COLOR_MATERIAL):
-                GL.glEnable(cap)
-        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-        GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+            for cap in (GL.GL_LIGHTING, GL.GL_LIGHT0, GL.GL_LIGHT1, GL.GL_COLOR_MATERIAL): GL.glEnable(cap)
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY); GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
         for _tid, _x, _y, _yaw, trgb, is_fault, _tag, parts in solved:
             for rel_path, mat4 in parts:
                 mesh = self._stl_cache.get_mesh(rel_path)
-                if mesh is None or mesh.vertex_count == 0:
-                    continue
-                if use_shader:
-                    self._shader.set_material(GL, *robot_link_material(self._kinematics, rel_path, is_fault))
+                if mesh is None or mesh.vertex_count == 0: continue
+                if use_shader: self._shader.set_material(GL, *robot_link_material(self._kinematics, rel_path, is_fault))
                 else:
                     rgb, spec, shin = robot_link_style(self._kinematics, rel_path, trgb, is_fault)
-                    GL.glColor3f(*rgb)
-                    GL.glMaterialfv(GL.GL_FRONT_AND_BACK, GL.GL_SPECULAR, [spec[0], spec[1], spec[2], 1.0])
-                    GL.glMaterialf(GL.GL_FRONT_AND_BACK, GL.GL_SHININESS, shin)
-                GL.glPushMatrix()
-                GL.glMultMatrixf(np.ascontiguousarray(mat4.T, dtype=np.float32))
-                self._mesh_vbos.draw(GL, rel_path, mesh)
-                GL.glPopMatrix()
-        GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
-        GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
-        self._shader.end(GL)
+                    GL.glColor3f(*rgb); GL.glMaterialfv(GL.GL_FRONT_AND_BACK, GL.GL_SPECULAR, [spec[0], spec[1], spec[2], 1.0]); GL.glMaterialf(GL.GL_FRONT_AND_BACK, GL.GL_SHININESS, shin)
+                GL.glPushMatrix(); GL.glMultMatrixf(np.ascontiguousarray(mat4.T, dtype=np.float32))
+                self._mesh_vbos.draw(GL, rel_path, mesh); GL.glPopMatrix()
+        GL.glDisableClientState(GL.GL_VERTEX_ARRAY); GL.glDisableClientState(GL.GL_NORMAL_ARRAY); self._shader.end(GL)
 
         for tid, x, y, yaw, trgb, is_fault, tag, _parts in solved:
             draw_ground_positioning_ring(GL, x, y, yaw, 0.42, trgb, colliding=is_fault)

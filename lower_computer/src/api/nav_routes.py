@@ -93,6 +93,7 @@ def dispatch_nav_route(
             return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止启动定位"}, "application/json"
         prepare_posture = bool(data.get("prepare_posture", False))
         allow_interrupt_mapping = bool(data.get("allow_interrupt_mapping", False))
+        wait_for_planner = bool(data.get("wait_for_planner", True))
         try:
             wait_timeout_s = max(0.5, min(25.0, float(data.get("wait_timeout_s", 12.0))))
         except (ValueError, TypeError):
@@ -102,6 +103,7 @@ def dispatch_nav_route(
             wait_timeout_s=wait_timeout_s,
             prepare_posture=prepare_posture,
             allow_interrupt_mapping=allow_interrupt_mapping,
+            wait_for_planner=wait_for_planner,
         )
         is_lock_err = prepare_posture and (
             "安全" in err_loc or "姿态" in err_loc or "锁定" in err_loc or ctx.arbiter.is_safety_locked
@@ -144,6 +146,7 @@ def dispatch_nav_route(
                 code = 503 if ("超时" in err_g or "未回复" in err_g or "socket" in err_g.lower()) else 409
                 return code, {"ok": False, "ros_available": True, "reason": err_g, "message": err_g, "posture_trace": trace}, "application/json"
         ctx.watchdog.disarm()
+        ctx.slam_tap.clear_nav_path()
         res = ctx.ros_bridge.publish_nav_goal(gx, gy, gyaw)
         if trace is not None:
             res["posture_trace"] = trace
@@ -179,6 +182,7 @@ def dispatch_nav_route(
 
     if m == "POST" and path == "/api/v1/navigation/cancel":
         res = ctx.ros_bridge.cancel_planning()
+        ctx.slam_tap.clear_nav_path()
         res["cmd_vel_stop"] = ctx.ros_bridge.stop_cmd_vel()
         if ctx.motion_udp is not None:
             res["udp_stop"] = ctx.motion_exec.execute("STOP").to_dict()
