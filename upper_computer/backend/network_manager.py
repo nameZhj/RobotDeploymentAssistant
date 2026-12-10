@@ -187,11 +187,17 @@ class NetworkManager:
                     logger.debug(f"关闭探测 socket 失败: {e}")
         return None
 
-    def auto_detect_and_connect(self, force_configure_nic: bool = False, timeout: float = 2.0) -> Dict[str, Any]:
+    def auto_detect_and_connect(
+        self,
+        force_configure_nic: bool = False,
+        timeout: float = 2.0,
+        update_global_active: bool = True,
+        preferred_host: str = "",
+    ) -> Dict[str, Any]:
         """
         纯 HTTP 自动探测与直连自愈：
-        1. 优先通过 http_lower_bridge 探测已录入编队机器人的 HTTP :8090 服务；
-        2. 均离线且启用了直连配置时自愈网卡后，仅探测候选直连 IP 的 HTTP :8090（绝不探测/握手 SSH 22）。
+        1. 当 update_global_active=True 时优先通过 http_lower_bridge 探测编队内在线机器人；
+        2. 隔离模式下（update_global_active=False）仅探测 preferred_host 与有线直连候选 IP，不漫游主页编队、不改写全局 active_robot_ip。
         """
         from backend.http_lower_bridge import http_lower_bridge
 
@@ -209,34 +215,37 @@ class NetworkManager:
             self.last_auto_status_msg = "正在通过 HTTP 探测机器人..."
 
         try:
-            online_ip, online_port, health = http_lower_bridge.find_online_http_endpoint()
-            if health.get("online"):
-                with self._state_lock:
-                    self.last_auto_status_msg = f"HTTP 已连接 ({online_ip}:{online_port})"
-                return {
-                    "success": True,
-                    "connected": True,
-                    "transport": "WIFI_HTTP",
-                    "target_ip": online_ip,
-                    "port": online_port,
-                    "msg": f"HTTP 探测成功！已连接机器人 [{online_ip}:{online_port}]",
-                }
+            if update_global_active:
+                online_ip, online_port, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=preferred_host)
+                if health.get("online"):
+                    with self._state_lock:
+                        self.last_auto_status_msg = f"HTTP 已连接 ({online_ip}:{online_port})"
+                    return {
+                        "success": True,
+                        "connected": True,
+                        "transport": "WIFI_HTTP",
+                        "target_ip": online_ip,
+                        "port": online_port,
+                        "msg": f"HTTP 探测成功！已连接机器人 [{online_ip}:{online_port}]",
+                    }
 
             if force_configure_nic:
                 heal_res = self.auto_heal_nic()
                 if heal_res.get("healed"):
                     time.sleep(0.8)
 
-            candidates = [WIRED_DEFAULT_ROBOT_IP]
-            for extra in WIRED_SCAN_PRIORITY_IPS:
-                if extra not in candidates:
-                    candidates.append(extra)
+            candidates: List[str] = []
+            for cand in (preferred_host, WIRED_DEFAULT_ROBOT_IP, *WIRED_SCAN_PRIORITY_IPS):
+                clean = str(cand or "").strip()
+                if clean and clean not in candidates:
+                    candidates.append(clean)
 
             http_port = http_lower_bridge.default_port
             for ip in candidates:
                 h = http_lower_bridge.check_health(ip, port=http_port)
                 if h.get("online"):
-                    http_lower_bridge.active_robot_ip = ip
+                    if update_global_active:
+                        http_lower_bridge.active_robot_ip = ip
                     with self._state_lock:
                         self.last_auto_status_msg = f"HTTP 已连接 ({ip}:{http_port})"
                     return {

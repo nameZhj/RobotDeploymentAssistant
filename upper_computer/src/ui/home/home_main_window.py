@@ -182,7 +182,6 @@ class HomeMainWindow(QMainWindow):
             return
         if self._wizard_modal is None:
             self._wizard_modal = DeploymentWizardModal(toast_mgr=self.toast_manager, parent=self)
-            self._wizard_modal.statusChanged.connect(self.poll_status_once)
             self._wizard_modal.licenseDeployed.connect(self.refresh_license_status)
             self._wizard_modal.completedAndReturnRequested.connect(lambda: self.fleet_banner.refresh_fleet_health(False))
         self._wizard_modal.open_modal(step=int(step))
@@ -196,7 +195,6 @@ class HomeMainWindow(QMainWindow):
         if self._ops_modal is None:
             self._ops_modal = OpsCenterModal(fleet_banner=self.fleet_banner, toast_mgr=self.toast_manager, parent=self)
             self._ops_modal.licenseDeployed.connect(self.refresh_license_status)
-            self._ops_modal.statusChanged.connect(self.poll_status_once)
             self._ops_modal.danceUpdated.connect(self.dance_card.refresh_now)
         self._ops_modal.open_tab(normalized)
 

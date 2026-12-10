@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
@@ -18,7 +18,7 @@ class OpsTabEnvLicense(QWidget):
 
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._closing_flag = False
 
@@ -26,8 +26,8 @@ class OpsTabEnvLicense(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
-        self.license_panel = OpsTabLicense(toast_mgr=toast_mgr, embedded=True, parent=self)
-        self.precheck_panel = OpsTabPrecheck(toast_mgr=toast_mgr, embedded=False, parent=self)
+        self.license_panel = OpsTabLicense(toast_mgr=toast_mgr, embedded=True, target_ip_getter=target_ip_getter, parent=self)
+        self.precheck_panel = OpsTabPrecheck(toast_mgr=toast_mgr, embedded=False, target_ip_getter=target_ip_getter, parent=self)
         self.precheck_panel.setMinimumHeight(200)
         self.license_panel.licenseDeployed.connect(self._on_license_deployed)
 

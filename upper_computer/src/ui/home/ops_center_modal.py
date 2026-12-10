@@ -21,6 +21,7 @@ from src.ui.home.ops_tab_logs import OpsTabLogs
 from src.ui.home.ops_tab_network import OpsTabNetwork
 from src.ui.home.ops_tab_robots import OpsTabRobots
 from src.ui.home.ops_tab_tutorial import OpsTabTutorial
+from src.ui.home.ops_target_bar import OpsTargetBar
 
 OPS_TABS: Tuple[Tuple[str, str], ...] = (
     ("tab-robots", "机器人管理"),
@@ -78,14 +79,16 @@ class OpsCenterModal(QDialog):
         self.stack = QStackedWidget(body)
         self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
         self.tab_robots = OpsTabRobots(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_env_license = OpsTabEnvLicense(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
+        self.tab_env_license = OpsTabEnvLicense(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
         self.tab_license = self.tab_env_license.license_panel
         self.tab_precheck = self.tab_env_license.precheck_panel
-        self.tab_image = OpsTabImage(toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, parent=self.stack)
+        self.tab_image = OpsTabImage(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
+        self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
         self.tab_tutorial = OpsTabTutorial(parent=self.stack)
-        self.tab_robots.fleetChanged.connect(self.statusChanged.emit)
+        self.tab_robots.fleetChanged.connect(lambda: (self.statusChanged.emit(), self.target_bar.reload_options()))
+        self.tab_robots.selectOpsTargetRequested.connect(self._on_robot_ops_selected)
+        self.target_bar.targetChanged.connect(self._on_ops_target_changed)
         self.tab_network.statusChanged.connect(self.statusChanged.emit)
         self.tab_env_license.licenseDeployed.connect(self.licenseDeployed.emit)
         self.tab_image.danceUpdated.connect(self.danceUpdated.emit)
@@ -116,6 +119,8 @@ class OpsCenterModal(QDialog):
         title = QLabel("VSISLAB 机器人运维与调试中心", bar)
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb; border: none;")
         hl.addWidget(title); hl.addStretch(1)
+        self.target_bar = OpsTargetBar(toast_mgr=self._toast_mgr, parent=bar)
+        hl.addWidget(self.target_bar)
         return bar
 
     def _build_sidebar(self) -> QFrame:
@@ -167,9 +172,12 @@ class OpsCenterModal(QDialog):
         if self.active_tab == key: self.stack.setCurrentWidget(widget)
 
     def open_tab(self, tab_key: str = "tab-robots", auto_activate: bool = True) -> str:
-        self._closing = False
+        self._closing = False; self.target_bar._closing = False
         for w in self._tab_widgets.values():
             if hasattr(w, "_closing"): w._closing = False
+        home_sel = self._fleet_banner.get_effective_selected_robots() if self._fleet_banner is not None else None
+        self.target_bar.reload_options(auto_from_home_selected=home_sel)
+        self.target_bar.probe_current()
         if not self.isMaximized() and (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             if geo.width() > 200 and geo.height() > 200:
@@ -191,6 +199,17 @@ class OpsCenterModal(QDialog):
                 act()
         self.tabChanged.emit(target)
         return target
+
+    def _on_robot_ops_selected(self, rid: str, ip: str, port: int) -> None:
+        self.target_bar.select_target(rid, ip, port)
+        self._toast(f"已切换独立运维目标: Robot {rid} ({ip or '无 IP'})", "info")
+
+    def _on_ops_target_changed(self, _rid: str, _ip: str, _port: int) -> None:
+        if self._closing or self.active_tab in ("tab-robots", "tab-tutorial"):
+            return
+        cur = self._tab_widgets.get(self.active_tab)
+        if cur is not None and callable(act := getattr(cur, "on_activated", None)):
+            act()
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None:
@@ -215,8 +234,9 @@ class OpsCenterModal(QDialog):
         elif action == "goto_precheck":
             self.switch_tab("tab-precheck", True)
         elif action == "fix_robot_id":
+            ip = self.target_bar.current_ip()
             run_in_background(
-                lambda: config_autostart_op("A"),
+                lambda: config_autostart_op("A", robot_ip=ip),
                 on_done=lambda r: (self._toast(str((r or {}).get("msg") or "Robot ID 已重置为 A"), "success" if (r or {}).get("success") else "error"), self.tab_logs.fetch_current_logs(False)),
             )
         elif action == "fix_port_conflict":
@@ -225,7 +245,7 @@ class OpsCenterModal(QDialog):
             self.tab_image.container_card.start_container()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self._closing = True
+        self._closing = True; self.target_bar.cleanup()
         self._on_logs_fullscreen(False)
         cur = self._tab_widgets.get(self.active_tab)
         if cur is not None and callable(deact := getattr(cur, "on_deactivated", None)):

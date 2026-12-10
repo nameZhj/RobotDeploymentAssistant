@@ -18,11 +18,16 @@ from src.services.home_task_stream import QtTaskStreamEmitter, run_streaming_tas
 _logger = logging.getLogger(__name__)
 
 
+def _should_return(http_res: Any, robot_ip: str = "") -> bool:
+    clean = (robot_ip or "").strip()
+    return should_return_http_result(http_res) or bool(clean and not (ssh_manager.is_connected() and ssh_manager.host == clean))
+
+
 def run_precheck_op(robot_ip: str = "") -> Dict[str, Any]:
     """Run onboard precheck via HTTP first with SSH fallback."""
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.precheck(robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+        if _should_return(http_res, robot_ip):
             return http_res
     return {"success": True, "data": deployment_core.run_environment_precheck()}
 
@@ -88,16 +93,19 @@ def list_containers_op(robot_ip: str = "") -> Dict[str, Any]:
     return {"success": True, "containers": deployment_core.list_containers()}
 
 
-def upload_image_sftp_op(local_path: str, remote_path: str = "") -> Dict[str, Any]:
+def upload_image_sftp_op(local_path: str, remote_path: str = "", robot_ip: str = "") -> Dict[str, Any]:
     """Upload Docker tar/tar.gz via wired SFTP, skipping if remote file size already matches."""
     clean_local = str(local_path or "").strip().strip('"').strip("'")
     clean_remote = str(remote_path or "").strip().strip('"').strip("'")
     if not clean_local or not os.path.exists(clean_local):
         return {"success": False, "msg": f"本地镜像文件不存在: {clean_local or '未选择文件'}，请检查路径"}
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip and ssh_manager.host != clean_ip:
+        ssh_manager.set_credentials(host=clean_ip, port=ssh_manager.port, username=ssh_manager.username, password=ssh_manager.password)
     if not ssh_manager.is_connected():
         conn_ok, msg = ssh_manager.connect()
         if not conn_ok:
-            return {"success": False, "msg": f"未建立有线 SSH 维护连接 (192.168.123.164): {msg}，Docker 镜像上传需通过有线 SSH 执行"}
+            return {"success": False, "msg": f"未建立有线 SSH 维护连接 ({ssh_manager.host}): {msg}，Docker 镜像上传需通过有线 SSH 执行"}
 
     filename = os.path.basename(clean_local)
     file_size = os.path.getsize(clean_local)
@@ -202,7 +210,11 @@ def config_autostart_op(robot_id: str = "A", robot_ip: str = "") -> Dict[str, An
 
 def ensure_autostart_and_start_op(robot_ip: str = "") -> Dict[str, Any]:
     """Self-heal missing autostart hook or stopped onboard motion service over HTTP."""
-    ip, _, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=robot_ip)
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip:
+        ip, health = clean_ip, http_lower_bridge.check_health(clean_ip)
+    else:
+        ip, _, health = http_lower_bridge.find_online_http_endpoint(preferred_ip=robot_ip)
     if ip and health.get("online"):
         actions = []
         d_data = http_lower_bridge.get_docker_status(robot_ip=ip).get("data") or {}
@@ -226,7 +238,7 @@ def ensure_autostart_and_start_op(robot_ip: str = "") -> Dict[str, Any]:
 def run_check_robot_env_stream_op(emitter: QtTaskStreamEmitter, robot_ip: str = "") -> str:
     """Stream onboard runtime & environment verification into emitter."""
     def _worker(cb: Any) -> bool:
-        if (robot_ip or http_lower_bridge.active_robot_ip) and not ssh_manager.is_connected():
+        if (robot_ip or http_lower_bridge.active_robot_ip) and not (not (robot_ip or "").strip() or (ssh_manager.is_connected() and ssh_manager.host == (robot_ip or "").strip())):
             cb("正在通过 Wi-Fi HTTP 检查机器人环境...\n", False)
             http_res = http_lower_bridge.precheck(robot_ip=robot_ip)
             for item in ((http_res.get("data") or {}).get("items") or {}).values():
@@ -246,7 +258,7 @@ def get_robot_process_status_op(robot_ip: str = "") -> Dict[str, Any]:
     """Query onboard g1_ctrl and HTTP/bridge process status."""
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.get_processes(robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+        if _should_return(http_res, robot_ip):
             return http_res
     return deployment_core.get_robot_process_status()
 
@@ -255,7 +267,7 @@ def start_robot_processes_op(emitter: Optional[QtTaskStreamEmitter] = None, robo
     """Start onboard processes directly via HTTP or fall back to SSH streaming."""
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_processes("start", robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+        if _should_return(http_res, robot_ip):
             return http_res
     if emitter is not None:
         tid, _ = run_streaming_task("robot_proc_start", lambda cb: deployment_core.start_robot_processes(cb)[0], emitter)
@@ -268,7 +280,7 @@ def stop_robot_processes_op(robot_ip: str = "") -> Dict[str, Any]:
     """Stop onboard motion/control processes."""
     if robot_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.control_processes("stop", robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+        if _should_return(http_res, robot_ip):
             return http_res
     ok, msg = deployment_core.stop_robot_processes()
     return {"success": ok, "msg": msg}

@@ -1,6 +1,6 @@
 # @file: src/ui/home/__init__.py
 # @brief: Public exports for the pure-Python PySide6 Home, Deployment Wizard, and Ops Center UI.
-# @exports: HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset, BlockingProgressOverlay, ToastManager, HelpBubbleIcon, load_ops_console_expanded, save_ops_console_expanded, ConsoleCopyOverlay, ExpandableConsoleStrip, HomeNavbar, SettingsLicensePopover, HomeMainWindow, FleetStateModel, MOTION_STATE_LABELS, format_motion_state_cn, FleetRobotCard, FleetTargetBanner, FixStreamModal, HomeAddRobotModal, PassiveConfirmModal, PostureControlCard, MotionDpadCard, HomeTeleopBinder, format_dance_label, DanceLibraryCard, LOG_LEVEL_COLORS, CommandLogMonitor, WIZARD_STEPS, DeploymentWizardModal, WizardStep1Connect, WizardStep2Precheck
+# @exports: HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset, BlockingProgressOverlay, ToastManager, HelpBubbleIcon, load_ops_console_expanded, save_ops_console_expanded, ConsoleCopyOverlay, ExpandableConsoleStrip, HomeNavbar, SettingsLicensePopover, HomeMainWindow, FleetStateModel, MOTION_STATE_LABELS, format_motion_state_cn, FleetRobotCard, FleetTargetBanner, FixStreamModal, HomeAddRobotModal, PassiveConfirmModal, PostureControlCard, MotionDpadCard, HomeTeleopBinder, format_dance_label, DanceLibraryCard, LOG_LEVEL_COLORS, CommandLogMonitor, WIZARD_STEPS, DeploymentWizardModal, WizardStep1Connect, WizardStep1ConnectPrecheck, WizardStep2Precheck
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from src.ui.home.home_theme import (
 from src.ui.home.posture_motion_cards import MotionDpadCard, PostureControlCard
 from src.ui.home.wizard_modal import WIZARD_STEPS, DeploymentWizardModal
 from src.ui.home.wizard_step1_connect import WizardStep1Connect
+from src.ui.home.wizard_step1_merged import WizardStep1ConnectPrecheck
 from src.ui.home.wizard_step2_precheck import WizardStep2Precheck
 from src.ui.home.wizard_step3_image import WizardStep3Image
 from src.ui.home.wizard_step4_license import WizardStep4License
@@ -93,6 +94,7 @@ __all__ = [
     "WIZARD_STEPS",
     "DeploymentWizardModal",
     "WizardStep1Connect",
+    "WizardStep1ConnectPrecheck",
     "WizardStep2Precheck",
     "WizardStep3Image",
     "WizardStep4License",

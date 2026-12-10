@@ -196,7 +196,7 @@ class RobotFleetRegistry:
         if canonical and sync_studio_db and full_ip_map: sync_db_path_from_fleet_map(full_ip_map)
         self._emit(snap); return {"success": True, "robots": self.get_robots(), "selected": self.get_selected()}
 
-    def upsert_endpoint(self, target_id: str, ip: str, port: Optional[int] = None, sync_studio_db: bool = True) -> Dict[str, Any]:
+    def upsert_endpoint(self, target_id: str, ip: str, port: Optional[int] = None, sync_studio_db: bool = True, auto_select: bool = False) -> Dict[str, Any]:
         tgt, clean_ip, changed = (target_id or "A").strip().upper(), (ip or "").strip(), False
         with self._lock:
             robots, selected = [dict(r) for r in self._robots], list(self._selected)
@@ -205,7 +205,7 @@ class RobotFleetRegistry:
             if clean_ip:
                 if entry is not None: entry["ip"], entry["port"] = clean_ip, use_port
                 else: robots.append({"id": tgt, "ip": clean_ip, "port": use_port})
-                if tgt not in selected: selected.append(tgt)
+                if (auto_select or not selected) and tgt not in selected: selected.append(tgt)
                 changed = True
             elif entry is not None and entry.get("ip"):
                 entry["ip"] = ""; changed = True

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
@@ -59,10 +59,10 @@ class OpsDanceHotUpdateCard(QFrame):
     danceUpdated = Signal()
     processRefreshRequested = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setProperty("homeCard", True)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._closing, self._target_ip_getter = toast_mgr, False, target_ip_getter
         self._source_path, self._file_paths, self._display_name = "", [], ""
         self._active_task: Optional[str] = None
         self._emitter = QtTaskStreamEmitter(self)
@@ -145,8 +145,8 @@ class OpsDanceHotUpdateCard(QFrame):
         self.btn_submit.setEnabled(False); self.btn_submit.setText("正在上传并导入...")
         self.logMessage.emit(f"正在准备上传动作包 [{self._display_name}] ...", False)
         self._toast(f"正在上传动作包 [{self._display_name}] 并解压至 {_DEST_PATH} ...", "info")
-        src, fps = self._source_path, list(self._file_paths)
-        run_in_background(lambda: run_dance_update_stream_op(self._emitter, src, fps, _DEST_PATH), on_done=self._on_dispatched, on_error=lambda e: self._on_dispatched({"success": False, "msg": str(e)}))
+        src, fps, tip = self._source_path, list(self._file_paths), (str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "")
+        run_in_background(lambda: run_dance_update_stream_op(self._emitter, src, fps, _DEST_PATH, robot_ip=tip), on_done=self._on_dispatched, on_error=lambda e: self._on_dispatched({"success": False, "msg": str(e)}))
 
     def _on_dispatched(self, res: Any) -> None:
         if self._closing: return

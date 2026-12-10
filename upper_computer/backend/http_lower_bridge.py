@@ -103,8 +103,8 @@ class HttpLowerBridge:
             return {"success": False, "ok": False, "msg": err_ip}
         return self.registry.save_fleet(robots, selected, sync_studio_db=True)
 
-    def set_robot_endpoint(self, target_id: str, robot_ip: str, port: Optional[int] = None) -> Dict[str, Any]:
-        return self.registry.upsert_endpoint(target_id, robot_ip, port, sync_studio_db=True)
+    def set_robot_endpoint(self, target_id: str, robot_ip: str, port: Optional[int] = None, auto_select: bool = False) -> Dict[str, Any]:
+        return self.registry.upsert_endpoint(target_id, robot_ip, port, sync_studio_db=True, auto_select=auto_select)
 
     def resolve_endpoint(
         self, target_id: str = "", explicit_ip: str = "", explicit_port: Optional[int] = None, allow_active_fallback: bool = True,
@@ -545,7 +545,7 @@ class HttpLowerBridge:
         samples = get_clock_sync_service().ensure_synced_multi(ep_list, force=bool(force)) if ep_list else {}
         return {"success": True, "ok": True, "robots": {k: v.to_dict() for k, v in samples.items()}}
 
-    def sync_robot_wifi_ip(self, robot_id: str = "", wifi_ip: str = "", port: Optional[int] = None) -> Dict[str, Any]:
+    def sync_robot_wifi_ip(self, robot_id: str = "", wifi_ip: str = "", port: Optional[int] = None, auto_select: bool = False) -> Dict[str, Any]:
         """将探测/配网得到的最新机载无线 IP 动态绑定至对应机器人并持久化。"""
         clean_ip = (wifi_ip or "").strip()
         if not clean_ip or clean_ip.startswith("127.") or is_wired_mgmt_ip(clean_ip):
@@ -563,7 +563,7 @@ class HttpLowerBridge:
                 pass
         if not rid or rid in ("ALL", "UNCONFIGURED"):
             rid = self._fleet_robots[0]["id"] if len(self._fleet_robots) == 1 else "A"
-        return self.set_robot_endpoint(rid, clean_ip, port)
+        return self.set_robot_endpoint(rid, clean_ip, port, auto_select=auto_select)
 
     @staticmethod
     def _is_usable_wifi_lan_ip(ip: str, iface_name: str = "") -> bool:
@@ -893,8 +893,15 @@ class HttpLowerBridge:
         c0_ip, c0_port = candidates[0]
         return c0_ip, c0_port, health_list[0]
 
-    def startup_check(self, robot_ip: str = "") -> Dict[str, Any]:
-        ip, use_port, health = self.find_online_http_endpoint(preferred_ip=robot_ip)
+    def startup_check(self, robot_ip: str = "", allow_fleet_fallback: bool = True) -> Dict[str, Any]:
+        clean_ip = (robot_ip or "").strip()
+        if not allow_fleet_fallback:
+            if not clean_ip:
+                return {"ok": False, "connected": False, "http_used": False, "host": "", "port": self.default_port}
+            use_port = int(self.registry.resolve_port_for_ip(clean_ip) or self.default_port)
+            ip, health = clean_ip, self.check_health(clean_ip, use_port)
+        else:
+            ip, use_port, health = self.find_online_http_endpoint(preferred_ip=clean_ip)
         if not ip or not health.get("online"):
             return {"ok": False, "connected": False, "http_used": bool(ip), "host": ip, "port": use_port}
         lic = self.get_license_status(ip)

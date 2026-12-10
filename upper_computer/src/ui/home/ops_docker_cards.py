@@ -47,9 +47,9 @@ class OpsProcessStatusCard(QFrame):
 
     logMessage = Signal(str, bool)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setProperty("homeCard", True); self._toast_mgr, self._closing, self._active_task = toast_mgr, False, None
+        self.setProperty("homeCard", True); self._toast_mgr, self._closing, self._active_task, self._target_ip_getter = toast_mgr, False, None, target_ip_getter
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(lambda tid, line, err: (self.logMessage.emit(line, err) if not self._closing and tid == self._active_task else None))
         self._emitter.taskFinished.connect(self._on_start_finished)
@@ -75,8 +75,11 @@ class OpsProcessStatusCard(QFrame):
         bg, fg = ("rgba(16,185,129,36)", "#34d399") if on else ("rgba(15,23,42,150)", "#94a3b8")
         lbl.setStyleSheet(f"background: {bg}; color: {fg}; border: 1px solid rgba(255,255,255,20); border-radius: 6px; padding: 5px 8px; font-size: 11px; font-weight: 600;")
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def check_process_status(self) -> None:
-        run_in_background(get_robot_process_status_op, on_done=self.apply_process_status)
+        tip = self._target_ip()
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=self.apply_process_status)
 
     def apply_process_status(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict) or not res.get("connected"):
@@ -95,8 +98,8 @@ class OpsProcessStatusCard(QFrame):
 
     def start_processes(self) -> None:
         self.btn_start.setEnabled(False); self.btn_start.setText("正在启动服务...")
-        self.logMessage.emit("正在启动机器人机载运控服务...", False)
-        run_in_background(lambda: start_robot_processes_op(self._emitter), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
+        self.logMessage.emit("正在启动机器人机载运控服务...", False); tip = self._target_ip()
+        run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
 
     def _on_start_dispatched(self, res: Any) -> None:
         if self._closing: return
@@ -112,8 +115,8 @@ class OpsProcessStatusCard(QFrame):
 
     def stop_processes(self) -> None:
         if QMessageBox.question(self, "停止服务确认", "确定要停止机器人机载运控服务吗？") != QMessageBox.StandardButton.Yes: return
-        self.logMessage.emit("正在停止机载运控进程...", False)
-        run_in_background(stop_robot_processes_op, on_done=lambda r: (self.logMessage.emit("机器人机载运控进程已停止。" if r.get("success") else f"停止失败: {r.get('msg')}", not r.get("success")), self._stop_refresh_timer.start(1000) if r.get("success") else None))
+        self.logMessage.emit("正在停止机载运控进程...", False); tip = self._target_ip()
+        run_in_background(lambda: stop_robot_processes_op(robot_ip=tip), on_done=lambda r: (self.logMessage.emit("机器人机载运控进程已停止。" if r.get("success") else f"停止失败: {r.get('msg')}", not r.get("success")), self._stop_refresh_timer.start(1000) if r.get("success") else None))
 
     def stop_timers(self) -> None: self._stop_refresh_timer.stop()
     def cleanup(self) -> None: self._closing = True; self.stop_timers()
@@ -124,9 +127,9 @@ class OpsDockerImageCard(QFrame):
 
     logMessage, refreshRequested, loadCompleted = Signal(str, bool), Signal(), Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setProperty("homeCard", True); self._toast_mgr, self._closing = toast_mgr, False
+        self.setProperty("homeCard", True); self._toast_mgr, self._closing, self._target_ip_getter = toast_mgr, False, target_ip_getter
         self.remote_tar_path, self._poll_fail_count, self._upload_poll_inflight = _DEFAULT_TAR, 0, False
         self._load_pct, self._active_load_task = 15.0, None
         self._emitter = QtTaskStreamEmitter(self)
@@ -171,7 +174,8 @@ class OpsDockerImageCard(QFrame):
         lp = self.local_tar_input.text().strip()
         if not lp: self._toast("请点击「浏览」选取镜像文件，或输入本机文件绝对路径", "warning"); return
         self._poll_fail_count = 0; self.upload_box.show(); self.btn_upload.setEnabled(False); self.btn_cancel.show()
-        run_in_background(lambda: upload_image_sftp_op(lp, self.remote_tar_path), on_done=self._on_upload_started, on_error=lambda e: self._on_upload_started({"success": False, "msg": str(e)}))
+        tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+        run_in_background(lambda: upload_image_sftp_op(lp, self.remote_tar_path, robot_ip=tip), on_done=self._on_upload_started, on_error=lambda e: self._on_upload_started({"success": False, "msg": str(e)}))
 
     def _on_upload_started(self, res: Any) -> None:
         if self._closing: return

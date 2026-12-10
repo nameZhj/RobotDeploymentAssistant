@@ -35,9 +35,10 @@ def _strip_redundant_top_dir(rel_path: str) -> str:
 
 def get_license_status_op(robot_ip: str = "") -> Dict[str, Any]:
     """Query onboard License authorization state over HTTP or SSH."""
-    if robot_ip or http_lower_bridge.active_robot_ip:
-        http_res = http_lower_bridge.get_license_status(robot_ip=robot_ip)
-        if http_res.get("connected"):
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip or http_lower_bridge.active_robot_ip:
+        http_res = http_lower_bridge.get_license_status(robot_ip=clean_ip)
+        if http_res.get("connected") or clean_ip:
             return http_res
     if not ssh_manager.is_connected():
         return {"connected": False, "has_license": False, "license_valid": False, "msg": "未连接至机器人", "license_data": {}}
@@ -46,9 +47,10 @@ def get_license_status_op(robot_ip: str = "") -> Dict[str, Any]:
 
 def get_machine_id_op(robot_ip: str = "") -> Dict[str, Any]:
     """Read 64-char onboard hardware machine ID over HTTP or SSH."""
-    if robot_ip or http_lower_bridge.active_robot_ip:
-        http_res = http_lower_bridge.get_machine_id(robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip or http_lower_bridge.active_robot_ip:
+        http_res = http_lower_bridge.get_machine_id(robot_ip=clean_ip)
+        if should_return_http_result(http_res) or (clean_ip and not (ssh_manager.is_connected() and ssh_manager.host == clean_ip)):
             return http_res
     return deployment_core.read_machine_id()
 
@@ -81,9 +83,10 @@ def deploy_license_op(content_str: str = "", file_path: str = "", robot_ip: str 
         text = Path(file_path).read_text(encoding="utf-8", errors="ignore")
     if not text.strip():
         return {"success": False, "msg": "License 内容为空"}
-    if robot_ip or http_lower_bridge.active_robot_ip:
-        http_res = http_lower_bridge.deploy_license(text, robot_ip=robot_ip)
-        if should_return_http_result(http_res):
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip or http_lower_bridge.active_robot_ip:
+        http_res = http_lower_bridge.deploy_license(text, robot_ip=clean_ip)
+        if should_return_http_result(http_res) or (clean_ip and not (ssh_manager.is_connected() and ssh_manager.host == clean_ip)):
             return http_res
     return license_service.deploy_license_to_robot(text)
 
@@ -133,6 +136,7 @@ def run_dance_update_stream_op(
     source_path: str = "",
     file_paths: Optional[Iterable[str]] = None,
     dest_path: str = "/secure/config_vsis",
+    robot_ip: str = "",
 ) -> Dict[str, Any]:
     """Package and deploy dance update via HTTP/SSH stream, cleaning temporary archives in finally."""
     temp_zip = package_dance_source(source_path=source_path, file_paths=file_paths)
@@ -140,20 +144,22 @@ def run_dance_update_stream_op(
         return {"success": False, "msg": "未检测到上传的动作压缩包或动作文件夹，请选择文件后重试"}
 
     temp_root = str(get_paths().http_uploads_dir)
+    target_ip = (robot_ip or "").strip()
 
     def _worker(cb: Any) -> bool:
         try:
-            if http_lower_bridge.active_robot_ip:
-                cb(f"[HTTP STEP 1/2] 通过 Wi-Fi HTTP 上传并解压动作包 [{os.path.basename(temp_zip)}] ...\n", False)
-                http_dp = http_lower_bridge.deploy_dance_zip(temp_zip)
+            use_ip = target_ip or http_lower_bridge.active_robot_ip
+            if use_ip:
+                cb(f"[HTTP STEP 1/2] 通过 HTTP 上传并解压动作包至 {use_ip} [{os.path.basename(temp_zip)}] ...\n", False)
+                http_dp = http_lower_bridge.deploy_dance_zip(temp_zip, robot_ip=use_ip)
                 if http_dp.get("ok"):
                     cb(f"[HTTP STEP 2/2] {http_dp.get('msg', '动作包已部署')}，正在通过 HTTP 重启机载进程...\n", False)
-                    http_lower_bridge.control_processes("restart")
-                    cb("[SUCCESS] 舞蹈动作包已通过 Wi-Fi HTTP 部署完成！\n", False)
+                    http_lower_bridge.control_processes("restart", robot_ip=use_ip)
+                    cb("[SUCCESS] 舞蹈动作包已通过 HTTP 部署完成！\n", False)
                     return True
-                cb(f"[WARN] Wi-Fi HTTP 部署失败 ({http_dp.get('msg')})，尝试回退检查...\n", True)
-            if not ssh_manager.is_connected():
-                cb("[ERROR] 未绑定无线 Wi-Fi HTTP 目标 IP 且未连接 SSH！\n", True)
+                cb(f"[WARN] HTTP 部署失败 ({http_dp.get('msg')})，尝试回退检查...\n", True)
+            if not (ssh_manager.is_connected() and (not target_ip or ssh_manager.host == target_ip)):
+                cb(f"[ERROR] 单机目标 [{target_ip or '未选择'}] HTTP 不可达且无匹配 SSH 连接！\n", True)
                 return False
             cb(f"[STEP 1/2] 开始导入舞蹈动作包 [{os.path.basename(temp_zip)}] ...\n", False)
             ok_zip, msg_zip = dance_updater.deploy_zip_package(temp_zip, cb, dest_path=dest_path)
@@ -190,14 +196,15 @@ def fetch_logs_op(
 ) -> Dict[str, Any]:
     """Fetch onboard logs and diagnostic rules via HTTP first with SSH fallback."""
     clean_container = str(container_name or "").strip() or "vsis_g1"
-    if robot_ip or http_lower_bridge.active_robot_ip:
+    clean_ip = (robot_ip or "").strip()
+    if clean_ip or http_lower_bridge.active_robot_ip:
         http_res = http_lower_bridge.fetch_logs(
             log_type=log_type,
             lines=int(lines),
             container=clean_container,
-            robot_ip=robot_ip,
+            robot_ip=clean_ip,
         )
-        if should_return_http_result(http_res):
+        if should_return_http_result(http_res) or (clean_ip and not (ssh_manager.is_connected() and ssh_manager.host == clean_ip)):
             if not http_res.get("ok") and not http_res.get("raw_text"):
                 http_res["raw_text"] = http_res.get("msg") or "拉取日志失败"
             return http_res

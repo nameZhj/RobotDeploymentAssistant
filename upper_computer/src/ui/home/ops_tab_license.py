@@ -70,9 +70,9 @@ class OpsTabLicense(QWidget):
 
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._embedded = toast_mgr, False, embedded
+        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter = toast_mgr, False, embedded, target_ip_getter
         self._machine_id, self._license_content, self._active_task = "", "", None
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_proc_line)
@@ -141,9 +141,12 @@ class OpsTabLicense(QWidget):
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def fetch_machine_id(self) -> None:
         self.lbl_machine_id.setText("正在读取硬件机器码...")
-        run_in_background(get_machine_id_op, on_done=self._on_machine_id_done, on_error=lambda e: self._on_machine_id_done({"success": False, "msg": str(e)}))
+        tip = self._target_ip()
+        run_in_background(lambda: get_machine_id_op(robot_ip=tip), on_done=self._on_machine_id_done, on_error=lambda e: self._on_machine_id_done({"success": False, "msg": str(e)}))
 
     def _on_machine_id_done(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -198,7 +201,8 @@ class OpsTabLicense(QWidget):
         if not self._license_content.strip(): self._toast("请先选择或拖入 license.json 文件", "warning"); return
         self.btn_deploy.setEnabled(False); self.btn_deploy.setText("正在部署 License...")
         self._toast("正在写入 License 并校验授权...", "info")
-        run_in_background(lambda: deploy_license_op(self._license_content), on_done=self._on_deploy_done, on_error=lambda e: self._on_deploy_done({"success": False, "msg": str(e)}))
+        tip = self._target_ip()
+        run_in_background(lambda: deploy_license_op(self._license_content, robot_ip=tip), on_done=self._on_deploy_done, on_error=lambda e: self._on_deploy_done({"success": False, "msg": str(e)}))
 
     def _on_deploy_done(self, res: Any) -> None:
         if self._closing: return
@@ -210,7 +214,8 @@ class OpsTabLicense(QWidget):
             self._toast("License 部署成功，正在检查并启动机载服务...", "success"); self.licenseDeployed.emit()
             self.result_view.setHtml(f"<div style='background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:8px;padding:12px;'><div style='color:#34d399;font-weight:700;'>授权与生效校验成功</div><div style='color:#a7f3d0;margin-top:4px;'>{msg}</div>" + (f"<pre style='color:#a7f3d0;'>{snip}</pre>" if snip else "") + "</div>")
             self.proc_box.show(); self.lbl_proc_title.setText("正在启动机载服务..."); self.lbl_proc_desc.setText("正在启动运控服务，请稍候...")
-            run_in_background(lambda: start_robot_processes_op(self._emitter), on_done=self._on_proc_started, on_error=lambda _e: self._refresh_proc_badges(False))
+            tip = self._target_ip()
+            run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=self._on_proc_started, on_error=lambda _e: self._refresh_proc_badges(False))
         else:
             self._toast(f"机器端校验失败: {msg}", "error"); self.proc_box.hide()
             self.result_view.setHtml(f"<div style='background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:8px;padding:12px;'><div style='color:#f87171;font-weight:700;'>校验失败: {msg}</div>" + (f"<pre style='color:#fca5a5;'>{snip}</pre>" if snip else "") + "</div>")
@@ -231,7 +236,8 @@ class OpsTabLicense(QWidget):
         self._active_task = None; self._refresh_proc_badges(ok)
 
     def _refresh_proc_badges(self, ok: bool) -> None:
-        run_in_background(get_robot_process_status_op, on_done=lambda st: self._apply_proc_badges(st, ok))
+        tip = self._target_ip()
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=lambda st: self._apply_proc_badges(st, ok))
 
     def _apply_proc_badges(self, st: Any, ok: bool) -> None:
         if self._closing or not isinstance(st, dict): return

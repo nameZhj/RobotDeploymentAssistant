@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
@@ -24,9 +24,9 @@ class OpsTabImage(QWidget):
     danceUpdated = Signal()
     statusChanged = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._closing, self._target_ip_getter = toast_mgr, False, target_ip_getter
         self._active_env_task: Optional[str] = None
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_env_line)
@@ -39,13 +39,13 @@ class OpsTabImage(QWidget):
         grid = QHBoxLayout(); grid.setSpacing(12)
 
         left_col = QWidget(self); ll = QVBoxLayout(left_col); ll.setContentsMargins(0, 0, 0, 0); ll.setSpacing(10)
-        self.dance_card = OpsDanceHotUpdateCard(toast_mgr=toast_mgr, parent=left_col)
-        self.proc_card = OpsProcessStatusCard(toast_mgr=toast_mgr, parent=left_col)
+        self.dance_card = OpsDanceHotUpdateCard(toast_mgr=toast_mgr, target_ip_getter=target_ip_getter, parent=left_col)
+        self.proc_card = OpsProcessStatusCard(toast_mgr=toast_mgr, target_ip_getter=target_ip_getter, parent=left_col)
         ll.addWidget(self.dance_card); ll.addWidget(self.proc_card); ll.addStretch(1)
 
         right_col = QWidget(self); rl = QVBoxLayout(right_col); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(10)
-        self.image_card = OpsDockerImageCard(toast_mgr=toast_mgr, parent=right_col)
-        self.container_card = OpsContainerIdCard(toast_mgr=toast_mgr, parent=right_col)
+        self.image_card = OpsDockerImageCard(toast_mgr=toast_mgr, target_ip_getter=target_ip_getter, parent=right_col)
+        self.container_card = OpsContainerIdCard(toast_mgr=toast_mgr, target_ip_getter=target_ip_getter, parent=right_col)
         rl.addWidget(self.image_card); rl.addWidget(self.container_card); rl.addStretch(1)
 
         grid.addWidget(left_col, 1); grid.addWidget(right_col, 1)
@@ -81,8 +81,11 @@ class OpsTabImage(QWidget):
         else: lvl = "info"
         self.console_strip.append_line(f"[{ts}] {text}", lvl)
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def load_images(self) -> None:
-        run_in_background(list_images_op, on_done=self._on_images_loaded)
+        tip = self._target_ip()
+        run_in_background(lambda: list_images_op(robot_ip=tip), on_done=self._on_images_loaded)
 
     def _on_images_loaded(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -91,7 +94,8 @@ class OpsTabImage(QWidget):
         self.container_card.set_images_and_containers(imgs, containers)
 
     def check_container_status(self) -> None:
-        run_in_background(get_container_status_op, on_done=self.container_card.apply_container_status)
+        tip = self._target_ip()
+        run_in_background(lambda: get_container_status_op(robot_ip=tip), on_done=self.container_card.apply_container_status)
 
     def check_process_status(self) -> None:
         self.proc_card.check_process_status()
@@ -103,7 +107,7 @@ class OpsTabImage(QWidget):
     def check_and_fix_environment(self) -> None:
         self.append_log("正在检测机器人运行环境...", False)
         self._toast("正在检测机器人运行环境...", "info")
-        self._active_env_task = run_check_robot_env_stream_op(self._emitter)
+        self._active_env_task = run_check_robot_env_stream_op(self._emitter, robot_ip=self._target_ip())
 
     def _on_env_line(self, tid: str, line: str, is_err: bool) -> None:
         if not self._closing and tid == self._active_env_task: self.append_log(line, is_err)

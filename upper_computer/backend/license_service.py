@@ -211,7 +211,7 @@ class LicenseService:
             "license_machine_id": lic_mid,
             "robot_id": robot_id,
             "license_data": parsed_license,
-            "msg": "已完成部署且 License 验证通过，直接进入群控运行模式" if not first_time else "检测到未授权或未部署完成，需进入一键部署向导"
+            "msg": "已完成部署且 License 验证通过，直接进入群控运行模式" if not first_time else "检测到未授权或未部署完成，可点击右上角「一键部署向导」进行部署"
         }
 
     def deploy_license_to_robot(self, license_json_str: str) -> Dict[str, Any]:

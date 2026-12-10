@@ -1,10 +1,10 @@
 # @file: src/ui/home/wizard_step2_precheck.py
-# @brief: Deployment Wizard Step 2 environment precheck grid with 900ms auto-advance and FixStreamModal repair hook.
+# @brief: Deployment Wizard environment precheck grid with auto-advance to Step 2 and FixStreamModal repair hook.
 # @exports: WizardStep2Precheck
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from src.services.home_conn_ops import get_status_snapshot_op
+from backend.ssh_client import ssh_manager
+from src.services.home_conn_ops import get_single_robot_status_op
 from src.services.home_deploy_ops import run_fix_docker_stream_op, run_fix_lora_stream_op, run_precheck_op
 from src.services.home_task_stream import QtTaskStreamEmitter
 from src.ui.common.async_task import run_in_background
@@ -42,9 +43,11 @@ class WizardStep2Precheck(QWidget):
     nextRequested = Signal()
     advanceToStepRequested = Signal(int, bool)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
+        self._embedded = embedded
+        self._precheck_gen = 0
         self._fix_modal: Optional[FixStreamModal] = None
         self._emitter = QtTaskStreamEmitter(self)
         self._active_task_id: Optional[str] = None
@@ -52,12 +55,12 @@ class WizardStep2Precheck(QWidget):
 
         root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(12)
         card = QFrame(self); card.setProperty("homeCard", True)
-        cl = QVBoxLayout(card); cl.setContentsMargins(16, 14, 16, 14); cl.setSpacing(10)
+        cl = QVBoxLayout(card); cl.setContentsMargins(16, 12, 16, 12); cl.setSpacing(8)
 
         hdr = QHBoxLayout()
         title = QLabel("环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
         self.btn_recheck = QPushButton("重新检测", card); self.btn_recheck.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_recheck.clicked.connect(lambda: self.run_precheck(False))
+        self.btn_recheck.clicked.connect(lambda: self.run_precheck(True))
         hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_recheck)
         cl.addLayout(hdr)
 
@@ -65,55 +68,63 @@ class WizardStep2Precheck(QWidget):
         scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
         self._grid_host = QWidget(scroll)
         self._grid = QGridLayout(self._grid_host); self._grid.setContentsMargins(0, 0, 0, 0); self._grid.setSpacing(10)
-        self._grid.addWidget(QLabel("正在检测环境指标...", self._grid_host), 0, 0)
+        self.reset_idle_hint()
         scroll.setWidget(self._grid_host)
         cl.addWidget(scroll, 1)
         root.addWidget(card, 1)
 
-        footer = QHBoxLayout()
-        btn_prev = QPushButton("上一步", self); btn_prev.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_prev.clicked.connect(self.prevRequested.emit)
-        btn_next = QPushButton("下一步：镜像与自启配置", self); btn_next.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn_next.setProperty("homeBtn", "primary"); btn_next.clicked.connect(self.nextRequested.emit)
-        footer.addWidget(btn_prev); footer.addStretch(1); footer.addWidget(btn_next)
-        root.addLayout(footer)
+        if not embedded:
+            footer = QHBoxLayout()
+            btn_prev = QPushButton("上一步", self); btn_prev.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_prev.clicked.connect(self.prevRequested.emit)
+            btn_next = QPushButton("下一步：镜像与自启配置", self); btn_next.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn_next.setProperty("homeBtn", "primary"); btn_next.clicked.connect(self.nextRequested.emit)
+            footer.addWidget(btn_prev); footer.addStretch(1); footer.addWidget(btn_next)
+            root.addLayout(footer)
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None:
             self._toast_mgr.show_toast(msg, kind)
 
+    def reset_idle_hint(self) -> None:
+        self._precheck_gen += 1
+        _clear_grid(self._grid)
+        hint = "连接机器人后将自动执行环境预检" if self._embedded else "正在检测环境指标..."
+        lbl = QLabel(hint, self._grid_host)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
+        self._grid.addWidget(lbl, 0, 0, 1, 2)
+
     def on_enter(self, auto_trigger: bool = True) -> None:
         self.run_precheck(auto_advance=auto_trigger)
 
-    def run_precheck(self, auto_advance: bool = True) -> None:
+    def run_precheck(self, auto_advance: bool = True, robot_ip: str = "") -> None:
+        self._precheck_gen += 1
+        gen = self._precheck_gen
         _clear_grid(self._grid)
         lbl = QLabel("正在检测环境指标，请稍候...", self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
+        tip = (robot_ip or "").strip() or (str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "")
         run_in_background(
-            lambda: self._fetch_precheck_bundle(auto_advance),
+            lambda: self._fetch_precheck_bundle(tip),
             busy_widgets=[self.btn_recheck],
-            on_done=lambda bundle: self._on_bundle_ready(bundle, auto_advance),
-            on_error=lambda err: self._show_precheck_err(f"预检异常: {err}"),
+            on_done=lambda bundle, g=gen: self._on_bundle_ready(bundle, auto_advance, g),
+            on_error=lambda err, g=gen: self._show_precheck_err(f"预检异常: {err}", g),
         )
 
     @staticmethod
-    def _fetch_precheck_bundle(auto_advance: bool) -> Dict[str, Any]:
-        st = get_status_snapshot_op()
-        net_conn = bool(st.get("connected") or st.get("ssh_connected"))
-        if auto_advance and net_conn:
-            return {"skip_to_step3": True, "net_connected": True}
-        return {"skip_to_step3": False, "net_connected": net_conn, "precheck": run_precheck_op()}
+    def _fetch_precheck_bundle(robot_ip: str) -> Dict[str, Any]:
+        st = get_single_robot_status_op(robot_ip)
+        net_conn = bool(st.get("connected") or st.get("ssh_connected") or (ssh_manager.is_connected() and ssh_manager.host == robot_ip))
+        return {"net_connected": net_conn, "precheck": run_precheck_op(robot_ip=robot_ip)}
 
-    def _on_bundle_ready(self, bundle: Any, auto_advance: bool) -> None:
-        if self._closing or not isinstance(bundle, dict):
+    def _on_bundle_ready(self, bundle: Any, auto_advance: bool, gen: int) -> None:
+        if self._closing or gen != self._precheck_gen or not isinstance(bundle, dict):
             return
-        if bundle.get("skip_to_step3"):
-            self._toast("上位机与下位机网络已联通，跳过 LoRa 预检并进入下一步", "success")
-            return self.advanceToStepRequested.emit(3, True)
         self.render_precheck_result(bundle.get("precheck"), bool(bundle.get("net_connected")), auto_advance)
 
-    def _show_precheck_err(self, msg: str) -> None:
-        if self._closing:
+    def _show_precheck_err(self, msg: str, gen: int = 0) -> None:
+        if self._closing or (gen and gen != self._precheck_gen):
             return
         _clear_grid(self._grid)
         lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
@@ -137,8 +148,8 @@ class WizardStep2Precheck(QWidget):
             col_idx += 1
         if data.get("all_passed"):
             if auto_advance:
-                self._toast("运行环境预检通过，进入镜像与自启配置...", "success")
-                QTimer.singleShot(900, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+                self._toast("运行环境预检通过，自动进入镜像与自启配置...", "success")
+                QTimer.singleShot(800, lambda: (None if self._closing else self.advanceToStepRequested.emit(2, True)))
         else:
             self._toast("检测到部分环境指标异常，请处理后继续", "warning")
 

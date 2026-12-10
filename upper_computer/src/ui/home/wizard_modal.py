@@ -1,5 +1,5 @@
 # @file: src/ui/home/wizard_modal.py
-# @brief: 5-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..5 stack.
+# @brief: 4-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..4 stack.
 # @exports: WIZARD_STEPS, DeploymentWizardModal
 
 from __future__ import annotations
@@ -12,26 +12,25 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from src.services.home_conn_ops import get_status_snapshot_op, run_startup_check_op
+from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP, get_default_http_port
+from src.services.home_conn_ops import run_startup_check_op
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
-from src.ui.home.wizard_step1_connect import WizardStep1Connect
-from src.ui.home.wizard_step2_precheck import WizardStep2Precheck
+from src.ui.home.wizard_step1_merged import WizardStep1ConnectPrecheck
 from src.ui.home.wizard_step3_image import WizardStep3Image
 from src.ui.home.wizard_step4_license import WizardStep4License
 from src.ui.home.wizard_step5_ready import WizardStep5Ready
 
 WIZARD_STEPS: Tuple[Tuple[int, str], ...] = (
-    (1, "连接与发现"),
-    (2, "环境预检"),
-    (3, "镜像与自启配置"),
-    (4, "机器码与License"),
-    (5, "部署就绪"),
+    (1, "连接与环境预检"),
+    (2, "镜像与自启配置"),
+    (3, "机器码与License"),
+    (4, "部署就绪"),
 )
 
 
 class DeploymentWizardModal(QDialog):
-    """5-step automated deployment wizard modal mirroring #wizard-modal."""
+    """4-step automated deployment wizard modal with merged Connect+Precheck Step 1."""
 
     statusChanged = Signal()
     licenseDeployed = Signal()
@@ -42,9 +41,17 @@ class DeploymentWizardModal(QDialog):
         self._toast_mgr, self._closing = toast_mgr, False
         self.current_step = 1
         self.total_steps = len(WIZARD_STEPS)
+        self._target_host = WIRED_DEFAULT_ROBOT_IP
+        self._target_port = get_default_http_port()
 
         self.setObjectName("WizardModal")
         self.setWindowTitle("VSISLAB 机器人自动化部署向导")
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         self.setModal(True)
         self.setMaximumWidth(1200)
         self.setMinimumSize(860, 620)
@@ -58,16 +65,9 @@ class DeploymentWizardModal(QDialog):
         hdr = QHBoxLayout()
         title = QLabel("VSISLAB 机器人自动化部署向导", self)
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb;")
-        btn_close = QPushButton("✕", self)
-        btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn_close.setFixedSize(30, 30)
-        btn_close.setToolTip("关闭向导 (右上角随时可重新唤起)")
-        btn_close.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #9ca3af; font-size: 15px; border-radius: 6px; padding: 0; }"
-            "QPushButton:hover { background: rgba(255,255,255,24); color: #ffffff; }"
-        )
-        btn_close.clicked.connect(self.close_modal)
-        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(btn_close)
+        self.target_badge = QLabel(f"部署目标(单控): {self._target_host}:{self._target_port}", self)
+        self.target_badge.setStyleSheet("background: rgba(56,189,248,28); color: #38bdf8; border: 1px solid rgba(56,189,248,95); border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 600;")
+        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.target_badge)
         root.addLayout(hdr)
 
         self.ready_banner = QFrame(self)
@@ -96,28 +96,24 @@ class DeploymentWizardModal(QDialog):
         root.addLayout(steps_row)
 
         self.stack = QStackedWidget(self)
-        self.step1_page = WizardStep1Connect(toast_mgr=toast_mgr, parent=self.stack)
-        self.step2_page = WizardStep2Precheck(toast_mgr=toast_mgr, parent=self.stack)
-        self.step3_page = WizardStep3Image(toast_mgr=toast_mgr, parent=self.stack)
-        self.step4_page = WizardStep4License(toast_mgr=toast_mgr, parent=self.stack)
+        self.step1_page = WizardStep1ConnectPrecheck(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
+        self.step3_page = WizardStep3Image(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
+        self.step4_page = WizardStep4License(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
         self.step5_page = WizardStep5Ready(parent=self.stack)
         self._step_pages: Dict[int, QWidget] = {
             1: self.step1_page,
-            2: self.step2_page,
-            3: self.step3_page,
-            4: self.step4_page,
-            5: self.step5_page,
+            2: self.step3_page,
+            3: self.step4_page,
+            4: self.step5_page,
         }
-        for step_num in range(1, 6):
+        for step_num in range(1, 5):
             self.stack.addWidget(self._step_pages[step_num])
         root.addWidget(self.stack, 1)
 
         self.step1_page.nextRequested.connect(self.next_step)
         self.step1_page.advanceToStepRequested.connect(self.go_to_step)
+        self.step1_page.targetConnected.connect(self.set_target_endpoint)
         self.step1_page.statusChanged.connect(self.statusChanged.emit)
-        self.step2_page.prevRequested.connect(self.prev_step)
-        self.step2_page.nextRequested.connect(self.next_step)
-        self.step2_page.advanceToStepRequested.connect(self.go_to_step)
         self.step3_page.prevRequested.connect(self.prev_step)
         self.step3_page.nextRequested.connect(self.next_step)
         self.step3_page.statusChanged.connect(self.statusChanged.emit)
@@ -162,16 +158,26 @@ class DeploymentWizardModal(QDialog):
                 )
             btn.setStyleSheet(css)
 
+    def current_target_host(self) -> str:
+        return self._target_host
+
+    def set_target_endpoint(self, host: str, port: int = 8090) -> None:
+        self._target_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
+        self._target_port = int(port or get_default_http_port())
+        self.target_badge.setText(f"部署目标(单控): {self._target_host}:{self._target_port}")
+
     def open_modal(self, step: int = 1, check_ready: bool = True) -> None:
         if (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             self.resize(min(1140, int(geo.width() * 0.92)), min(760, int(geo.height() * 0.92)))
         self._closing = False
+        self.ready_banner.setVisible(False)
+        self.set_target_endpoint(WIRED_DEFAULT_ROBOT_IP, get_default_http_port())
         for page in self._step_pages.values():
             if hasattr(page, "_closing"):
                 page._closing = False
         self.show(); self.raise_(); self.activateWindow()
-        self.go_to_step(step, auto_trigger=True)
+        self.go_to_step(max(1, min(self.total_steps, int(step or 1))), auto_trigger=True)
         if check_ready:
             self.check_already_deployed_banner()
 
@@ -185,7 +191,7 @@ class DeploymentWizardModal(QDialog):
     def go_to_step(self, step: int, auto_trigger: bool = True) -> None:
         if step < 1 or step > self.total_steps or self._closing:
             return
-        if self.current_step == 3 and step != 3:
+        if self.current_step == 2 and step != 2:
             self.step3_page.stop_timers()
         self.current_step = step
         self._update_step_styles()
@@ -196,21 +202,15 @@ class DeploymentWizardModal(QDialog):
                 enter(auto_trigger)
 
     def next_step(self) -> None:
-        if self.current_step == 1:
-            run_in_background(
-                get_status_snapshot_op,
-                on_done=lambda st: (None if self._closing else self.go_to_step(3 if (isinstance(st, dict) and (st.get("connected") or st.get("ssh_connected"))) else 2, True)),
-                on_error=lambda _e: (None if self._closing else self.go_to_step(2, True)),
-            )
-            return
         self.go_to_step(self.current_step + 1, True)
 
     def prev_step(self) -> None:
         self.go_to_step(self.current_step - 1, False)
 
     def check_already_deployed_banner(self) -> None:
+        host = self._target_host
         run_in_background(
-            run_startup_check_op,
+            lambda: run_startup_check_op(robot_ip=host, allow_fleet_fallback=False),
             on_done=lambda res: (None if self._closing else self.apply_ready_banner(res)),
             on_error=lambda _e: (None if self._closing else self.ready_banner.setVisible(False)),
         )

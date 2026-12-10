@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from backend.ssh_client import ssh_manager
-from src.services.home_conn_ops import connect_robot_op, get_status_snapshot_op
+from src.services.home_conn_ops import connect_robot_op, get_single_robot_status_op
 from src.services.home_wifi_ops import (
     auto_connect_op, configure_nic_static_op, list_interfaces_op, restore_nic_dhcp_op, scan_network_op,
 )
@@ -49,10 +49,11 @@ class WizardStep1Connect(QWidget):
     """Step 1 pane mirroring #wizard-step-1 in wizard_modal.html."""
 
     nextRequested, advanceToStepRequested, statusChanged = Signal(), Signal(int, bool), Signal()
+    targetConnected = Signal(str, int)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
         self._cached_nics: List[Dict[str, Any]] = []
         root = QHBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(14)
 
@@ -77,7 +78,9 @@ class WizardStep1Connect(QWidget):
         self.pass_input = _mk_edit(left, "", "SSH 密码", pw=True); ll.addWidget(self.pass_input); ll.addStretch(1)
         lb = QHBoxLayout(); lb.setSpacing(10)
         self._btn_connect = _mk_btn(left, "连接机器人", self.connect_manual, home_btn="primary")
-        lb.addWidget(self._btn_connect, 1); lb.addWidget(_mk_btn(left, "下一步", self.nextRequested.emit)); ll.addLayout(lb)
+        lb.addWidget(self._btn_connect, 1)
+        if not embedded: lb.addWidget(_mk_btn(left, "下一步", self.nextRequested.emit))
+        ll.addLayout(lb)
 
         right = QFrame(self); right.setProperty("homeCard", True)
         rl = QVBoxLayout(right); rl.setContentsMargins(16, 14, 16, 14); rl.setSpacing(10)
@@ -113,7 +116,8 @@ class WizardStep1Connect(QWidget):
         self._btn_scan = _mk_btn(right, "全网扫描", self.run_network_scan, home_btn="primary", css="padding: 3px 10px; font-size: 12px;")
         sh.addWidget(self._btn_scan); rl.addLayout(sh)
 
-        scroll = QScrollArea(right); scroll.setWidgetResizable(True); scroll.setMinimumHeight(92); scroll.setMaximumHeight(130)
+        scroll = QScrollArea(right); scroll.setWidgetResizable(True)
+        scroll.setMinimumHeight(76 if embedded else 92); scroll.setMaximumHeight(105 if embedded else 130)
         scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
         self._scan_host = QWidget(scroll)
         self._scan_lay = QVBoxLayout(self._scan_host); self._scan_lay.setContentsMargins(0, 0, 0, 0); self._scan_lay.setSpacing(6)
@@ -125,25 +129,37 @@ class WizardStep1Connect(QWidget):
         if self._toast_mgr is not None:
             self._toast_mgr.show_toast(msg, kind)
 
+    def _current_host(self) -> str:
+        raw = self.host_input.text().strip()
+        if raw:
+            return raw
+        return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "192.168.123.164"
+
     def on_enter(self, auto_trigger: bool = True) -> None:
         self.refresh_interfaces()
         if auto_trigger:
-            run_in_background(get_status_snapshot_op, on_done=self._on_auto_status)
+            host, port = self._current_host(), int(self.port_spin.value())
+            run_in_background(lambda: get_single_robot_status_op(host, port), on_done=self._on_auto_status)
 
     def _on_auto_status(self, st: Any) -> None:
         if self._closing:
             return
         if isinstance(st, dict) and (st.get("connected") or st.get("ssh_connected")):
-            ep = f"{st.get('host') or '192.168.123.164'}:{st.get('port') or 8090}"
-            self._toast(f"网络已联通 ({ep})，直接进入镜像与自启配置", "success")
-            return QTimer.singleShot(400, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
-        run_in_background(lambda: auto_connect_op(force_nic=False), on_done=self._on_auto_probe_done)
+            ep_host = str(st.get("host") or self._current_host())
+            ep_port = int(st.get("port") or 8090)
+            self.targetConnected.emit(ep_host, ep_port)
+            self._toast(f"单机网络已联通 ({ep_host}:{ep_port})，正在自动执行环境预检...", "success")
+            return
+        host = self._current_host()
+        run_in_background(lambda: auto_connect_op(force_nic=False, update_global_active=False, preferred_host=host), on_done=self._on_auto_probe_done)
 
     def _on_auto_probe_done(self, res: Any) -> None:
         if not self._closing and isinstance(res, dict) and res.get("connected"):
-            self._toast(res.get("msg") or "已自动连接机器人，进入镜像与自启配置", "success")
+            tip = str(res.get("target_ip") or self._current_host())
+            if tip: self.host_input.setText(tip)
+            self.targetConnected.emit(tip, int(res.get("port") or 8090))
+            self._toast(res.get("msg") or "已自动连接机器人，正在自动执行环境预检...", "success")
             self.statusChanged.emit()
-            QTimer.singleShot(400, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
 
     def connect_manual(self) -> None:
         host, port = self.host_input.text().strip(), int(self.port_spin.value())
@@ -151,10 +167,19 @@ class WizardStep1Connect(QWidget):
         if user and pwd:
             ssh_manager.set_credentials(host=host, port=port, username=user, password=pwd)
         run_in_background(
-            lambda: connect_robot_op(host=host, port=port), busy_widgets=[self._btn_connect],
-            on_done=lambda r: (None if (self._closing or not isinstance(r, dict)) else (self._toast(r.get("msg") or ("连接成功" if r.get("success") else "连接失败"), "success" if r.get("success") else "error"), self.statusChanged.emit())),
+            lambda: connect_robot_op(host=host, port=port, update_global_active=False), busy_widgets=[self._btn_connect],
+            on_done=lambda r: self._on_manual_conn_done(host, r),
             on_error=lambda e: self._toast(f"连接异常: {e}", "error"),
         )
+
+    def _on_manual_conn_done(self, host: str, r: Any) -> None:
+        if self._closing or not isinstance(r, dict):
+            return
+        ok = bool(r.get("success"))
+        if ok:
+            self.targetConnected.emit(str(r.get("host") or host), int(r.get("port") or 8090))
+        self._toast(r.get("msg") or ("连接成功，正在自动执行环境预检..." if ok else "连接失败"), "success" if ok else "error")
+        self.statusChanged.emit()
 
     def refresh_interfaces(self) -> None:
         run_in_background(list_interfaces_op, on_done=self._on_nics_loaded)
@@ -223,7 +248,7 @@ class WizardStep1Connect(QWidget):
         if nic_name or (target_ip and target_ip != "192.168.123.164"):
             self._toast("提示：自动连接由后端自动探测网卡与目标 IP，手动指定的网卡/IP 不参与本次连接", "warning")
         run_in_background(
-            lambda: auto_connect_op(force_nic=True), busy_widgets=[self._btn_auto],
+            lambda: auto_connect_op(force_nic=True, update_global_active=False, preferred_host=target_ip), busy_widgets=[self._btn_auto],
             button_labels={self._btn_auto: "正在配置网卡并探测连接..."},
             on_done=self._on_one_click_done, on_error=lambda e: self._toast(f"一键直连异常: {e}", "error"),
         )
@@ -233,8 +258,10 @@ class WizardStep1Connect(QWidget):
             return
         self.refresh_interfaces()
         if isinstance(res, dict) and res.get("connected"):
-            self._toast(res.get("msg") or "成功连接至机器人", "success"); self.statusChanged.emit()
-            QTimer.singleShot(500, lambda: (None if self._closing else self.advanceToStepRequested.emit(3, True)))
+            tip = str(res.get("target_ip") or self._current_host())
+            if tip: self.host_input.setText(tip)
+            self.targetConnected.emit(tip, int(res.get("port") or 8090))
+            self._toast(res.get("msg") or "成功连接至机器人，正在自动执行环境预检...", "success"); self.statusChanged.emit()
         else:
             msg = str(res.get("msg") or "") if isinstance(res, dict) else ""
             self._toast(msg or "未能探测到在线机器人，请检查网线连接与机器人电源", "error" if ("管理员" in msg or "权限" in msg) else "warning")

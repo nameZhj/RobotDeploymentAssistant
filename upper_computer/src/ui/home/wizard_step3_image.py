@@ -63,9 +63,9 @@ class WizardStep3Image(QWidget):
 
     prevRequested, nextRequested, statusChanged = Signal(), Signal(), Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
         self._selected_local_path, self._active_load_task = "", None
         self._upload_poll_inflight, self._load_triggered_on_done, self._load_pct = False, False, 0.0
 
@@ -160,10 +160,13 @@ class WizardStep3Image(QWidget):
     def cleanup(self) -> None:
         self._closing = True; self.stop_timers()
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def auto_check_step3(self) -> None:
         self._set_banner("#38bdf8", "rgba(56,189,248,25)", "#bae6fd", "正在核对板载镜像与 vsis_dancer 容器状态...")
-        run_in_background(list_images_op, on_done=self._on_images_listed)
-        run_in_background(get_container_status_op, on_done=self._on_container_checked)
+        tip = self._target_ip()
+        run_in_background(lambda: list_images_op(robot_ip=tip), on_done=self._on_images_listed)
+        run_in_background(lambda: get_container_status_op(robot_ip=tip), on_done=self._on_container_checked)
 
     def _on_images_listed(self, res: Any) -> None:
         if not self._closing and isinstance(res, dict):
@@ -180,7 +183,8 @@ class WizardStep3Image(QWidget):
         else:
             self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "未检测到运行中的 vsis_dancer 容器，正在尝试自动拉起；如未导入请先在下方导入镜像。")
             self._append_log("未检测到运行中容器，正在后台核对并尝试拉起容器...")
-            run_in_background(ensure_autostart_and_start_op, on_done=self._on_autostart_healed)
+            tip = self._target_ip()
+            run_in_background(lambda: ensure_autostart_and_start_op(robot_ip=tip), on_done=self._on_autostart_healed)
 
     def _on_autostart_healed(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -199,8 +203,8 @@ class WizardStep3Image(QWidget):
         if not self._selected_local_path: self._toast("请先选择镜像文件", "warning"); return
         self._load_triggered_on_done = False; self.btn_start_upload.setEnabled(False); self.btn_cancel_upload.show(); self.upload_wrap.show()
         self.lbl_upload_status.setText("正在准备 SFTP 上传..."); self.lbl_upload_pct.setText("0%"); self.upload_bar.setValue(0); self._upload_timer.start()
-        remote = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
-        run_in_background(lambda: upload_image_sftp_op(self._selected_local_path, remote), on_done=self._on_upload_done, on_error=lambda e: self._on_upload_done({"success": False, "msg": str(e)}))
+        remote, tip = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR, self._target_ip()
+        run_in_background(lambda: upload_image_sftp_op(self._selected_local_path, remote, robot_ip=tip), on_done=self._on_upload_done, on_error=lambda e: self._on_upload_done({"success": False, "msg": str(e)}))
 
     def _on_upload_done(self, res: Any) -> None:
         if self._closing: return
@@ -273,20 +277,18 @@ class WizardStep3Image(QWidget):
         if not ok_id:
             self._toast(err_msg or "Robot ID 格式不合法", "warning"); return
         self.robot_id_input.setText(rid); self.btn_write_id.setEnabled(False)
-        self._append_log(f"正在写入机器人 ID [{rid}] 并配置开机自启...")
-        run_in_background(lambda: self._exec_write_and_restart(rid), on_done=self._on_write_done, on_error=lambda e: self._on_write_done({"success": False, "msg": str(e)}))
+        self._append_log(f"正在写入机器人 ID [{rid}] 并配置开机自启..."); tip = self._target_ip()
+        run_in_background(lambda: self._exec_write_and_restart(rid, tip), on_done=self._on_write_done, on_error=lambda e: self._on_write_done({"success": False, "msg": str(e)}))
 
     @staticmethod
-    def _exec_write_and_restart(rid: str) -> Dict[str, Any]:
-        res = config_autostart_op(robot_id=rid)
-        if not res.get("success"):
-            return res
-        rst = restart_container_op("vsis_g1"); notify_studio_fleet_updated()
+    def _exec_write_and_restart(rid: str, tip: str = "") -> Dict[str, Any]:
+        res = config_autostart_op(robot_id=rid, robot_ip=tip)
+        if not res.get("success"): return res
+        rst = restart_container_op("vsis_g1", robot_ip=tip); notify_studio_fleet_updated()
         return {"success": True, "rid": rid, "restart_ok": bool(rst.get("success")), "msg": rst.get("msg") or ""}
 
     def _on_write_done(self, res: Any) -> None:
-        if self._closing:
-            return
+        if self._closing: return
         self.btn_write_id.setEnabled(True)
         if isinstance(res, dict) and res.get("success"):
             rid = res.get("rid") or self.robot_id_input.text().strip()

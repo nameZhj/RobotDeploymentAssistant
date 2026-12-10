@@ -37,6 +37,7 @@ class OpsTabRobots(QWidget):
     """Tab 1 mirroring #tab-robots with IP-only onboard ID discovery and automatic IP replacement."""
 
     fleetChanged = Signal()
+    selectOpsTargetRequested = Signal(str, str, int)
 
     def __init__(self, fleet_banner: Optional[Any] = None, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -94,9 +95,8 @@ class OpsTabRobots(QWidget):
         self.count_badge.setStyleSheet("background: rgba(148,163,184,30); color: #cbd5e1; border-radius: 10px; padding: 2px 8px; font-size: 11px;")
         self.btn_scan = _btn("扫描局域网", card, slot=self.scan_lan)
         self.btn_refresh = _btn("刷新状态", card, slot=self.refresh_status)
-        self.btn_probe_all = _btn("探测全部", card, "primary", self.probe_all)
         hdr.addWidget(t); hdr.addWidget(self.count_badge); hdr.addStretch(1)
-        for b in (self.btn_scan, self.btn_refresh, self.btn_probe_all): hdr.addWidget(b)
+        for b in (self.btn_scan, self.btn_refresh): hdr.addWidget(b)
         vl.addLayout(hdr)
 
         self.table = QTableWidget(0, 5, card)
@@ -111,7 +111,7 @@ class OpsTabRobots(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed); self.table.setColumnWidth(4, 135)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed); self.table.setColumnWidth(4, 185)
         vl.addWidget(self.table, 1)
         return card
 
@@ -203,13 +203,6 @@ class OpsTabRobots(QWidget):
         if self._fleet_banner is not None: self._fleet_banner.refresh_fleet_health(True)
         self.render()
 
-    def probe_all(self) -> None:
-        fleet, _, _ = self._fleet_data()
-        if not fleet: self._toast("请先添加机器人后再探测", "warning"); return
-        target_str = ",".join(r["id"] for r in fleet)
-        tmap = self._fleet_banner.get_targets_map() if self._fleet_banner is not None else {}
-        run_in_background(lambda: http_lower_bridge.probe_motion(target_str, targets_map=tmap), on_done=lambda _r: (self._toast(f"已完成 {len(fleet)} 台机器人运控探测", "success"), self.refresh_status()), on_error=lambda e: self._toast(f"探测异常: {e}", "error"))
-
     def scan_lan(self) -> None:
         run_in_background(lambda: http_lower_bridge.scan_lan_http_robots(auto_sync_fleet=True), on_done=self._on_scan_done, on_error=lambda e: self._toast(f"局域网扫描失败: {e}", "error"))
 
@@ -266,6 +259,8 @@ class OpsTabRobots(QWidget):
             self.table.setItem(row, 2, QTableWidgetItem(str(r.get("port") or def_port)))
             self.table.setCellWidget(row, 3, self._status_widget(hmap.get(rid)))
             act = QWidget(self.table); al = QHBoxLayout(act); al.setContentsMargins(4, 2, 4, 2); al.setSpacing(4)
+            rip, rport = str(r.get("ip") or ""), int(r.get("port") or def_port)
+            al.addWidget(_btn("运维", act, "primary", lambda _c=False, x=rid, i=rip, p=rport: self.selectOpsTargetRequested.emit(x, i, p)))
             al.addWidget(_btn("探测", act, slot=lambda _c=False, x=rid: self.probe_single(x)))
             al.addWidget(_btn("删除", act, "danger", lambda _c=False, x=rid: self.delete_robot(x)))
             self.table.setCellWidget(row, 4, act)

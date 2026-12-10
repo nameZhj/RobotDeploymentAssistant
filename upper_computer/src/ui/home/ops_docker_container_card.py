@@ -63,10 +63,10 @@ class OpsContainerIdCard(QFrame):
     refreshRequested = Signal()
     statusChanged = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setProperty("homeCard", True)
-        self._toast_mgr, self._closing, self.is_id_configured = toast_mgr, False, False
+        self._toast_mgr, self._closing, self.is_id_configured, self._target_ip_getter = toast_mgr, False, False, target_ip_getter
         self._active_task: Optional[str] = None
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(lambda tid, line, err: (self.logMessage.emit(line, err) if not self._closing and tid == self._active_task else None))
@@ -145,20 +145,22 @@ class OpsContainerIdCard(QFrame):
         self.is_id_configured = bool(d.get("autostart_configured") or d.get("lower_autostart_configured"))
         self.update_write_id_button()
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def write_autostart(self) -> None:
         ok, rid, err = self.validate_input_id(True)
         if not ok: self._toast(err, "error"); self.robot_id_input.setFocus(); return
         self.robot_id_input.setText(rid); self.btn_write_id.setEnabled(False); self.btn_write_id.setText(f"正在写入 ID [{rid}] ...")
-        self.logMessage.emit(f"正在配置开机自启并写入 Robot ID [{rid}] ...", False)
-        run_in_background(lambda: self._exec_write_and_check(rid), on_done=lambda r: self._on_write_done(rid, r), on_error=lambda e: self._on_write_done(rid, {"success": False, "msg": str(e)}))
+        self.logMessage.emit(f"正在配置开机自启并写入 Robot ID [{rid}] ...", False); tip = self._target_ip()
+        run_in_background(lambda: self._exec_write_and_check(rid, tip), on_done=lambda r: self._on_write_done(rid, r), on_error=lambda e: self._on_write_done(rid, {"success": False, "msg": str(e)}))
 
     @staticmethod
-    def _exec_write_and_check(rid: str) -> Dict[str, Any]:
-        res = config_autostart_op(robot_id=rid)
+    def _exec_write_and_check(rid: str, tip: str = "") -> Dict[str, Any]:
+        res = config_autostart_op(robot_id=rid, robot_ip=tip)
         if not res.get("success"): return res
-        st = get_container_status_op(); d = st.get("data") or {}
+        st = get_container_status_op(robot_ip=tip); d = st.get("data") or {}
         has_c = bool(st.get("success") and (d.get("running") or d.get("container_exists") or d.get("is_container_running") or any((c or {}).get("name") == "vsis_g1" for c in (d.get("containers") or []))))
-        rst = restart_container_op("vsis_g1") if has_c else None
+        rst = restart_container_op("vsis_g1", robot_ip=tip) if has_c else None
         notify_studio_fleet_updated()
         return {"success": True, "has_container": has_c, "restart_ok": bool(rst and rst.get("success")), "restart_msg": (rst or {}).get("msg") or ""}
 
@@ -179,13 +181,13 @@ class OpsContainerIdCard(QFrame):
         ok, rid, err = self.validate_input_id(True)
         if not ok: self._toast(err, "error"); self.robot_id_input.setFocus(); return
         img = str(self.image_combo.currentData() or "rl_cu118:2.0")
-        self.robot_id_input.setText(rid); self.btn_start_container.setEnabled(False); self.btn_start_container.setText("正在启动容器...")
-        run_in_background(lambda: self._exec_start(rid, img), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
+        self.robot_id_input.setText(rid); self.btn_start_container.setEnabled(False); self.btn_start_container.setText("正在启动容器..."); tip = self._target_ip()
+        run_in_background(lambda: self._exec_start(rid, img, tip), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
 
-    def _exec_start(self, rid: str, img: str) -> Dict[str, Any]:
-        auto = config_autostart_op(robot_id=rid)
+    def _exec_start(self, rid: str, img: str, tip: str = "") -> Dict[str, Any]:
+        auto = config_autostart_op(robot_id=rid, robot_ip=tip)
         if not auto.get("success"): return auto
-        tid = run_start_container_stream_op(self._emitter, img)
+        tid = run_start_container_stream_op(self._emitter, img, robot_ip=tip)
         return {"success": True, "task_id": tid}
 
     def _on_start_dispatched(self, res: Any) -> None:
@@ -205,6 +207,7 @@ class OpsContainerIdCard(QFrame):
         if not name: return
         ans = QMessageBox.question(self, "关闭容器确认", f"确定要关闭/停止正在运行的容器 [{name}] 吗？\n停止后该容器内的运控程序将退出，且该镜像将重新在待启动镜像列表中可选。")
         if ans != QMessageBox.StandardButton.Yes: return
-        run_in_background(lambda: stop_container_op(name), on_done=lambda r: (self.logMessage.emit(str(r.get("msg") or ""), not r.get("success")), self._toast(str(r.get("msg") or ""), "success" if r.get("success") else "error"), self.refreshRequested.emit() if r.get("success") else None))
+        tip = self._target_ip()
+        run_in_background(lambda: stop_container_op(name, robot_ip=tip), on_done=lambda r: (self.logMessage.emit(str(r.get("msg") or ""), not r.get("success")), self._toast(str(r.get("msg") or ""), "success" if r.get("success") else "error"), self.refreshRequested.emit() if r.get("success") else None))
 
     def cleanup(self) -> None: self._closing = True

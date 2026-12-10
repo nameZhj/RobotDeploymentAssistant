@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
@@ -30,9 +30,9 @@ class OpsTabNetwork(QWidget):
 
     statusChanged = Signal()
 
-    def __init__(self, fleet_banner: Optional[Any] = None, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, fleet_banner: Optional[Any] = None, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._fleet_banner, self._toast_mgr, self._closing = fleet_banner, toast_mgr, False
+        self._fleet_banner, self._toast_mgr, self._target_ip_getter, self._closing = fleet_banner, toast_mgr, target_ip_getter, False
         self._detecting, self._scanning, self._eth_attention = False, False, False
         self._active_transport, self.current_wifi_ip = "none", ""
         self._saved_profiles, self._wifi_state, self._local_eth_status = {}, {}, None
@@ -127,6 +127,9 @@ class OpsTabNetwork(QWidget):
         if meta and meta.get("message"): self.transport_desc.setText(str(meta["message"]))
 
     def toggle_pc_tools(self) -> None: self.pc_tools_drawer.setVisible(not self.pc_tools_drawer.isVisible())
+    def _render_wired_readonly(self, wired_list: List[Dict[str, Any]]) -> None: render_wired_pills(self, self._wired_lay, wired_list)
+    def load_nics(self) -> None: run_in_background(list_interfaces_op, on_done=self._on_nics_loaded)
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
     def toggle_password_visibility(self) -> None:
         show = self.pwd_input.echoMode() == QLineEdit.EchoMode.Password
@@ -136,9 +139,6 @@ class OpsTabNetwork(QWidget):
     def on_ipv4_mode_change(self) -> None:
         is_auto = (self.ipv4_mode_combo.currentData() or "auto") == "auto"
         for w in (self.static_ip_input, self.netmask_input, self.gateway_input, self.dns_input): w.setEnabled(not is_auto)
-
-    def _render_wired_readonly(self, wired_list: List[Dict[str, Any]]) -> None:
-        render_wired_pills(self, self._wired_lay, wired_list)
 
     def _update_wifi_ip_label(self, state: Optional[Dict[str, Any]]) -> None:
         ip = str((state or {}).get("ip_address") or "").strip(); self.current_wifi_ip = ip
@@ -152,8 +152,8 @@ class OpsTabNetwork(QWidget):
 
     def detect_transport_and_load(self) -> None:
         if self._detecting: return
-        self._detecting = True; self.transport_badge.setText("检测中...")
-        run_in_background(lambda: get_wifi_transport_status_op(self.ap_list.ifname()), on_done=self._on_transport_done, on_error=lambda e: (setattr(self, "_detecting", False), self._log(f"通道探测异常: {e}", "error")))
+        self._detecting = True; self.transport_badge.setText("检测中..."); tip = self._target_ip()
+        run_in_background(lambda: get_wifi_transport_status_op(self.ap_list.ifname(), target_host=tip, allow_fleet_fallback=False, sync_to_fleet=False), on_done=self._on_transport_done, on_error=lambda e: (setattr(self, "_detecting", False), self._log(f"通道探测异常: {e}", "error")))
 
     def _on_transport_done(self, res: Any) -> None:
         self._detecting = False
@@ -166,8 +166,6 @@ class OpsTabNetwork(QWidget):
         self._log(f"通道检测: {res.get('message') or t}", "success" if res.get("ok") else "info")
         if res.get("ok"): self.scan_robot_wifi(False)
         else: self.ap_list.set_scan_data([], self._saved_profiles, error="")
-
-    def load_nics(self) -> None: run_in_background(list_interfaces_op, on_done=self._on_nics_loaded)
 
     def _on_nics_loaded(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -228,12 +226,13 @@ class OpsTabNetwork(QWidget):
 
     def probe_robot_wifi(self) -> None:
         if not (ifname := self._guard_ifname()): return
-        run_in_background(lambda: probe_robot_wifi_op(ifname), on_done=lambda r: (self._update_wifi_ip_label(r.get("state")), self._render_wired_readonly(r.get("wired_interfaces") or []), self._sync_fleet_ui(r), self._log(r.get("msg") or "探测完成", "success" if r.get("success") else "error")))
+        tip = self._target_ip()
+        run_in_background(lambda: probe_robot_wifi_op(ifname, target_host=tip, allow_fleet_fallback=False, sync_to_fleet=False), on_done=lambda r: (self._update_wifi_ip_label(r.get("state")), self._render_wired_readonly(r.get("wired_interfaces") or []), self._sync_fleet_ui(r), self._log(r.get("msg") or "探测完成", "success" if r.get("success") else "error")))
 
     def scan_robot_wifi(self, show_feedback: bool = True) -> None:
         if self._scanning or not (ifname := self._guard_ifname()): return
-        self._scanning = True; self.ap_list.set_scanning(True)
-        run_in_background(lambda: scan_robot_wifi_op(ifname, "yes"), on_done=lambda r: self._on_wifi_scanned(r, show_feedback), on_error=lambda e: (setattr(self, "_scanning", False), self.ap_list.set_scanning(False), self.ap_list.set_scan_data(None, error=str(e))))
+        self._scanning = True; self.ap_list.set_scanning(True); tip = self._target_ip()
+        run_in_background(lambda: scan_robot_wifi_op(ifname, "yes", target_host=tip, allow_fleet_fallback=False), on_done=lambda r: self._on_wifi_scanned(r, show_feedback), on_error=lambda e: (setattr(self, "_scanning", False), self.ap_list.set_scanning(False), self.ap_list.set_scan_data(None, error=str(e))))
 
     def _on_wifi_scanned(self, res: Any, show_feedback: bool) -> None:
         self._scanning = False; self.ap_list.set_scanning(False)
@@ -250,8 +249,8 @@ class OpsTabNetwork(QWidget):
         if not (ssid := self.ssid_input.text().strip()): self._toast("请先选择或输入 Wi-Fi 名称", "warning"); return
         ok_ip, ipv4, err = self.validate_manual_ipv4(True)
         if not ok_ip: self._toast(err, "warning"); return
-        self._log(f"正在连接 Wi-Fi: {ssid} ({ifname}) ...")
-        run_in_background(lambda: connect_robot_wifi_op(ssid, self.pwd_input.text(), ifname, ipv4), busy_widgets=[self.btn_connect], on_done=self._on_connect_done, on_error=lambda e: self._toast(f"连接异常: {e}", "error"))
+        self._log(f"正在连接 Wi-Fi: {ssid} ({ifname}) ..."); tip = self._target_ip()
+        run_in_background(lambda: connect_robot_wifi_op(ssid, self.pwd_input.text(), ifname, ipv4, target_host=tip, allow_fleet_fallback=False), busy_widgets=[self.btn_connect], on_done=self._on_connect_done, on_error=lambda e: self._toast(f"连接异常: {e}", "error"))
 
     def _on_connect_done(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -267,7 +266,8 @@ class OpsTabNetwork(QWidget):
         if not (ifname := self._guard_ifname()): return
         ok_ip, ipv4, err = self.validate_manual_ipv4(False)
         if not ok_ip: self._toast(err, "error"); return
-        run_in_background(lambda: configure_wifi_ipv4_op(ifname, ipv4.get("method", "auto"), ipv4.get("address", ""), ipv4.get("netmask", ""), ipv4.get("gateway", ""), ipv4.get("dns", "")), busy_widgets=[self.btn_apply_ipv4], on_done=self._on_ipv4_done, on_error=lambda e: self._toast(f"IPv4 配置异常: {e}", "error"))
+        tip = self._target_ip()
+        run_in_background(lambda: configure_wifi_ipv4_op(ifname, ipv4.get("method", "auto"), ipv4.get("address", ""), ipv4.get("netmask", ""), ipv4.get("gateway", ""), ipv4.get("dns", ""), target_host=tip, allow_fleet_fallback=False), busy_widgets=[self.btn_apply_ipv4], on_done=self._on_ipv4_done, on_error=lambda e: self._toast(f"IPv4 配置异常: {e}", "error"))
 
     def _on_ipv4_done(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
@@ -280,7 +280,7 @@ class OpsTabNetwork(QWidget):
         if not ip: self._toast("尚未获取到机器人无线 IP", "warning"); return
         ok_id, rid, err = validate_robot_id(self.bind_id_input.text())
         if not ok_id: self._toast(f"绑定编号无效: {err}", "error"); return
-        run_in_background(lambda: http_lower_bridge.set_robot_endpoint(target_id=rid, robot_ip=ip, port=8090), on_done=lambda r: self._on_bound_done(rid, ip, r))
+        run_in_background(lambda: http_lower_bridge.set_robot_endpoint(target_id=rid, robot_ip=ip, port=8090, auto_select=False), on_done=lambda r: self._on_bound_done(rid, ip, r))
 
     def _on_bound_done(self, rid: str, ip: str, res: Any) -> None:
         if self._closing: return

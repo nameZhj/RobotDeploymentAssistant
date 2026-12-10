@@ -146,7 +146,7 @@ class HomeNavbar(QFrame):
         status_zone = QFrame(self)
         status_zone.setStyleSheet(
             "QFrame { background-color: rgba(15, 23, 42, 184); "
-            "border: 1px solid rgba(255, 255, 255, 20); border-radius: 18px; }"
+            "border: 1px solid rgba(255, 255, 255, 20); border-radius: 10px; }"
         )
         sz_lay = QHBoxLayout(status_zone)
         sz_lay.setContentsMargins(6, 4, 6, 4)
@@ -166,7 +166,7 @@ class HomeNavbar(QFrame):
         actions_zone = QFrame(self)
         actions_zone.setStyleSheet(
             "QFrame { background-color: rgba(0, 0, 0, 89); "
-            "border: 1px solid rgba(255, 255, 255, 20); border-radius: 20px; }"
+            "border: 1px solid rgba(255, 255, 255, 20); border-radius: 10px; }"
         )
         act_lay = QHBoxLayout(actions_zone)
         act_lay.setContentsMargins(12, 5, 12, 5)
@@ -220,7 +220,7 @@ class HomeNavbar(QFrame):
         if tooltip:
             btn.setToolTip(tooltip)
         btn.setStyleSheet(
-            f"QPushButton {{ border-radius: 16px; font-size: 12px; padding: 5px 12px; {extra_css} }}"
+            f"QPushButton {{ border-radius: 6px; min-height: 24px; font-size: 12px; padding: 5px 12px; {extra_css} }}"
             "QPushButton:hover { border-color: #00f0ff; }"
         )
         return btn
@@ -232,7 +232,7 @@ class HomeNavbar(QFrame):
     def set_connection_status(self, state: str, text: str) -> None:
         pal = self._BADGE_STYLES.get(state, self._BADGE_STYLES["disconnected"])
         self._status_badge.setStyleSheet(
-            f"QFrame {{ background-color: {pal['bg']}; border: 1px solid {pal['border']}; border-radius: 14px; }}"
+            f"QFrame {{ background-color: {pal['bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
         )
         self._status_dot.setStyleSheet(
             f"QFrame {{ background-color: {pal['dot']}; border: none; border-radius: 4px; }}"

@@ -51,9 +51,9 @@ def _clear_grid(lay: QGridLayout) -> None:
 class OpsTabPrecheck(QWidget):
     """Tab 5 mirroring #tab-precheck + TabPrecheck in js/tab_panels.js."""
 
-    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._embedded = toast_mgr, False, embedded
+        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter = toast_mgr, False, embedded, target_ip_getter
         self._fix_modal: Optional[FixStreamModal] = None
         self._active_task_id: Optional[str] = None
         self._emitter = QtTaskStreamEmitter(self)
@@ -99,7 +99,8 @@ class OpsTabPrecheck(QWidget):
         lbl = QLabel("正在执行环境预检，请稍候...", self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
-        run_in_background(run_precheck_op, busy_widgets=[self.btn_refresh], on_done=self.render_precheck_result, on_error=lambda e: self._show_error(f"预检异常: {e}"))
+        tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+        run_in_background(lambda: run_precheck_op(robot_ip=tip), busy_widgets=[self.btn_refresh], on_done=self.render_precheck_result, on_error=lambda e: self._show_error(f"预检异常: {e}"))
 
     def _show_error(self, msg: str) -> None:
         if self._closing: return

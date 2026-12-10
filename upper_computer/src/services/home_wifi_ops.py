@@ -19,21 +19,21 @@ from src.network.network_constants import (
 from src.services.studio_launcher import notify_studio_fleet_updated
 
 
-def _sync_wifi_ip_to_fleet(res: Dict[str, Any]) -> Dict[str, Any]:
-    """Sync discovered onboard wireless IP into fleet registry and notify Studio if open."""
-    if not isinstance(res, dict) or not res.get("ok"):
+def _sync_wifi_ip_to_fleet(res: Dict[str, Any], sync_to_fleet: bool = True) -> Dict[str, Any]:
+    """Sync discovered onboard wireless IP into fleet registry without altering Home selection."""
+    if not sync_to_fleet or not isinstance(res, dict) or not res.get("ok"):
         return res
     state = res.get("state") or res.get("wifi_state") or {}
     wifi_ip = str(state.get("ip_address", "")).strip()
     if wifi_ip and not is_wired_mgmt_ip(wifi_ip):
-        http_lower_bridge.sync_robot_wifi_ip(wifi_ip=wifi_ip)
+        http_lower_bridge.sync_robot_wifi_ip(wifi_ip=wifi_ip, auto_select=False)
         res["synced_fleet"] = http_lower_bridge.get_fleet().get("robots", [])
         notify_studio_fleet_updated()
     return res
 
 
-def _wrap_wifi_res(res: Dict[str, Any]) -> Dict[str, Any]:
-    synced = _sync_wifi_ip_to_fleet(dict(res))
+def _wrap_wifi_res(res: Dict[str, Any], sync_to_fleet: bool = True) -> Dict[str, Any]:
+    synced = _sync_wifi_ip_to_fleet(dict(res), sync_to_fleet=sync_to_fleet)
     status_code = 403 if synced.get("error_code") == "WIRED_INTERFACE_PROTECTED" else 200
     return {
         "success": bool(synced.get("ok")),
@@ -67,9 +67,19 @@ def restore_nic_dhcp_op(nic_name: str) -> Dict[str, Any]:
     return network_manager.configure_nic_dhcp(nic_name)
 
 
-def auto_connect_op(force_nic: bool = True, timeout: float = 2.5) -> Dict[str, Any]:
+def auto_connect_op(
+    force_nic: bool = True,
+    timeout: float = 2.5,
+    update_global_active: bool = False,
+    preferred_host: str = "",
+) -> Dict[str, Any]:
     """Auto-configure PC NIC if requested and probe/connect to online robot."""
-    return network_manager.auto_detect_and_connect(force_configure_nic=force_nic, timeout=timeout)
+    return network_manager.auto_detect_and_connect(
+        force_configure_nic=force_nic,
+        timeout=timeout,
+        update_global_active=update_global_active,
+        preferred_host=preferred_host,
+    )
 
 
 def get_auto_network_status_op() -> Dict[str, Any]:
@@ -96,9 +106,15 @@ def scan_network_op(subnet: str = WIRED_MGMT_PREFIX) -> Dict[str, Any]:
     return {"success": True, "devices": devices, "count": len(devices)}
 
 
-def get_wifi_transport_status_op(ifname: str = "wlan0") -> Dict[str, Any]:
+def get_wifi_transport_status_op(
+    ifname: str = "wlan0",
+    target_host: str = "",
+    allow_fleet_fallback: bool = True,
+    sync_to_fleet: bool = False,
+) -> Dict[str, Any]:
     """Detect best active provisioning transport (wired_http > lora_serial > wifi_http)."""
-    res = _sync_wifi_ip_to_fleet(dict(g1_wifi_service.detect_transport(ifname=ifname)))
+    raw = g1_wifi_service.detect_transport(ifname=ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
+    res = _sync_wifi_ip_to_fleet(dict(raw), sync_to_fleet=sync_to_fleet)
     return {"success": bool(res.get("ok")), "msg": res.get("message", ""), **res}
 
 
@@ -118,14 +134,30 @@ def configure_lora_tunnel_op(
     return {"success": bool(res.get("ok")), **res}
 
 
-def probe_robot_wifi_op(ifname: str = "wlan0") -> Dict[str, Any]:
+def probe_robot_wifi_op(
+    ifname: str = "wlan0",
+    target_host: str = "",
+    allow_fleet_fallback: bool = True,
+    sync_to_fleet: bool = False,
+) -> Dict[str, Any]:
     """Probe onboard wireless adapter state and saved profiles."""
-    return _wrap_wifi_res(g1_wifi_service.probe_network(ifname=ifname))
+    return _wrap_wifi_res(
+        g1_wifi_service.probe_network(ifname=ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback),
+        sync_to_fleet=sync_to_fleet,
+    )
 
 
-def scan_robot_wifi_op(ifname: str = "wlan0", rescan: str = "yes") -> Dict[str, Any]:
+def scan_robot_wifi_op(
+    ifname: str = "wlan0",
+    rescan: str = "yes",
+    target_host: str = "",
+    allow_fleet_fallback: bool = True,
+) -> Dict[str, Any]:
     """Scan nearby Wi-Fi APs using onboard adapter with 5GHz priority metadata."""
-    return _wrap_wifi_res(g1_wifi_service.scan_wifi(ifname=ifname, rescan=rescan))
+    return _wrap_wifi_res(
+        g1_wifi_service.scan_wifi(ifname=ifname, rescan=rescan, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback),
+        sync_to_fleet=False,
+    )
 
 
 def connect_robot_wifi_op(
@@ -133,9 +165,17 @@ def connect_robot_wifi_op(
     password: str = "",
     ifname: str = "wlan0",
     ipv4: Optional[Dict[str, Any]] = None,
+    target_host: str = "",
+    allow_fleet_fallback: bool = True,
 ) -> Dict[str, Any]:
     """Connect onboard wireless adapter to target SSID and sync resulting IP."""
-    return _wrap_wifi_res(g1_wifi_service.connect_wifi(ssid=ssid, password=password, ifname=ifname, ipv4=ipv4))
+    return _wrap_wifi_res(
+        g1_wifi_service.connect_wifi(
+            ssid=ssid, password=password, ifname=ifname, ipv4=ipv4,
+            target_host=target_host, allow_fleet_fallback=allow_fleet_fallback,
+        ),
+        sync_to_fleet=True,
+    )
 
 
 def configure_wifi_ipv4_op(
@@ -145,6 +185,8 @@ def configure_wifi_ipv4_op(
     netmask: str = "",
     gateway: str = "",
     dns: str = "",
+    target_host: str = "",
+    allow_fleet_fallback: bool = True,
 ) -> Dict[str, Any]:
     """Configure DHCP or static IPv4 for onboard wireless adapter."""
     return _wrap_wifi_res(
@@ -155,5 +197,8 @@ def configure_wifi_ipv4_op(
             netmask=netmask,
             gateway=gateway,
             dns=dns,
-        )
+            target_host=target_host,
+            allow_fleet_fallback=allow_fleet_fallback,
+        ),
+        sync_to_fleet=True,
     )

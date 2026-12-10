@@ -55,9 +55,9 @@ class OpsTabLogs(QWidget):
     fixActionRequested = Signal(str)
     fullscreenToggled = Signal(bool)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._is_active, self.is_fullscreen = toast_mgr, False, False, False
+        self._toast_mgr, self._closing, self._is_active, self.is_fullscreen, self._target_ip_getter = toast_mgr, False, False, False, target_ip_getter
         self.current_log_type, self.current_container, self.current_lines = "container", "", 500
         self.last_raw_text, self._last_container_fetch_at = "", 0.0
 
@@ -150,15 +150,17 @@ class OpsTabLogs(QWidget):
         self.current_container = str(self.container_combo.currentData() or "")
         self.container_combo.blockSignals(False)
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def _refresh_container_fallback(self, target_container: str = "") -> None:
         now = time.monotonic()
         if now - self._last_container_fetch_at < 15.0: return
-        self._last_container_fetch_at = now
-        run_in_background(list_containers_op, on_done=lambda r: self.update_container_dropdown((r or {}).get("containers") or (r or {}).get("running_containers"), target_container))
+        self._last_container_fetch_at = now; tip = self._target_ip()
+        run_in_background(lambda: list_containers_op(robot_ip=tip), on_done=lambda r: self.update_container_dropdown((r or {}).get("containers") or (r or {}).get("running_containers"), target_container))
 
     def fetch_current_logs(self, is_background: bool = False) -> None:
-        lt, c_name, lines = self.current_log_type, self.current_container or "vsis_g1", self.current_lines
-        run_in_background(lambda: fetch_logs_op(lt, c_name, lines), on_done=lambda r: self._on_logs_done(r, is_background), on_error=lambda e: self._on_logs_err(e, is_background))
+        lt, c_name, lines, tip = self.current_log_type, self.current_container or "vsis_g1", self.current_lines, self._target_ip()
+        run_in_background(lambda: fetch_logs_op(lt, c_name, lines, robot_ip=tip), on_done=lambda r: self._on_logs_done(r, is_background), on_error=lambda e: self._on_logs_err(e, is_background))
 
     def _on_logs_done(self, res: Any, _bg: bool) -> None:
         if self._closing or not isinstance(res, dict): return

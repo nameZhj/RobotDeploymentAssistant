@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
@@ -84,9 +84,9 @@ class WizardStep4License(QWidget):
     advanceToStepRequested = Signal(int, bool)
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing = toast_mgr, False
+        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
         self._machine_id, self._selected_path = "", ""
         self._active_proc_task: Optional[str] = None
         self._auto_advance_pending = False
@@ -171,9 +171,11 @@ class WizardStep4License(QWidget):
         if auto_trigger:
             self.fetch_machine_id(); self.refresh_process_status()
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
     def fetch_machine_id(self) -> None:
-        self.machine_id_input.setPlaceholderText("正在读取机器码...")
-        run_in_background(get_machine_id_op, on_done=self._on_machine_id_done)
+        self.machine_id_input.setPlaceholderText("正在读取机器码..."); tip = self._target_ip()
+        run_in_background(lambda: get_machine_id_op(robot_ip=tip), on_done=self._on_machine_id_done)
 
     def _on_machine_id_done(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict):
@@ -185,7 +187,8 @@ class WizardStep4License(QWidget):
             self.machine_id_input.setPlaceholderText(str(res.get("msg") or "获取机器码失败，请检查 SSH/HTTP 连接"))
 
     def refresh_process_status(self) -> None:
-        run_in_background(get_robot_process_status_op, on_done=self._on_process_status)
+        tip = self._target_ip()
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=self._on_process_status)
 
     def _on_process_status(self, st: Any) -> None:
         if self._closing or not isinstance(st, dict):
@@ -225,8 +228,8 @@ class WizardStep4License(QWidget):
     def deploy_license(self, auto_advance: bool = True) -> None:
         if not is_json_license_path(self._selected_path):
             return
-        self.lbl_proc_status.setText("正在部署 License 至下位机...")
-        run_in_background(lambda: deploy_license_op("", self._selected_path), on_done=lambda r: self._on_deployed(r, auto_advance), on_error=lambda e: self._on_deployed({"success": False, "msg": str(e)}, False))
+        self.lbl_proc_status.setText("正在部署 License 至下位机..."); tip = self._target_ip()
+        run_in_background(lambda: deploy_license_op("", self._selected_path, robot_ip=tip), on_done=lambda r: self._on_deployed(r, auto_advance), on_error=lambda e: self._on_deployed({"success": False, "msg": str(e)}, False))
 
     def _on_deployed(self, res: Any, auto_advance: bool) -> None:
         if self._closing:
@@ -240,8 +243,8 @@ class WizardStep4License(QWidget):
 
     def start_robot_processes_with_progress(self, auto_advance: bool = False) -> None:
         self._auto_advance_pending = auto_advance; self.btn_start_svc.setEnabled(False)
-        self.proc_bar.setValue(10); self.lbl_proc_pct.setText("10%"); self.lbl_proc_status.setText("正在拉起 g1_ctrl 与 HTTP 服务...")
-        run_in_background(lambda: start_robot_processes_op(self._emitter), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
+        self.proc_bar.setValue(10); self.lbl_proc_pct.setText("10%"); self.lbl_proc_status.setText("正在拉起 g1_ctrl 与 HTTP 服务..."); tip = self._target_ip()
+        run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
 
     def _on_start_dispatched(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict):
@@ -277,7 +280,7 @@ class WizardStep4License(QWidget):
 
     def _trigger_step5_jump(self) -> None:
         if not self._closing and self._auto_advance_pending:
-            self._auto_advance_pending = False; self.advanceToStepRequested.emit(5, True)
+            self._auto_advance_pending = False; self.advanceToStepRequested.emit(4, True)
 
     def cleanup(self) -> None:
         self._closing = True; self._auto_advance_pending = False

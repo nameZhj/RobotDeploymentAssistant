@@ -161,23 +161,32 @@ class G1WifiService:
                         break
         return hit or {"available": False, "host": "", "port": self.http_port, "latency_ms": -1.0, "data": {}}
 
-    def _probe_wired_http(self, ifname: str = DEFAULT_WIFI_IFNAME, wired_candidates: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    def _probe_wired_http(
+        self,
+        ifname: str = DEFAULT_WIFI_IFNAME,
+        wired_candidates: Optional[Sequence[str]] = None,
+        target_host: str = "",
+        allow_fleet_fallback: bool = True,
+    ) -> Dict[str, Any]:
         eps: List[Tuple[str, int]] = []
+        clean_target = (target_host or "").strip()
+        if clean_target and is_wired_mgmt_ip(clean_target):
+            eps.append((clean_target, self.http_port))
         with self._state_lock:
             cached_host = self._cached_wired_host
             cached_port = self._cached_wired_port
-        if cached_host:
+        if cached_host and (allow_fleet_fallback or not clean_target or cached_host == clean_target):
             eps.append((cached_host, cached_port))
         for ip in (wired_candidates or self.wired_candidates):
             eps.append((str(ip or "").strip(), self.http_port))
         hit = self._probe_http_endpoints(eps, ifname=ifname, timeout_s=1.2)
-        if hit["available"]:
+        if hit["available"] and allow_fleet_fallback:
             with self._state_lock:
                 self._cached_wired_host = hit["host"]
                 self._cached_wired_port = hit["port"]
         return hit
 
-    def _wifi_http_candidates(self) -> List[Tuple[str, int]]:
+    def _wifi_http_candidates(self, target_host: str = "", allow_fleet_fallback: bool = True) -> List[Tuple[str, int]]:
         eps: List[Tuple[str, int]] = []
         seen: set[Tuple[str, int]] = set()
 
@@ -190,6 +199,19 @@ class G1WifiService:
                 seen.add((clean_ip, use_port))
                 eps.append((clean_ip, use_port))
 
+        clean_target = (target_host or "").strip()
+        if not allow_fleet_fallback:
+            if clean_target and not is_wired_mgmt_ip(clean_target):
+                port_hint = None
+                try:
+                    port_hint = get_fleet_registry().resolve_port_for_ip(clean_target)
+                except Exception:
+                    pass
+                _add(clean_target, port_hint or self.http_port)
+            return eps
+
+        if clean_target:
+            _add(clean_target, self.http_port)
         with self._state_lock:
             cached_wifi_host = self._cached_wifi_host
             cached_wifi_port = self._cached_wifi_port
@@ -225,12 +247,14 @@ class G1WifiService:
             logger.debug(f"读取 http_lower_bridge Wi-Fi 候选地址失败: {e}")
         return eps
 
-    def _probe_wifi_http(self, ifname: str = DEFAULT_WIFI_IFNAME) -> Dict[str, Any]:
-        eps = self._wifi_http_candidates()
+    def _probe_wifi_http(
+        self, ifname: str = DEFAULT_WIFI_IFNAME, target_host: str = "", allow_fleet_fallback: bool = True,
+    ) -> Dict[str, Any]:
+        eps = self._wifi_http_candidates(target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if not eps:
             return {"available": False, "host": "", "port": self.http_port, "latency_ms": -1.0, "data": {}}
         hit = self._probe_http_endpoints(eps, ifname=ifname, timeout_s=1.8)
-        if hit["available"]:
+        if hit["available"] and allow_fleet_fallback:
             with self._state_lock:
                 self._cached_wifi_host = hit["host"]
                 self._cached_wifi_port = hit["port"]
@@ -282,7 +306,11 @@ class G1WifiService:
         return {"available": False, "port": active_port, "baudrate": active_baud, "auto_connected": auto_connected, "ack_data": {}}
 
     def detect_transport(
-        self, ifname: str = DEFAULT_WIFI_IFNAME, wired_candidates: Optional[Sequence[str]] = None,
+        self,
+        ifname: str = DEFAULT_WIFI_IFNAME,
+        wired_candidates: Optional[Sequence[str]] = None,
+        target_host: str = "",
+        allow_fleet_fallback: bool = True,
     ) -> Dict[str, Any]:
         """无感自动探测有线 HTTP、模拟串口 LoRa 与无线局域网 HTTP，按 有线 > 串口 > Wi-Fi 优先级选用。"""
         guard = self._validate_ifname(ifname)
@@ -290,9 +318,9 @@ class G1WifiService:
             return guard
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            f_wired = pool.submit(self._probe_wired_http, ifname, wired_candidates)
+            f_wired = pool.submit(self._probe_wired_http, ifname, wired_candidates, target_host, allow_fleet_fallback)
             f_lora = pool.submit(self._probe_lora_serial, ifname)
-            f_wifi_lan = pool.submit(self._probe_wifi_http, ifname)
+            f_wifi_lan = pool.submit(self._probe_wifi_http, ifname, target_host, allow_fleet_fallback)
             wired = f_wired.result()
             lora = f_lora.result()
             wifi_lan = f_wifi_lan.result()
@@ -374,15 +402,17 @@ class G1WifiService:
         with self._state_lock:
             return dict(self._last_transport_info)
 
-    def _pick_active_transport(self, ifname: str) -> Dict[str, Any]:
+    def _pick_active_transport(
+        self, ifname: str, target_host: str = "", allow_fleet_fallback: bool = True,
+    ) -> Dict[str, Any]:
         """自动选择可用通道（有线 HTTP > 模拟串口 LoRa > 无线局域网 HTTP）。"""
-        wired = self._probe_wired_http(ifname)
+        wired = self._probe_wired_http(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if wired["available"]:
             return {"mode": "wired_http", **wired}
         lora = self._probe_lora_serial(ifname)
         if lora["available"]:
             return {"mode": "lora_serial", **lora}
-        wifi_lan = self._probe_wifi_http(ifname)
+        wifi_lan = self._probe_wifi_http(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if wifi_lan["available"]:
             return {"mode": "wifi_http", **wifi_lan}
         return {"mode": "none", "local_eth_status": self._local_eth_status()}
@@ -399,11 +429,13 @@ class G1WifiService:
             key: pick["host"],
         }
 
-    def probe_network(self, ifname: str = DEFAULT_WIFI_IFNAME) -> Dict[str, Any]:
+    def probe_network(
+        self, ifname: str = DEFAULT_WIFI_IFNAME, target_host: str = "", allow_fleet_fallback: bool = True,
+    ) -> Dict[str, Any]:
         guard = self._validate_ifname(ifname)
         if guard is not None:
             return guard
-        pick = self._pick_active_transport(ifname)
+        pick = self._pick_active_transport(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if pick["mode"] in ("wired_http", "wifi_http"):
             d = pick["data"]
             ch_label = "有线通道" if pick["mode"] == "wired_http" else "无线局域网通道"
@@ -428,11 +460,13 @@ class G1WifiService:
             return {"ok": False, "transport": "lora_serial", "message": ack.get("message", "LoRa 探测超时")}
         return {"ok": False, "transport": "none", "message": self._no_channel_msg(pick)}
 
-    def scan_wifi(self, ifname: str = DEFAULT_WIFI_IFNAME, rescan: str = "yes") -> Dict[str, Any]:
+    def scan_wifi(
+        self, ifname: str = DEFAULT_WIFI_IFNAME, rescan: str = "yes", target_host: str = "", allow_fleet_fallback: bool = True,
+    ) -> Dict[str, Any]:
         guard = self._validate_ifname(ifname)
         if guard is not None:
             return guard
-        pick = self._pick_active_transport(ifname)
+        pick = self._pick_active_transport(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if pick["mode"] in ("wired_http", "wifi_http"):
             meta = self._http_host_meta(pick)
             ch_label = "有线通道" if pick["mode"] == "wired_http" else "无线局域网通道"
@@ -515,7 +549,13 @@ class G1WifiService:
         }
 
     def connect_wifi(
-        self, ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_IFNAME, ipv4: Optional[Dict[str, Any]] = None,
+        self,
+        ssid: str,
+        password: str = "",
+        ifname: str = DEFAULT_WIFI_IFNAME,
+        ipv4: Optional[Dict[str, Any]] = None,
+        target_host: str = "",
+        allow_fleet_fallback: bool = True,
     ) -> Dict[str, Any]:
         guard = self._validate_ifname(ifname)
         if guard is not None:
@@ -534,7 +574,7 @@ class G1WifiService:
             except ValueError as exc:
                 return {"ok": False, "message": str(exc)}
 
-        pick = self._pick_active_transport(ifname)
+        pick = self._pick_active_transport(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if pick["mode"] in ("wired_http", "wifi_http"):
             client = self._get_http(timeout_s=15.0 if pick["mode"] == "wifi_http" else 70.0)
             resp = client.wifi_connect(pick["host"], clean_ssid, password=password, ifname=ifname, ipv4=ipv4, port=pick["port"])
@@ -545,7 +585,7 @@ class G1WifiService:
             d = resp.data if isinstance(resp.data, dict) else {}
             state = dict(d.get("state") or {})
             ok = resp.ok and bool(d.get("ok"))
-            if pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
+            if allow_fleet_fallback and pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
                 new_ip = str(state["ip_address"]).strip()
                 if is_usable_wifi_lan_ip(new_ip) and not is_wired_mgmt_ip(new_ip):
                     with self._state_lock:
@@ -596,6 +636,8 @@ class G1WifiService:
         netmask: str = "",
         gateway: str = "",
         dns: str = "",
+        target_host: str = "",
+        allow_fleet_fallback: bool = True,
     ) -> Dict[str, Any]:
         guard = self._validate_ifname(ifname)
         if guard is not None:
@@ -612,7 +654,7 @@ class G1WifiService:
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
 
-        pick = self._pick_active_transport(ifname)
+        pick = self._pick_active_transport(ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
         if pick["mode"] in ("wired_http", "wifi_http"):
             client = self._get_http(timeout_s=15.0 if pick["mode"] == "wifi_http" else 35.0)
             target_ip_only = cfg.address.split("/", 1)[0] if cfg.method == "manual" else ""
@@ -629,7 +671,7 @@ class G1WifiService:
             d = resp.data if isinstance(resp.data, dict) else {}
             ok = resp.ok and bool(d.get("ok"))
             state = dict(d.get("state") or {})
-            if pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
+            if allow_fleet_fallback and pick["mode"] == "wifi_http" and ok and state.get("ip_address"):
                 new_ip = str(state["ip_address"]).strip()
                 if is_usable_wifi_lan_ip(new_ip) and not is_wired_mgmt_ip(new_ip):
                     with self._state_lock:

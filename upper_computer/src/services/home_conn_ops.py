@@ -1,6 +1,6 @@
 # @file: src/services/home_conn_ops.py
 # @brief: In-process Python service ops for robot connection, fleet sync, CH341 driver checks, and Qt file pickers.
-# @exports: should_return_http_result, get_status_snapshot_op, connect_robot_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
+# @exports: should_return_http_result, get_status_snapshot_op, get_single_robot_status_op, connect_robot_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
 
 from __future__ import annotations
 
@@ -60,14 +60,35 @@ def get_status_snapshot_op() -> Dict[str, Any]:
     }
 
 
-def connect_robot_op(host: str = "", port: int = 0) -> Dict[str, Any]:
+def get_single_robot_status_op(host: str, port: int = 0) -> Dict[str, Any]:
+    """Probe strictly one target robot's HTTP :8090 health without roaming the fleet or mutating active_robot_ip."""
+    clean_host = (host or "").strip()
+    use_port = http_lower_bridge.default_port if int(port or 0) in (0, 22) else int(port)
+    if not clean_host:
+        return {"connected": False, "ssh_connected": False, "host": "", "port": use_port, "latency_ms": -1.0, "msg": "未指定单机 IP"}
+    health = http_lower_bridge.check_health(clean_host, port=use_port)
+    online = bool(health.get("online"))
+    return {
+        "connected": online,
+        "ssh_connected": False,
+        "transport": "WIFI_HTTP",
+        "host": clean_host,
+        "port": health.get("port", use_port),
+        "robot_id": str(health.get("robot_id") or ""),
+        "latency_ms": health.get("latency_ms", -1.0),
+        "msg": f"单机在线 ({clean_host}:{use_port})" if online else (health.get("msg") or f"未连接 ({clean_host}:{use_port})"),
+    }
+
+
+def connect_robot_op(host: str = "", port: int = 0, update_global_active: bool = False) -> Dict[str, Any]:
     """Connect directly to a robot's HTTP :8090 endpoint (mapping legacy port 22 to default HTTP)."""
     clean_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
     raw_port = int(port or 0)
     use_port = http_lower_bridge.default_port if raw_port in (0, 22) else raw_port
     health = http_lower_bridge.check_health(clean_host, port=use_port)
     if health.get("online"):
-        http_lower_bridge.active_robot_ip = clean_host
+        if update_global_active:
+            http_lower_bridge.active_robot_ip = clean_host
         return {
             "success": True,
             "connected": True,
@@ -92,10 +113,12 @@ def disconnect_robot_op() -> Dict[str, Any]:
     return {"success": True, "msg": "纯 HTTP 模式无需断开 SSH 连接"}
 
 
-def run_startup_check_op(robot_ip: str = "") -> Dict[str, Any]:
+def run_startup_check_op(robot_ip: str = "", allow_fleet_fallback: bool = True) -> Dict[str, Any]:
     """Run startup readiness inspection over HTTP :8090."""
-    if robot_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots():
-        http_res = http_lower_bridge.startup_check(robot_ip=robot_ip)
+    clean_ip = (robot_ip or "").strip()
+    can_probe = bool(clean_ip) if not allow_fleet_fallback else bool(clean_ip or http_lower_bridge.active_robot_ip or http_lower_bridge.registry.get_robots())
+    if can_probe:
+        http_res = http_lower_bridge.startup_check(robot_ip=clean_ip, allow_fleet_fallback=allow_fleet_fallback)
         if http_res.get("connected"):
             return http_res
     return {
@@ -103,7 +126,7 @@ def run_startup_check_op(robot_ip: str = "") -> Dict[str, Any]:
         "connected": False,
         "http_used": True,
         "transport": "WIFI_HTTP",
-        "host": http_lower_bridge.active_robot_ip,
+        "host": clean_ip or (http_lower_bridge.active_robot_ip if allow_fleet_fallback else ""),
         "port": http_lower_bridge.default_port,
         "username": "http",
         "latency_ms": -1.0,
