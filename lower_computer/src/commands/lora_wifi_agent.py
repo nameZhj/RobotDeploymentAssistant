@@ -12,7 +12,7 @@ import signal
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.commands.wifi_nmcli_ops import build_configure_ipv4_script, build_connect_script
+from src.commands.wifi_nmcli_ops import build_configure_ipv4_script, build_connect_script, discover_wifi_ifname
 from src.commands.wifi_nmcli_parser import (
     is_forbidden_iface_name,
     parse_device_state,
@@ -83,6 +83,15 @@ class LoraWifiAgent:
             return {"ok": False, "error_code": "INVALID_PARAM", "message": f"未找到无线网卡 '{clean}'"}
         return None
 
+    def _resolve_wifi_ifname(self, ifname: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        clean = (ifname or "").strip() or "wlan0"
+        guard = self._assert_wifi_device(clean)
+        if guard is not None and guard.get("error_code") == "INVALID_PARAM" and clean == "wlan0" and self._bridge is None:
+            alt = discover_wifi_ifname(self._shell)
+            if alt:
+                return alt, self._assert_wifi_device(alt)
+        return clean, guard
+
     def _read_wired_context(self) -> Tuple[List[Dict[str, Any]], List[ipaddress.IPv4Network]]:
         rc, out, _ = self._shell("ip -4 -o addr show 2>/dev/null || true", 5.0)
         return parse_wired_interfaces(out if rc == 0 else "")
@@ -141,9 +150,8 @@ class LoraWifiAgent:
         return {"ok": False, "error_code": "INVALID_PARAM", "message": f"未知 LoRa 配网命令: {cmd}"}
 
     def get_status(self, ifname: str = "wlan0") -> Dict[str, Any]:
-        guard = self._assert_wifi_device(ifname)
-        if guard is not None:
-            return guard
+        ifname, guard = self._resolve_wifi_ifname(ifname)
+        if guard is not None: return guard
         if self._bridge is not None:
             return self._bridge.wifi_status(ifname=ifname)
         q_if = shlex.quote(ifname)
@@ -169,9 +177,8 @@ class LoraWifiAgent:
         return self.get_status(ifname=ifname)
 
     def scan_networks(self, ifname: str = "wlan0", rescan: str = "yes", max_items: int = 30) -> Dict[str, Any]:
-        guard = self._assert_wifi_device(ifname)
-        if guard is not None:
-            return guard
+        ifname, guard = self._resolve_wifi_ifname(ifname)
+        if guard is not None: return guard
         if self._bridge is not None:
             return self._bridge.wifi_scan(ifname=ifname, rescan=rescan, max_items=max_items)
         q_if = shlex.quote(ifname)
@@ -200,9 +207,8 @@ class LoraWifiAgent:
     def connect(
         self, ssid: str, password: str = "", ifname: str = "wlan0", ipv4: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        guard = self._assert_wifi_device(ifname)
-        if guard is not None:
-            return guard
+        ifname, guard = self._resolve_wifi_ifname(ifname)
+        if guard is not None: return guard
         clean_ssid = (ssid or "").strip()
         if not clean_ssid or any(c in clean_ssid for c in "\r\n\x00"):
             return {"ok": False, "error_code": "INVALID_PARAM", "message": "SSID 不能为空且不能包含换行符"}
@@ -246,9 +252,8 @@ class LoraWifiAgent:
         netmask: str = "255.255.255.0", gateway: str = "", dns: str = "",
         target_ssid: str = "", skip_if_same_auto: bool = False,
     ) -> Dict[str, Any]:
-        guard = self._assert_wifi_device(ifname)
-        if guard is not None:
-            return guard
+        ifname, guard = self._resolve_wifi_ifname(ifname)
+        if guard is not None: return guard
         mode = (method or "manual").strip().lower()
         if mode not in ("manual", "auto"):
             return {"ok": False, "error_code": "INVALID_PARAM", "message": "method 仅支持 manual 或 auto (DHCP)"}

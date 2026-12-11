@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -229,6 +230,8 @@ def create_bridge_server(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if os.name == "posix":
+        os.closerange(3, 1024)
     parser = argparse.ArgumentParser(description="G1 Host Loopback Wi-Fi & Docker Bridge")
     parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (must be 127.0.0.1/localhost/::1)")
     parser.add_argument("--port", type=int, default=8091, help="Loopback bind port (default: 8091)")

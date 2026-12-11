@@ -82,6 +82,20 @@ class HttpKeepAlivePool:
             except Exception:
                 pass
 
+    def close_all(self) -> None:
+        """Close and discard all idle pooled connections (e.g. after NIC IP change)."""
+        conns: List[_NoDelayHTTPConnection] = []
+        with self._lock:
+            for bucket in self._idle.values():
+                for conn, _ts in bucket:
+                    conns.append(conn)
+            self._idle.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def request(
         self,
         method: str,

@@ -46,24 +46,23 @@ class PerformanceMonitorPage(QWidget, ShowControlMixin, LiveNavOpsMixin):
         root = QVBoxLayout(self); root.setContentsMargins(6, 6, 6, 6); root.setSpacing(6)
         bar = UPanel(title="演出与现场控制", parent=self, help_text="点击「开始演出」即可自动完成定位与流程编排并启动演出；支持「暂停/继续」、「急停」、机器人「重定位」及 2D 地图「指点前往」。")
         bar.setFixedHeight(88); bl = QHBoxLayout(); bl.setSpacing(8)
-        self.play_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget)
-        self.play_b.clicked.connect(self._cmd_start_show); self.play_stop_b = self.play_b
+        self.play_b = UButton("开始演出", variant="primary", size="sm", icon_name="play", parent=bar.body_widget); self.play_b.clicked.connect(self._cmd_start_show); self.play_stop_b = self.play_b
         self.stop_b = UButton("停止演出", variant="default", size="sm", parent=bar.body_widget); self.stop_b.clicked.connect(self._cmd_stop_show)
-        self.pause_resume_b = UButton("暂停", variant="default", size="sm", parent=bar.body_widget)
-        self.pause_resume_b.setEnabled(False); self.pause_resume_b.clicked.connect(self._on_toggle_pause_resume)
+        self.pause_resume_b = UButton("暂停", variant="default", size="sm", parent=bar.body_widget); self.pause_resume_b.setEnabled(False); self.pause_resume_b.clicked.connect(self._on_toggle_pause_resume)
         self.emg_b = UButton("急停", variant="danger", size="sm", parent=bar.body_widget); self.emg_b.clicked.connect(self._cmd_emergency)
-        self.clear_emg_b = UButton("复位急停", variant="ghost", size="sm", tooltip="解除全部在线机器人的急停锁定 (CLEAR_ESTOP)", parent=bar.body_widget)
-        self.clear_emg_b.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.clear_emg_b.clicked.connect(self._cmd_clear_estop)
+        self.clear_emg_b = UButton("复位急停", variant="ghost", size="sm", tooltip="解除全部在线机器人的急停锁定 (CLEAR_ESTOP)", parent=bar.body_widget); self.clear_emg_b.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.clear_emg_b.clicked.connect(self._cmd_clear_estop)
         self.phase_badge = UBadge("待命", tone="neutral", parent=bar.body_widget)
 
         self.nav_target_sel = USelect([], bar.body_widget); self.nav_target_sel.setMinimumWidth(120)
         self.btn_relocalize = UButton("重定位", variant="default", size="sm", parent=bar.body_widget); self.btn_relocalize.clicked.connect(self._toggle_relocalize_tool)
+        self.btn_restart_loc = UButton("重启定位", variant="default", size="sm", tooltip="调度下位机执行 sudo /opt/vsis_nav/navctl restart localization", parent=bar.body_widget)
+        self.btn_restart_loc.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.btn_restart_loc.clicked.connect(self._cmd_restart_localization)
         self.btn_tool_goal = UButton("指点前往", variant="default", size="sm", parent=bar.body_widget); self.btn_tool_goal.clicked.connect(self._toggle_goal_tool)
         self.ping_b = UButton("刷新状态", variant="ghost", size="sm", icon_name="refresh", parent=bar.body_widget); self.ping_b.clicked.connect(self.refresh_fleet_health)
 
         for w in (self.play_b, self.stop_b, self.pause_resume_b, self.emg_b, self.clear_emg_b, self.phase_badge): bl.addWidget(w)
         bl.addStretch(1)
-        for w in (self.nav_target_sel, self.btn_relocalize, self.btn_tool_goal, self.ping_b): bl.addWidget(w)
+        for w in (self.nav_target_sel, self.btn_relocalize, self.btn_restart_loc, self.btn_tool_goal, self.ping_b): bl.addWidget(w)
         bar.body_layout.addLayout(bl); root.addWidget(bar)
 
         mid = QHBoxLayout(); mid.setSpacing(6)

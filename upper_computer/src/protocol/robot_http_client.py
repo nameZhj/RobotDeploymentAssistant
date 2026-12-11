@@ -158,11 +158,13 @@ class RobotHttpClient(RobotHttpSystemMixin):
     def navctl(
         self, robot_ip: str, action: str, prepare_posture: bool = True, port: Optional[int] = None,
     ) -> RobotHttpResponse:
+        low_act = (action or "").lower()
+        min_t = 360.0 if "finish" in low_act else (65.0 if "restart" in low_act else 35.0)
         return self._request_json(
             "POST", robot_ip, "/api/v1/navigation/navctl",
             payload={"action": action, "prepare_posture": bool(prepare_posture)},
             port=port,
-            timeout_override=max(self._timeout(), 360.0 if "finish" in (action or "").lower() else 35.0),
+            timeout_override=max(self._timeout(), min_t),
         )
 
     def send_nav_goal(self, robot_ip: str, x: float, y: float, yaw: float = 0.0, port: Optional[int] = None) -> RobotHttpResponse:

@@ -193,11 +193,82 @@ if [[ "$ACTION" == "setup_auth" ]]; then
   exit 0
 fi
 
-exec 9>"$LOCK_FILE"
-if ! flock -n 9; then
-  echo "[INFO] 另一个部署/同步任务正在运行，本次跳过。"
-  exit 0
-fi
+lock_held_by_deploy_process() {
+  python3 - "$LOCK_FILE" "$$" <<'PY'
+import os, pathlib, sys
+lock_path = pathlib.Path(sys.argv[1])
+self_pid = int(sys.argv[2])
+try:
+    st = lock_path.stat()
+    target = (st.st_dev, st.st_ino)
+except OSError:
+    sys.exit(1)
+
+my_pid = os.getpid()
+for entry in pathlib.Path("/proc").iterdir():
+    if not entry.name.isdigit():
+        continue
+    pid = int(entry.name)
+    if pid in (self_pid, my_pid):
+        continue
+    fd_dir = entry / "fd"
+    try:
+        fds = list(fd_dir.iterdir())
+    except OSError:
+        continue
+    matched = False
+    for fd in fds:
+        try:
+            fst = os.stat(fd)
+            if (fst.st_dev, fst.st_ino) == target:
+                matched = True
+                break
+        except OSError:
+            continue
+    if not matched:
+        continue
+    try:
+        cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+    except OSError:
+        cmd = ""
+    if "robot_auto_deploy.sh" in cmd or "vsis-lower-update" in cmd:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+acquire_deploy_lock() {
+  exec 9>>"$LOCK_FILE"
+  if flock -n 9; then
+    printf '%s\n' "$$" >"$LOCK_FILE"
+    return 0
+  fi
+  if lock_held_by_deploy_process; then
+    if [[ "$IF_CHANGED" -eq 0 ]]; then
+      echo "[INFO] 另一个部署/同步任务正在运行，等待最多 20s 后重试..."
+      if flock -w 20 9; then
+        printf '%s\n' "$$" >"$LOCK_FILE"
+        return 0
+      fi
+      echo "[INFO] 另一个部署/同步任务仍在运行，请稍后重试。"
+      exit 0
+    fi
+    echo "[INFO] 另一个部署/同步任务正在运行，本次跳过。"
+    exit 0
+  fi
+  echo "[WARN] 检测到旧锁文件被非部署子进程残留占用，正在自动清理并继续执行..."
+  exec 9>&-
+  rm -f "$LOCK_FILE"
+  exec 9>>"$LOCK_FILE"
+  if flock -n 9; then
+    printf '%s\n' "$$" >"$LOCK_FILE"
+    return 0
+  fi
+  echo "[ERROR] 清理残留锁后仍无法获取部署锁 ($LOCK_FILE)。" >&2
+  exit 1
+}
+
+acquire_deploy_lock
 
 case "$ACTION" in
   install_timer) install_timer; exit 0 ;;
@@ -406,7 +477,7 @@ priority_check_and_heal_autostart() {
   if [[ "$SKIP_HOST_BRIDGE" -eq 0 && -x "${BRIDGE_DIR}/start_host_bridge.sh" ]]; then
     if ! python3 -c "import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:${BRIDGE_PORT}/internal/health', timeout=1.5); exit(0 if r.status==200 else 1)" >/dev/null 2>&1; then
       echo "[PRECHECK] 宿主机桥接 :${BRIDGE_PORT} 未运行，正在主动启动..."
-      bash "${BRIDGE_DIR}/start_host_bridge.sh" || true
+      bash "${BRIDGE_DIR}/start_host_bridge.sh" 9>&- || true
     fi
   fi
 }
@@ -451,7 +522,7 @@ echo "[2/6] 已确认容器 $CONTAINER 正在运行（不重建、不修改 /hom
 TMP_TAR="/tmp/vsis_lower_sync_$$.tar.gz"
 TMP_START_SH="/tmp/vsis_start_in_container_$$.sh"
 TMP_BRIDGE_SH="/tmp/vsis_start_host_bridge_$$.sh"
-cleanup() { rm -f "$TMP_TAR" "$TMP_START_SH" "$TMP_BRIDGE_SH"; }
+cleanup() { rm -f "$TMP_TAR" "$TMP_START_SH" "$TMP_BRIDGE_SH"; exec 9>&- 2>/dev/null || true; }
 trap cleanup EXIT
 
 python3 - "$SRC_LOWER_DIR" "$TMP_TAR" <<'PY'
@@ -543,7 +614,7 @@ ${BRIDGE_FLAG}  --motion-udp-host "${MOTION_UDP_HOST}" \\
   --motion-udp-source-ip "${MOTION_UDP_SRC_IP}" \\
   --motion-udp-source-port ${MOTION_UDP_SRC_PORT} \\
   --lora-serial-port auto \\
-  > "\${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null &
+  > "\${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null 9>&- &
 for _ in \$(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done
 exit 0
 EOF
@@ -566,12 +637,12 @@ BRIDGE_DIR="$BRIDGE_DIR"
 pkill -f "python3.*\${BRIDGE_DIR}/host_wifi_bridge\.py" >/dev/null 2>&1 || true
 sleep 0.3
 cd "\${BRIDGE_DIR}"
-nohup setsid python3 "\${BRIDGE_DIR}/host_wifi_bridge.py" --host 127.0.0.1 --port ${BRIDGE_PORT} > "\${BRIDGE_DIR}/host_bridge.log" 2>&1 < /dev/null &
+nohup setsid python3 "\${BRIDGE_DIR}/host_wifi_bridge.py" --host 127.0.0.1 --port ${BRIDGE_PORT} > "\${BRIDGE_DIR}/host_bridge.log" 2>&1 < /dev/null 9>&- &
 sleep 0.5
 EOF
   cp "$TMP_BRIDGE_SH" "${BRIDGE_DIR}/start_host_bridge.sh"
   chmod +x "${BRIDGE_DIR}/start_host_bridge.sh"
-  bash "${BRIDGE_DIR}/start_host_bridge.sh"
+  bash "${BRIDGE_DIR}/start_host_bridge.sh" 9>&-
   echo "[5/6] 已同步并重启宿主机 Wi-Fi 桥接 (127.0.0.1:${BRIDGE_PORT})"
 else
   echo "[5/6] 已跳过宿主机桥接"

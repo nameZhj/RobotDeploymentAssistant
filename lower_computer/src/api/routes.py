@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -86,7 +88,10 @@ class LowerComputerContext:
         if self.motion_udp is not None:
             self.motion_udp.set_event_callback(self.safety.on_udp_event)
         self.motion_exec.set_stop_nav_hook(self.stop_navigation_for_dance); self.slam_tap.set_robot_state(self.safety.build_robot_state())
-        self.host_bridge = HostBridgeClient(self.cfg.host_bridge_url) if self.cfg.host_bridge_url else None
+        bridge_url = (self.cfg.host_bridge_url or "").strip()
+        if not bridge_url and os.name == "posix" and shutil.which("nmcli") is None:
+            bridge_url = "http://127.0.0.1:8091"
+        self.host_bridge = HostBridgeClient(bridge_url) if bridge_url else None
         self.system_ops, self.lora_wifi = SystemOpsService(self.cfg, self.config_reader, host_bridge=self.host_bridge), LoraWifiAgent(host_bridge=self.host_bridge)
         self.mapping_mgr = MappingSessionManager(self); self.task_chain.set_ensure_localization_hook(self.mapping_mgr.ensure_localization_ready)
         self.watchdog = TeleopDeadmanWatchdog(on_timeout=self._on_watchdog_timeout, timeout_s=0.80); self.motion_exec.set_watchdog(self.watchdog)

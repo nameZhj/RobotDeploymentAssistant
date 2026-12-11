@@ -1,10 +1,28 @@
 # @file: src/commands/wifi_nmcli_ops.py
-# @brief: Resilient nmcli shell command builders for onboard Wi-Fi connect and IPv4 modification.
-# @exports: build_connect_script, build_configure_ipv4_script
+# @brief: Resilient nmcli shell command builders and Wi-Fi device discovery for onboard Wi-Fi control.
+# @exports: build_connect_script, build_configure_ipv4_script, discover_wifi_ifname
 
 from __future__ import annotations
 
 import shlex
+from typing import Callable, Tuple
+
+from src.commands.wifi_nmcli_parser import is_forbidden_iface_name
+
+
+def discover_wifi_ifname(shell_fn: Callable[[str, float], Tuple[int, str, str]]) -> str:
+    """Return the first active or available non-forbidden wireless interface name via nmcli."""
+    rc, out, _ = shell_fn("export LC_ALL=C TERM=dumb PAGER= && nmcli -t -f DEVICE,TYPE device status 2>/dev/null || true", 4.0)
+    if rc != 0 or not out:
+        return ""
+    for line in out.splitlines():
+        dev, sep, kind = line.strip().rpartition(":")
+        if not sep:
+            continue
+        clean_dev = dev.strip().replace("\\:", ":")
+        if kind.strip().lower() in ("wifi", "802-11-wireless") and clean_dev and not is_forbidden_iface_name(clean_dev):
+            return clean_dev
+    return ""
 
 
 def _ssid_lookup_loop(target_var: str, out_var: str) -> str:

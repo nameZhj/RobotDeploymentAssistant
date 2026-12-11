@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
 from src.services.home_deploy_ops import config_autostart_op
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
@@ -90,6 +91,7 @@ class OpsCenterModal(QDialog):
         self.tab_robots.selectOpsTargetRequested.connect(self._on_robot_ops_selected)
         self.target_bar.targetChanged.connect(self._on_ops_target_changed)
         self.tab_network.statusChanged.connect(self.statusChanged.emit)
+        self.tab_network.wiredTargetRequested.connect(self._on_wired_target_requested)
         self.tab_env_license.licenseDeployed.connect(self.licenseDeployed.emit)
         self.tab_image.danceUpdated.connect(self.danceUpdated.emit)
         self.tab_image.statusChanged.connect(self.statusChanged.emit)
@@ -203,6 +205,10 @@ class OpsCenterModal(QDialog):
     def _on_robot_ops_selected(self, rid: str, ip: str, port: int) -> None:
         self.target_bar.select_target(rid, ip, port)
         self._toast(f"已切换独立运维目标: Robot {rid} ({ip or '无 IP'})", "info")
+
+    def _on_wired_target_requested(self, wired_ip: str) -> None:
+        clean_ip = (wired_ip or WIRED_DEFAULT_ROBOT_IP).strip()
+        self.target_bar.select_target("WIRED" if clean_ip == WIRED_DEFAULT_ROBOT_IP else "CUSTOM", clean_ip)
 
     def _on_ops_target_changed(self, _rid: str, _ip: str, _port: int) -> None:
         if self._closing or self.active_tab in ("tab-robots", "tab-tutorial"):

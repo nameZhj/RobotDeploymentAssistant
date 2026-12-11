@@ -143,6 +143,43 @@ class LiveNavOpsMixin:
     def _toggle_relocalize_tool(self) -> None:
         self._set_map_tool("view" if self.map2d.draw_mode == "set_initialpose" else "set_initialpose")
 
+    def _cmd_restart_localization(self) -> Optional[TaskHandle]:
+        if getattr(self, "_show_state", "idle") != "idle":
+            self.state.notify("演出进行中，请先停止演出后再重启定位", "warn"); return None
+        tid, ip = self._active_nav_target_and_ip()
+        if not ip:
+            self.state.notify("请先添加并选择机器人", "warn"); return None
+        self._set_map_tool("view"); self.state.live_poses.clear_nav_paths([tid]); self._sync_live_nav_overlay_from_store()
+        self.state.bus.publish(StudioEvent.GLOBAL_STATUS_UPDATED, {"ip": ip, "online": True, "has_pose": False, "locating": True})
+        if hasattr(self, "log_box"):
+            self.log_box.appendPlainText(f"[重启定位 {tid}@{ip}] 正在执行 sudo /opt/vsis_nav/navctl restart localization...")
+        return run_in_background(
+            lambda: self.state.http_rpc.navctl(ip, "restart localization", prepare_posture=False),
+            on_done=lambda res, t=tid, h=ip: self._on_restart_localization_done(t, h, res),
+            on_error=lambda err, t=tid, h=ip: self._on_restart_localization_err(t, h, err),
+            busy_widgets=[self.btn_restart_loc], busy_text=f"正在重启 [{tid}] 定位服务...",
+            notifier=self.state.notify, button_labels={self.btn_restart_loc: "重启中..."},
+        )
+
+    def _on_restart_localization_done(self, tid: str, ip: str, res: Any) -> None:
+        data = res.data if isinstance(res.data, dict) else {}
+        msg = str(data.get("message") or data.get("reason") or res.message or ("重启定位启动成功" if res.ok else "重启定位启动失败"))
+        log_diag_event("UI_RESTART_LOC", f"[{tid}@{ip}] {msg}", ok=res.ok, status=res.status_code)
+        if hasattr(self, "log_box"):
+            self.log_box.appendPlainText(f"[重启定位 {tid}@{ip}] {'启动成功' if res.ok else '启动失败'}: {msg}")
+        self.state.notify(f"[{tid}] {msg}", "ok" if res.ok else "danger")
+        self._last_ensure_loc_mono.pop(ip, None)
+        if res.ok and callable(getattr(self, "refresh_fleet_health", None)):
+            self.refresh_fleet_health()
+        self._sync_live_nav_overlay_from_store()
+
+    def _on_restart_localization_err(self, tid: str, ip: str, err: str) -> None:
+        brief = str(err or "未知错误").splitlines()[0]
+        log_diag_event("UI_RESTART_LOC", f"[{tid}@{ip}] {brief}", ok=False)
+        if hasattr(self, "log_box"):
+            self.log_box.appendPlainText(f"[重启定位 {tid}@{ip}] 启动失败: {brief}")
+        self.state.notify(f"[{tid}] 重启定位失败: {brief}", "danger")
+
     def _run_auto_relocalize(self) -> Optional[TaskHandle]:
         tid, ip = self._active_nav_target_and_ip()
         if not ip:
@@ -201,13 +238,7 @@ class LiveNavOpsMixin:
         grid_img = getattr(self.map2d, "_grid_img", None)
         ox, oy, res = getattr(self.map2d, "_grid_meta", (0.0, 0.0, 0.05))
         if is_world_point_blocked(grid_img, ox, oy, res, x, y, clearance_m=0.1):
-            show_alert_dialog(
-                self,
-                "绘制点不合法",
-                "目标点位于地图障碍物上或距离障碍物不足 0.1 米，已拒绝该路线，请重新选择空旷位置。",
-                confirm_text="我知道了",
-                tone="warn",
-            )
+            show_alert_dialog(self, "绘制点不合法", "目标点位于地图障碍物上或距离障碍物不足 0.1 米，已拒绝该路线，请重新选择空旷位置。", confirm_text="我知道了", tone="warn")
             self.state.notify("绘制点不合法：目标点位于障碍物或距离障碍物不足 0.1 米", "warn")
             return None
 
@@ -219,26 +250,15 @@ class LiveNavOpsMixin:
 
         prev_goal = self.map2d._live_nav.active_goal
         self.map2d.set_live_nav_overlay(pose=None, active_goal=(x, y, yaw))
-        confirmed = show_confirm_dialog(
-            self,
-            "确认前往",
-            "是否确认让机器人前往当前选定位置？",
-            confirm_text="确认",
-            cancel_text="取消",
-            tone="info",
-        )
+        confirmed = show_confirm_dialog(self, "确认前往", "是否确认让机器人前往当前选定位置？", confirm_text="确认", cancel_text="取消", tone="info")
         if not confirmed:
-            self.map2d._live_nav.active_goal = prev_goal
-            self.map2d.update()
-            return None
+            self.map2d._live_nav.active_goal = prev_goal; self.map2d.update(); return None
 
         rx, ry, ryaw = self.state.stage_pose_to_ros(x, y, yaw, target_id=tid)
         self._set_map_tool("view")
         return run_in_background(
             lambda: self.state.http_rpc.send_nav_goal(ip, rx, ry, ryaw),
-            on_done=lambda r: self._on_nav_goal_done(x, y, yaw, r),
-            busy_text="正在发送目标位置...",
-            notifier=self.state.notify,
+            on_done=lambda r: self._on_nav_goal_done(x, y, yaw, r), busy_text="正在发送目标位置...", notifier=self.state.notify,
         )
 
     def _on_nav_goal_done(self, x: float, y: float, yaw: float, res) -> None:

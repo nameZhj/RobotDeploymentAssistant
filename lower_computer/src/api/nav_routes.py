@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from src.config.agent_logger import log_agent_event
@@ -24,6 +25,8 @@ def _handle_navctl(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int
     trace: Optional[Dict[str, Any]] = None
     if is_start_op and ctx.arbiter.is_estop_locked:
         return 409, {"ok": False, "code": "ESTOP_LOCKED", "message": "急停锁定生效，禁止启动导航或建图"}, "application/json"
+    if low == "restart localization" and ctx.task_chain.state.status in ("PREPARING", "READY", "RUNNING", "PAUSED", "WAITING_BARRIER"):
+        return 409, {"ok": False, "code": "STATE_CONFLICT", "message": "任务链正在执行中，禁止重启定位"}, "application/json"
 
     if is_start_op and prepare_posture:
         err_resp, trace = ctx.mapping_mgr.prepare_posture_for_nav(low)
@@ -33,11 +36,47 @@ def _handle_navctl(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int
     if low in ("start mapping", "restart mapping"):
         ctx.safety.set_nav_mode("mapping")
     elif low in ("start localization", "restart localization", "finish-mapping"):
+        if low == "restart localization":
+            ctx.slam_tap.stop(clear_pose=True)
         ensure_loc_map_present(ctx)
 
-    res = ctx.navctl.execute(action)
+    exec_timeout = 45.0 if is_start_op else (300.0 if "finish" in low else 20.0)
+    res = ctx.navctl.execute(action, timeout_s=exec_timeout)
     reset_inproc_publishers()
-    if res.ok:
+    out = res.to_dict()
+    http_code = 200 if res.ok else (503 if not res.available else 400)
+    if res.ok and low == "restart localization":
+        try:
+            wait_timeout_s = max(1.0, min(25.0, float(data.get("wait_timeout_s", 12.0) or 12.0)))
+        except (ValueError, TypeError):
+            wait_timeout_s = 12.0
+        deadline = time.monotonic() + wait_timeout_s
+        ros_ready = ctx.ros_bridge.is_ros_master_reachable()
+        while not ros_ready and time.monotonic() < deadline:
+            time.sleep(0.25)
+            ros_ready = ctx.ros_bridge.is_ros_master_reachable()
+        if ros_ready:
+            ctx.safety.set_nav_mode("localization")
+            ctx.discovery.discover_topics(force=True)
+            ctx.slam_tap.start(mapping_mode=False)
+            out["ros_available"] = True
+            out["streaming_active"] = ctx.slam_tap.is_streaming()
+            out["message"] = "重启定位启动成功（定位服务已就绪）"
+        else:
+            alive, _cur_mode = ctx.mapping_mgr._probe_navctl_state()
+            if alive is False:
+                out["ok"] = False
+                out["ros_available"] = False
+                out["message"] = "重启定位命令已执行，但定位服务未存活（启动失败）"
+                http_code = 503
+            else:
+                ctx.safety.set_nav_mode("localization")
+                ctx.slam_tap.start(mapping_mode=False)
+                out["ros_available"] = False
+                out["booting"] = True
+                out["streaming_active"] = ctx.slam_tap.is_streaming()
+                out["message"] = "重启定位启动成功（定位节点初始化中，请稍候位姿同步）"
+    elif res.ok:
         if "stop" in low:
             ctx.safety.set_nav_mode("stopped")
             ctx.slam_tap.stop()
@@ -52,19 +91,18 @@ def _handle_navctl(ctx: LowerComputerContext, data: Dict[str, Any]) -> Tuple[int
     elif low in ("start mapping", "restart mapping") and not ctx.navctl.active_mode:
         ctx.safety.set_nav_mode("")
 
-    out = res.to_dict()
     if not out.get("message"):
-        out["message"] = res.reason or (f"navctl {low} 执行成功" if res.ok else f"navctl {low} 失败")
+        out["message"] = res.reason or (f"navctl {low} 执行成功" if out.get("ok") else f"navctl {low} 失败")
     if trace is not None:
         out["posture_trace"] = trace
 
-    if res.ok and is_start_op:
+    if out.get("ok") and is_start_op:
         post = ctx.mapping_mgr.inspect_post_nav_state(low)
         if post is not None:
             out["post_state"] = post
 
     ctx.slam_tap.set_robot_state(ctx.safety.build_robot_state())
-    return (200 if res.ok else (503 if not res.available else 400)), out, "application/json"
+    return http_code, out, "application/json"
 
 
 def dispatch_nav_route(

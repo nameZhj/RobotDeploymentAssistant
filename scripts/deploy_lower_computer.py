@@ -177,7 +177,7 @@ def _render_container_start_sh(
         f"  --motion-udp-source-ip {shlex.quote(motion_udp_source_ip)} \\\n"
         f"  --motion-udp-source-port {int(motion_udp_source_port)} \\\n"
         '  --lora-serial-port auto \\\n'
-        '  > "${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null &\n'
+        '  > "${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null 9>&- &\n'
         'for _ in $(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done\n'
         "exit 0\n"
     )
@@ -192,7 +192,7 @@ def _render_host_bridge_sh(bridge_dir: str, bridge_port: int) -> str:
         "sleep 0.3\n"
         'cd "${BRIDGE_DIR}"\n'
         f'nohup setsid python3 "${{BRIDGE_DIR}}/host_wifi_bridge.py" --host 127.0.0.1 --port {int(bridge_port)} '
-        '> "${BRIDGE_DIR}/host_bridge.log" 2>&1 < /dev/null &\n'
+        '> "${BRIDGE_DIR}/host_bridge.log" 2>&1 < /dev/null 9>&- &\n'
         "sleep 0.5\n"
     )
 

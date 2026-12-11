@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
 from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP, get_default_http_port
+from src.protocol.http_keepalive_pool import get_http_keepalive_pool
 from src.services.home_conn_ops import get_fleet_snapshot_op, get_single_robot_status_op
 from src.ui.common.async_task import run_in_background
 
@@ -50,7 +51,7 @@ class OpsTargetBar(QWidget):
         self.btn_probe = QPushButton("检测", self)
         self.btn_probe.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_probe.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_probe.clicked.connect(self.probe_current)
+        self.btn_probe.clicked.connect(self._on_probe_clicked)
         lay.addWidget(self.btn_probe)
 
         self.status_badge = QLabel("未检测", self)
@@ -122,10 +123,13 @@ class OpsTargetBar(QWidget):
                 f"Robot {rid} ({rip or '未配IP'})",
                 {"id": rid, "ip": rip, "port": rport, "custom": False},
             )
+        self.target_combo.addItem("LoRa 串口 (备用通道)", {"id": "LORA", "ip": "LORA", "port": 0, "custom": False})
         self.target_combo.addItem("自定义单机 IP...", {"id": "CUSTOM", "ip": "", "port": self._def_port, "custom": True})
 
         pick = 0
-        if want_id == "CUSTOM" or (want_ip and want_ip != WIRED_DEFAULT_ROBOT_IP and not any(str(r.get("ip") or "").strip() == want_ip for r in robots)):
+        if want_id == "LORA":
+            pick = self.target_combo.count() - 2
+        elif want_id == "CUSTOM" or (want_ip and want_ip != WIRED_DEFAULT_ROBOT_IP and not any(str(r.get("ip") or "").strip() == want_ip for r in robots)):
             pick = self.target_combo.count() - 1
             if want_ip:
                 self.custom_ip_input.setText(want_ip)
@@ -163,13 +167,26 @@ class OpsTargetBar(QWidget):
     def _on_custom_commit(self) -> None:
         self._emit_and_probe()
 
+    def _on_probe_clicked(self) -> None:
+        get_http_keepalive_pool().close_all()
+        rid, ip, _ = self.current_target()
+        if rid == "CUSTOM" and not ip:
+            self.probe_current()
+            return
+        self._emit_and_probe()
+
     def _emit_and_probe(self) -> None:
+        get_http_keepalive_pool().close_all()
         rid, ip, port = self.current_target()
         self.probe_current()
         self.targetChanged.emit(rid, ip, port)
 
     def probe_current(self) -> None:
         rid, ip, port = self.current_target()
+        if rid == "LORA" or ip.upper() == "LORA":
+            self._probe_seq += 1
+            self._set_badge("idle", "LoRa 串口模式")
+            return
         if not ip:
             self._set_badge("offline", f"{rid}: 无 IP")
             return
