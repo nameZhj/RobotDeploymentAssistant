@@ -80,8 +80,13 @@ def get_single_robot_status_op(host: str, port: int = 0) -> Dict[str, Any]:
     }
 
 
-def connect_robot_op(host: str = "", port: int = 0, update_global_active: bool = False) -> Dict[str, Any]:
-    """Connect directly to a robot's HTTP :8090 endpoint (mapping legacy port 22 to default HTTP)."""
+def connect_robot_op(
+    host: str = "",
+    port: int = 0,
+    update_global_active: bool = False,
+    allow_ssh_fallback: bool = True,
+) -> Dict[str, Any]:
+    """Connect directly to a robot's HTTP :8090 endpoint, optionally falling back to target-matched SSH."""
     clean_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
     raw_port = int(port or 0)
     use_port = http_lower_bridge.default_port if raw_port in (0, 22) else raw_port
@@ -92,14 +97,39 @@ def connect_robot_op(host: str = "", port: int = 0, update_global_active: bool =
         return {
             "success": True,
             "connected": True,
+            "ssh_connected": False,
             "transport": "WIFI_HTTP",
             "host": clean_host,
             "port": use_port,
+            "robot_id": str(health.get("robot_id") or ""),
             "msg": f"HTTP 直连成功 ({clean_host}:{use_port})",
+        }
+    if allow_ssh_fallback and clean_host and ssh_manager.host == clean_host and ssh_manager.username and ssh_manager.password:
+        ok_ssh, ssh_msg = ssh_manager.connect(timeout=4.0)
+        if ok_ssh:
+            return {
+                "success": True,
+                "connected": True,
+                "ssh_connected": True,
+                "transport": "SSH",
+                "host": clean_host,
+                "port": int(ssh_manager.port or 22),
+                "robot_id": "",
+                "msg": f"HTTP 未上线，SSH 直连成功 ({clean_host}:{ssh_manager.port})",
+            }
+        return {
+            "success": False,
+            "connected": False,
+            "ssh_connected": False,
+            "transport": "SSH",
+            "host": clean_host,
+            "port": use_port,
+            "msg": f"HTTP 与 SSH 均连接失败: {ssh_msg}",
         }
     return {
         "success": False,
         "connected": False,
+        "ssh_connected": False,
         "transport": "WIFI_HTTP",
         "host": clean_host,
         "port": use_port,

@@ -25,6 +25,7 @@ class WizardStep1ConnectPrecheck(QWidget):
         self,
         toast_mgr: Optional[Any] = None,
         target_ip_getter: Optional[Callable[[], str]] = None,
+        target_ctx_getter: Optional[Callable[[], dict]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -37,6 +38,7 @@ class WizardStep1ConnectPrecheck(QWidget):
         self.connect_panel = WizardStep1Connect(
             toast_mgr=toast_mgr,
             target_ip_getter=target_ip_getter,
+            target_ctx_getter=target_ctx_getter,
             embedded=True,
             parent=self,
         )
@@ -62,6 +64,7 @@ class WizardStep1ConnectPrecheck(QWidget):
         root.addLayout(footer)
 
         self.connect_panel.targetConnected.connect(self._on_target_connected)
+        self.connect_panel.loraOnlyDetected.connect(self._on_lora_only)
         self.connect_panel.statusChanged.connect(self.statusChanged.emit)
         self.precheck_panel.advanceToStepRequested.connect(self.advanceToStepRequested.emit)
 
@@ -82,6 +85,10 @@ class WizardStep1ConnectPrecheck(QWidget):
         self.targetConnected.emit(host, port)
         if not self._closing:
             self.precheck_panel.run_precheck(auto_advance=True, robot_ip=host)
+
+    def _on_lora_only(self, lora_port: str) -> None:
+        if not self._closing:
+            self.precheck_panel.show_lora_only_hint(lora_port)
 
     def on_enter(self, auto_trigger: bool = True) -> None:
         self.precheck_panel.reset_idle_hint()

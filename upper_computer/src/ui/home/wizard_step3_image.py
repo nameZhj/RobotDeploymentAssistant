@@ -247,7 +247,7 @@ class WizardStep3Image(QWidget):
         rp = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
         self.btn_load_image.setEnabled(False); self.load_wrap.show()
         self._set_load_progress(5.0, "准备解压加载镜像..."); self._load_ticker.start()
-        self._active_load_task = run_load_image_stream_op(self._emitter, rp)
+        self._active_load_task = run_load_image_stream_op(self._emitter, rp, robot_ip=self._target_ip())
 
     def _tick_load_progress(self) -> None:
         if 20.0 <= self._load_pct < 91.5:

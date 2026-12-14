@@ -80,12 +80,13 @@ class OpsCenterModal(QDialog):
         self.stack = QStackedWidget(body)
         self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
         self.tab_robots = OpsTabRobots(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
-        self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
-        self.tab_env_license = OpsTabEnvLicense(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
+        ctx_getter = self.target_bar.current_context
+        self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, target_ctx_getter=ctx_getter, parent=self.stack)
+        self.tab_env_license = OpsTabEnvLicense(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, target_ctx_getter=ctx_getter, parent=self.stack)
         self.tab_license = self.tab_env_license.license_panel
         self.tab_precheck = self.tab_env_license.precheck_panel
-        self.tab_image = OpsTabImage(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
-        self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, parent=self.stack)
+        self.tab_image = OpsTabImage(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, target_ctx_getter=ctx_getter, parent=self.stack)
+        self.tab_logs = OpsTabLogs(toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, target_ctx_getter=ctx_getter, parent=self.stack)
         self.tab_tutorial = OpsTabTutorial(parent=self.stack)
         self.tab_robots.fleetChanged.connect(lambda: (self.statusChanged.emit(), self.target_bar.reload_options()))
         self.tab_robots.selectOpsTargetRequested.connect(self._on_robot_ops_selected)
@@ -177,9 +178,8 @@ class OpsCenterModal(QDialog):
         self._closing = False; self.target_bar._closing = False
         for w in self._tab_widgets.values():
             if hasattr(w, "_closing"): w._closing = False
-        home_sel = self._fleet_banner.get_effective_selected_robots() if self._fleet_banner is not None else None
-        self.target_bar.reload_options(auto_from_home_selected=home_sel)
-        self.target_bar.probe_current()
+        self.target_bar.reload_options()
+        self.target_bar.probe_current(emit_on_resolve=True)
         if not self.isMaximized() and (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             if geo.width() > 200 and geo.height() > 200:
@@ -208,10 +208,18 @@ class OpsCenterModal(QDialog):
 
     def _on_wired_target_requested(self, wired_ip: str) -> None:
         clean_ip = (wired_ip or WIRED_DEFAULT_ROBOT_IP).strip()
-        self.target_bar.select_target("WIRED" if clean_ip == WIRED_DEFAULT_ROBOT_IP else "CUSTOM", clean_ip)
+        if clean_ip == WIRED_DEFAULT_ROBOT_IP:
+            self.target_bar.select_target("AUTO", "")
+        else:
+            self.target_bar.select_target("CUSTOM", clean_ip)
 
     def _on_ops_target_changed(self, _rid: str, _ip: str, _port: int) -> None:
-        if self._closing or self.active_tab in ("tab-robots", "tab-tutorial"):
+        if self._closing:
+            return
+        for k, w in self._tab_widgets.items():
+            if k not in ("tab-robots", "tab-tutorial") and callable(rst := getattr(w, "reset_for_target_change", None)):
+                rst()
+        if self.active_tab in ("tab-robots", "tab-tutorial"):
             return
         cur = self._tab_widgets.get(self.active_tab)
         if cur is not None and callable(act := getattr(cur, "on_activated", None)):

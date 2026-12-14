@@ -18,7 +18,13 @@ class OpsTabEnvLicense(QWidget):
 
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        toast_mgr: Optional[Any] = None,
+        target_ip_getter: Optional[Callable[[], str]] = None,
+        target_ctx_getter: Optional[Callable[[], dict]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._closing_flag = False
 
@@ -26,8 +32,8 @@ class OpsTabEnvLicense(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
-        self.license_panel = OpsTabLicense(toast_mgr=toast_mgr, embedded=True, target_ip_getter=target_ip_getter, parent=self)
-        self.precheck_panel = OpsTabPrecheck(toast_mgr=toast_mgr, embedded=False, target_ip_getter=target_ip_getter, parent=self)
+        self.license_panel = OpsTabLicense(toast_mgr=toast_mgr, embedded=True, target_ip_getter=target_ip_getter, target_ctx_getter=target_ctx_getter, parent=self)
+        self.precheck_panel = OpsTabPrecheck(toast_mgr=toast_mgr, embedded=False, target_ip_getter=target_ip_getter, target_ctx_getter=target_ctx_getter, parent=self)
         self.precheck_panel.setMinimumHeight(200)
         self.license_panel.licenseDeployed.connect(self._on_license_deployed)
 
@@ -52,6 +58,10 @@ class OpsTabEnvLicense(QWidget):
 
     def fix_item(self, key: str) -> None:
         self.precheck_panel.fix_item(key)
+
+    def reset_for_target_change(self) -> None:
+        self.license_panel.reset_for_target_change()
+        self.precheck_panel.reset_for_target_change()
 
     def on_activated(self) -> None:
         self.license_panel.on_activated()

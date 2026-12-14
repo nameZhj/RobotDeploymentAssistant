@@ -49,7 +49,7 @@ class OpsProcessStatusCard(QFrame):
 
     def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setProperty("homeCard", True); self._toast_mgr, self._closing, self._active_task, self._target_ip_getter = toast_mgr, False, None, target_ip_getter
+        self.setProperty("homeCard", True); self._toast_mgr, self._closing, self._active_task, self._target_ip_getter, self._target_seq = toast_mgr, False, None, target_ip_getter, 0
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(lambda tid, line, err: (self.logMessage.emit(line, err) if not self._closing and tid == self._active_task else None))
         self._emitter.taskFinished.connect(self._on_start_finished)
@@ -77,12 +77,17 @@ class OpsProcessStatusCard(QFrame):
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
-    def check_process_status(self) -> None:
-        tip = self._target_ip()
-        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=self.apply_process_status)
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self._active_task = None; self._stop_refresh_timer.stop()
+        self.apply_process_status({"connected": False})
 
-    def apply_process_status(self, res: Any) -> None:
-        if self._closing or not isinstance(res, dict) or not res.get("connected"):
+    def check_process_status(self) -> None:
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=lambda r, s=seq: self.apply_process_status(r, s))
+
+    def apply_process_status(self, res: Any, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq): return
+        if not isinstance(res, dict) or not res.get("connected"):
             self.dot_lbl.setStyleSheet("color: #94a3b8; font-size: 10px;"); self.lbl_status_text.setText("未连接")
             self.badge_ctrl.setText("运控 (g1_ctrl): 未连接"); self.badge_http.setText("HTTP 服务 (8090): 未连接")
             self._style_sub(self.badge_ctrl, False); self._style_sub(self.badge_http, False); return
@@ -220,9 +225,11 @@ class OpsDockerImageCard(QFrame):
 
     def docker_load(self) -> None:
         if not self.btn_load.isEnabled() or not self.remote_tar_path: return
+        tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+        if not tip: self._toast("请先选择或连接单机 IP 目标（有线/无线）", "warning"); return
         self.btn_load.setEnabled(False); self.btn_load.setText("安装中 (1~3分钟)..."); self.load_box.show()
         self._load_pct = 15.0; self.load_bar.setValue(15); self.lbl_load.setText("15% · 检查镜像包压缩状态...")
-        self._load_ticker.start(); self._active_load_task = run_load_image_stream_op(self._emitter, self.remote_tar_path)
+        self._load_ticker.start(); self._active_load_task = run_load_image_stream_op(self._emitter, self.remote_tar_path, robot_ip=tip)
 
     def _tick_load(self) -> None:
         if self._load_pct < 92.0:

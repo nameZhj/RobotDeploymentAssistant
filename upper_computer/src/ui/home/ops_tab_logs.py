@@ -55,11 +55,11 @@ class OpsTabLogs(QWidget):
     fixActionRequested = Signal(str)
     fullscreenToggled = Signal(bool)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, target_ctx_getter: Optional[Callable[[], Dict[str, Any]]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._is_active, self.is_fullscreen, self._target_ip_getter = toast_mgr, False, False, False, target_ip_getter
+        self._toast_mgr, self._closing, self._is_active, self.is_fullscreen, self._target_ip_getter, self._target_ctx_getter = toast_mgr, False, False, False, target_ip_getter, target_ctx_getter
         self.current_log_type, self.current_container, self.current_lines = "container", "", 500
-        self.last_raw_text, self._last_container_fetch_at = "", 0.0
+        self.last_raw_text, self._last_container_fetch_at, self._target_seq = "", 0.0, 0
 
         self._auto_timer = QTimer(self); self._auto_timer.setInterval(3000)
         self._auto_timer.timeout.connect(self._on_auto_tick)
@@ -152,18 +152,31 @@ class OpsTabLogs(QWidget):
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
+    def _is_lora_mode(self) -> bool:
+        return bool(self._target_ctx_getter and str((self._target_ctx_getter() or {}).get("transport") or "") == "lora_serial")
+
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self._last_container_fetch_at = 0.0; self.last_raw_text = ""
+        self.console.setHtml("<div style='color:#94a3b8;'>已切换单机目标，等待加载日志...</div>")
+        self.render_diagnostics([])
+
     def _refresh_container_fallback(self, target_container: str = "") -> None:
         now = time.monotonic()
         if now - self._last_container_fetch_at < 15.0: return
-        self._last_container_fetch_at = now; tip = self._target_ip()
-        run_in_background(lambda: list_containers_op(robot_ip=tip), on_done=lambda r: self.update_container_dropdown((r or {}).get("containers") or (r or {}).get("running_containers"), target_container))
+        self._last_container_fetch_at = now; tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: list_containers_op(robot_ip=tip), on_done=lambda r, s=seq: (self.update_container_dropdown((r or {}).get("containers") or (r or {}).get("running_containers"), target_container) if s == self._target_seq else None))
 
     def fetch_current_logs(self, is_background: bool = False) -> None:
-        lt, c_name, lines, tip = self.current_log_type, self.current_container or "vsis_g1", self.current_lines, self._target_ip()
-        run_in_background(lambda: fetch_logs_op(lt, c_name, lines, robot_ip=tip), on_done=lambda r: self._on_logs_done(r, is_background), on_error=lambda e: self._on_logs_err(e, is_background))
+        if self._is_lora_mode():
+            self._auto_timer.stop()
+            self.last_raw_text = "当前通过 LoRa 串口连接，仅支持「网络管理」配网；实时日志诊断需接入有线或无线网络。"
+            self.console.setHtml(f"<div style='color:#fbbf24;padding:10px;'>{self.last_raw_text}</div>")
+            self.render_diagnostics([]); return
+        lt, c_name, lines, tip, seq = self.current_log_type, self.current_container or "vsis_g1", self.current_lines, self._target_ip(), self._target_seq
+        run_in_background(lambda: fetch_logs_op(lt, c_name, lines, robot_ip=tip), on_done=lambda r, s=seq: self._on_logs_done(r, is_background, s), on_error=lambda e, s=seq: self._on_logs_err(e, is_background, s))
 
-    def _on_logs_done(self, res: Any, _bg: bool) -> None:
-        if self._closing or not isinstance(res, dict): return
+    def _on_logs_done(self, res: Any, _bg: bool, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq) or not isinstance(res, dict): return
         if res.get("available_containers"): self.update_container_dropdown(res["available_containers"], str(res.get("target_container") or ""))
         elif self.current_log_type == "container": self._refresh_container_fallback(str(res.get("target_container") or ""))
         if res.get("success"):
@@ -172,8 +185,8 @@ class OpsTabLogs(QWidget):
             self.last_raw_text = str(res.get("raw_text") or res.get("msg") or "拉取日志失败，请检查连接")
             self.render_logs(self.last_raw_text); self.render_diagnostics([])
 
-    def _on_logs_err(self, err: Any, is_bg: bool) -> None:
-        if self._closing: return
+    def _on_logs_err(self, err: Any, is_bg: bool, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq): return
         self.last_raw_text = f"HTTP 请求失败: {err}"; self.render_logs(self.last_raw_text)
         if not is_bg: self._toast(f"拉取日志失败: {err}", "error")
 
@@ -236,7 +249,7 @@ class OpsTabLogs(QWidget):
         if self._is_active and not self._closing and self.chk_autorefresh.isChecked(): self.fetch_current_logs(True)
 
     def _sync_auto_timer(self) -> None:
-        if self._is_active and self.chk_autorefresh.isChecked():
+        if self._is_active and self.chk_autorefresh.isChecked() and not self._is_lora_mode():
             if not self._auto_timer.isActive(): self._auto_timer.start()
         else:
             self._auto_timer.stop()

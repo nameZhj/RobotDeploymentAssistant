@@ -51,11 +51,12 @@ def _clear_grid(lay: QGridLayout) -> None:
 class OpsTabPrecheck(QWidget):
     """Tab 5 mirroring #tab-precheck + TabPrecheck in js/tab_panels.js."""
 
-    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, target_ctx_getter: Optional[Callable[[], Dict[str, Any]]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter = toast_mgr, False, embedded, target_ip_getter
+        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter, self._target_ctx_getter = toast_mgr, False, embedded, target_ip_getter, target_ctx_getter
         self._fix_modal: Optional[FixStreamModal] = None
         self._active_task_id: Optional[str] = None
+        self._target_seq = 0
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_fix_line)
         self._emitter.taskFinished.connect(self._on_fix_finished)
@@ -94,25 +95,42 @@ class OpsTabPrecheck(QWidget):
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
 
+    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+
+    def _is_lora_mode(self) -> bool:
+        return bool(self._target_ctx_getter and str((self._target_ctx_getter() or {}).get("transport") or "") == "lora_serial")
+
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self.btn_fix_ch341.hide(); _clear_grid(self._grid)
+        lbl = QLabel("已切换单机目标，点击「刷新预检」或等待加载...", self._grid_host)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
+        self._grid.addWidget(lbl, 0, 0, 1, 2)
+
     def run_precheck(self) -> None:
+        self._target_seq += 1; seq = self._target_seq
+        if self._is_lora_mode():
+            _clear_grid(self._grid); self.btn_fix_ch341.hide()
+            lbl = QLabel("当前通过 LoRa 串口连接，仅支持「网络管理」配网；请接入有线网线或先配置 Wi-Fi 后再做环境预检。", self._grid_host)
+            lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
+            self._grid.addWidget(lbl, 0, 0, 1, 2); return
         _clear_grid(self._grid)
         lbl = QLabel("正在执行环境预检，请稍候...", self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
-        tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
-        run_in_background(lambda: run_precheck_op(robot_ip=tip), busy_widgets=[self.btn_refresh], on_done=self.render_precheck_result, on_error=lambda e: self._show_error(f"预检异常: {e}"))
+        tip = self._target_ip()
+        run_in_background(lambda: run_precheck_op(robot_ip=tip), busy_widgets=[self.btn_refresh], on_done=lambda r, s=seq: self.render_precheck_result(r, s), on_error=lambda e, s=seq: self._show_error(f"预检异常: {e}", s))
 
-    def _show_error(self, msg: str) -> None:
-        if self._closing: return
+    def _show_error(self, msg: str, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq): return
         _clear_grid(self._grid)
         lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
 
-    def render_precheck_result(self, res: Any) -> None:
-        if self._closing: return
+    def render_precheck_result(self, res: Any, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq): return
         if not isinstance(res, dict) or not res.get("success") or not isinstance(res.get("data"), dict):
             msg = res.get("msg") if isinstance(res, dict) else "未知错误"
-            return self._show_error(f"预检失败: {msg}")
+            return self._show_error(f"预检失败: {msg}", seq)
         data: Dict[str, Any] = res["data"]
         items: Dict[str, Any] = data.get("items") or {}
         self.btn_fix_ch341.setVisible(bool((items.get("serial_ch341") or {}).get("can_fix")))
@@ -156,11 +174,14 @@ class OpsTabPrecheck(QWidget):
 
     def fix_item(self, key: str) -> None:
         if key not in ("serial_ch341", "docker"): return
+        if self._is_lora_mode():
+            self._toast("当前通过 LoRa 串口连接，环境修复需接入有线 SSH", "warning"); return
         if self._fix_modal is None: self._fix_modal = FixStreamModal(self._toast_mgr, self)
         is_lora = key == "serial_ch341"
         if is_lora: self.btn_fix_ch341.setEnabled(False); self.btn_fix_ch341.setText("正在修复 LoRa 通信环境...")
         self._fix_modal.reset_for_task("正在执行 LoRa 串口驱动与群控通信环境深度自愈修复" if is_lora else "正在自动修复 Docker 运行环境", "正在连接机器人并初始化修复环境...")
-        self._active_task_id = (run_fix_lora_stream_op if is_lora else run_fix_docker_stream_op)(self._emitter)
+        fn = run_fix_lora_stream_op if is_lora else run_fix_docker_stream_op
+        self._active_task_id = fn(self._emitter, robot_ip=self._target_ip())
         self._fix_modal.bind_stream(self._emitter, task_id=self._active_task_id)
         self._fix_modal.show(); self._fix_modal.raise_()
 

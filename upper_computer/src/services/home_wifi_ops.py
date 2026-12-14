@@ -111,9 +111,17 @@ def get_wifi_transport_status_op(
     target_host: str = "",
     allow_fleet_fallback: bool = True,
     sync_to_fleet: bool = False,
+    expected_robot_id: str = "",
+    transport_mode: str = "",
 ) -> Dict[str, Any]:
     """Detect best active provisioning transport (wired_http > lora_serial > wifi_http)."""
-    raw = g1_wifi_service.detect_transport(ifname=ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback)
+    raw = g1_wifi_service.detect_transport(
+        ifname=ifname,
+        target_host=target_host,
+        allow_fleet_fallback=allow_fleet_fallback,
+        expected_robot_id=expected_robot_id,
+        transport_mode=transport_mode,
+    )
     res = _sync_wifi_ip_to_fleet(dict(raw), sync_to_fleet=sync_to_fleet)
     return {"success": bool(res.get("ok")), "msg": res.get("message", ""), **res}
 
@@ -139,10 +147,18 @@ def probe_robot_wifi_op(
     target_host: str = "",
     allow_fleet_fallback: bool = True,
     sync_to_fleet: bool = False,
+    expected_robot_id: str = "",
+    transport_mode: str = "",
 ) -> Dict[str, Any]:
     """Probe onboard wireless adapter state and saved profiles."""
     return _wrap_wifi_res(
-        g1_wifi_service.probe_network(ifname=ifname, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback),
+        g1_wifi_service.probe_network(
+            ifname=ifname,
+            target_host=target_host,
+            allow_fleet_fallback=allow_fleet_fallback,
+            expected_robot_id=expected_robot_id,
+            transport_mode=transport_mode,
+        ),
         sync_to_fleet=sync_to_fleet,
     )
 
@@ -152,10 +168,19 @@ def scan_robot_wifi_op(
     rescan: str = "yes",
     target_host: str = "",
     allow_fleet_fallback: bool = True,
+    expected_robot_id: str = "",
+    transport_mode: str = "",
 ) -> Dict[str, Any]:
     """Scan nearby Wi-Fi APs using onboard adapter with 5GHz priority metadata."""
     return _wrap_wifi_res(
-        g1_wifi_service.scan_wifi(ifname=ifname, rescan=rescan, target_host=target_host, allow_fleet_fallback=allow_fleet_fallback),
+        g1_wifi_service.scan_wifi(
+            ifname=ifname,
+            rescan=rescan,
+            target_host=target_host,
+            allow_fleet_fallback=allow_fleet_fallback,
+            expected_robot_id=expected_robot_id,
+            transport_mode=transport_mode,
+        ),
         sync_to_fleet=False,
     )
 
@@ -167,14 +192,23 @@ def connect_robot_wifi_op(
     ipv4: Optional[Dict[str, Any]] = None,
     target_host: str = "",
     allow_fleet_fallback: bool = True,
+    sync_to_fleet: bool = False,
+    expected_robot_id: str = "",
+    transport_mode: str = "",
 ) -> Dict[str, Any]:
-    """Connect onboard wireless adapter to target SSID and sync resulting IP."""
+    """Connect onboard wireless adapter to target SSID without mutating Home fleet unless requested."""
     return _wrap_wifi_res(
         g1_wifi_service.connect_wifi(
-            ssid=ssid, password=password, ifname=ifname, ipv4=ipv4,
-            target_host=target_host, allow_fleet_fallback=allow_fleet_fallback,
+            ssid=ssid,
+            password=password,
+            ifname=ifname,
+            ipv4=ipv4,
+            target_host=target_host,
+            allow_fleet_fallback=allow_fleet_fallback,
+            expected_robot_id=expected_robot_id,
+            transport_mode=transport_mode,
         ),
-        sync_to_fleet=True,
+        sync_to_fleet=sync_to_fleet,
     )
 
 
@@ -187,8 +221,11 @@ def configure_wifi_ipv4_op(
     dns: str = "",
     target_host: str = "",
     allow_fleet_fallback: bool = True,
+    sync_to_fleet: bool = False,
+    expected_robot_id: str = "",
+    transport_mode: str = "",
 ) -> Dict[str, Any]:
-    """Configure DHCP or static IPv4 for onboard wireless adapter."""
+    """Configure DHCP or static IPv4 for onboard wireless adapter without mutating Home fleet."""
     return _wrap_wifi_res(
         g1_wifi_service.configure_ipv4(
             ifname=ifname,
@@ -199,6 +236,8 @@ def configure_wifi_ipv4_op(
             dns=dns,
             target_host=target_host,
             allow_fleet_fallback=allow_fleet_fallback,
+            expected_robot_id=expected_robot_id,
+            transport_mode=transport_mode,
         ),
-        sync_to_fleet=True,
+        sync_to_fleet=sync_to_fleet,
     )

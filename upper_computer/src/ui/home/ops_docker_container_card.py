@@ -67,7 +67,7 @@ class OpsContainerIdCard(QFrame):
         super().__init__(parent)
         self.setProperty("homeCard", True)
         self._toast_mgr, self._closing, self.is_id_configured, self._target_ip_getter = toast_mgr, False, False, target_ip_getter
-        self._active_task: Optional[str] = None
+        self._active_task, self._target_seq = None, 0
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(lambda tid, line, err: (self.logMessage.emit(line, err) if not self._closing and tid == self._active_task else None))
         self._emitter.taskFinished.connect(self._on_start_finished)
@@ -135,6 +135,10 @@ class OpsContainerIdCard(QFrame):
         if not pairs: self.image_combo.addItem("(所有可用镜像均已在容器中运行)", "")
         else:
             for val, label in pairs: self.image_combo.addItem(label, val)
+
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self._active_task = None; self.is_id_configured = False
+        self.btn_start_container.setText("启动容器"); self.set_images_and_containers([], []); self.update_write_id_button()
 
     def apply_container_status(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict) or not res.get("success"): return

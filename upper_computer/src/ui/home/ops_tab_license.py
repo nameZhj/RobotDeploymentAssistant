@@ -70,10 +70,17 @@ class OpsTabLicense(QWidget):
 
     licenseDeployed = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        toast_mgr: Optional[Any] = None,
+        embedded: bool = False,
+        target_ip_getter: Optional[Callable[[], str]] = None,
+        target_ctx_getter: Optional[Callable[[], Dict[str, Any]]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter = toast_mgr, False, embedded, target_ip_getter
-        self._machine_id, self._license_content, self._active_task = "", "", None
+        self._toast_mgr, self._closing, self._embedded, self._target_ip_getter, self._target_ctx_getter = toast_mgr, False, embedded, target_ip_getter, target_ctx_getter
+        self._machine_id, self._license_content, self._active_task, self._target_seq = "", "", None, 0
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_proc_line)
         self._emitter.taskFinished.connect(self._on_proc_finished)
@@ -143,13 +150,23 @@ class OpsTabLicense(QWidget):
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
-    def fetch_machine_id(self) -> None:
-        self.lbl_machine_id.setText("正在读取硬件机器码...")
-        tip = self._target_ip()
-        run_in_background(lambda: get_machine_id_op(robot_ip=tip), on_done=self._on_machine_id_done, on_error=lambda e: self._on_machine_id_done({"success": False, "msg": str(e)}))
+    def _is_lora_mode(self) -> bool:
+        return bool(self._target_ctx_getter and str((self._target_ctx_getter() or {}).get("transport") or "") == "lora_serial")
 
-    def _on_machine_id_done(self, res: Any) -> None:
-        if self._closing or not isinstance(res, dict): return
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self._machine_id = ""; self._active_task = None
+        self.lbl_machine_id.setText("未读取"); self.clear_result()
+
+    def fetch_machine_id(self) -> None:
+        if self._is_lora_mode():
+            self.lbl_machine_id.setText("当前通过 LoRa 串口连接，仅支持「网络管理」配网；请接有线网线或先配置 Wi-Fi")
+            return
+        self.lbl_machine_id.setText("正在读取硬件机器码...")
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: get_machine_id_op(robot_ip=tip), on_done=lambda r, s=seq: self._on_machine_id_done(r, s), on_error=lambda e, s=seq: self._on_machine_id_done({"success": False, "msg": str(e)}, s))
+
+    def _on_machine_id_done(self, res: Any, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq) or not isinstance(res, dict): return
         mid = str(res.get("machine_id") or "").strip()
         if res.get("success") and mid:
             self._machine_id = mid; self.lbl_machine_id.setText(mid)
@@ -198,14 +215,16 @@ class OpsTabLicense(QWidget):
         self.proc_box.hide(); self.result_view.setHtml(_EMPTY_HTML)
 
     def deploy(self) -> None:
+        if self._is_lora_mode():
+            self._toast("当前通过 LoRa 串口连接，仅支持「网络管理」配网，请接有线网线或先配置 Wi-Fi", "warning"); return
         if not self._license_content.strip(): self._toast("请先选择或拖入 license.json 文件", "warning"); return
         self.btn_deploy.setEnabled(False); self.btn_deploy.setText("正在部署 License...")
         self._toast("正在写入 License 并校验授权...", "info")
-        tip = self._target_ip()
-        run_in_background(lambda: deploy_license_op(self._license_content, robot_ip=tip), on_done=self._on_deploy_done, on_error=lambda e: self._on_deploy_done({"success": False, "msg": str(e)}))
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: deploy_license_op(self._license_content, robot_ip=tip), on_done=lambda r, s=seq: self._on_deploy_done(r, s), on_error=lambda e, s=seq: self._on_deploy_done({"success": False, "msg": str(e)}, s))
 
-    def _on_deploy_done(self, res: Any) -> None:
-        if self._closing: return
+    def _on_deploy_done(self, res: Any, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq): return
         self.btn_deploy.setEnabled(True); self.btn_deploy.setText("重新部署 License")
         ok = isinstance(res, dict) and bool(res.get("success"))
         msg = escape(str((res or {}).get("msg") or ("部署成功" if ok else "部署失败")))
@@ -215,7 +234,7 @@ class OpsTabLicense(QWidget):
             self.result_view.setHtml(f"<div style='background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:8px;padding:12px;'><div style='color:#34d399;font-weight:700;'>授权与生效校验成功</div><div style='color:#a7f3d0;margin-top:4px;'>{msg}</div>" + (f"<pre style='color:#a7f3d0;'>{snip}</pre>" if snip else "") + "</div>")
             self.proc_box.show(); self.lbl_proc_title.setText("正在启动机载服务..."); self.lbl_proc_desc.setText("正在启动运控服务，请稍候...")
             tip = self._target_ip()
-            run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=self._on_proc_started, on_error=lambda _e: self._refresh_proc_badges(False))
+            run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=lambda r, s=seq: (self._on_proc_started(r) if s == self._target_seq else None), on_error=lambda _e, s=seq: (self._refresh_proc_badges(False) if s == self._target_seq else None))
         else:
             self._toast(f"机器端校验失败: {msg}", "error"); self.proc_box.hide()
             self.result_view.setHtml(f"<div style='background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:8px;padding:12px;'><div style='color:#f87171;font-weight:700;'>校验失败: {msg}</div>" + (f"<pre style='color:#fca5a5;'>{snip}</pre>" if snip else "") + "</div>")
@@ -236,8 +255,8 @@ class OpsTabLicense(QWidget):
         self._active_task = None; self._refresh_proc_badges(ok)
 
     def _refresh_proc_badges(self, ok: bool) -> None:
-        tip = self._target_ip()
-        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=lambda st: self._apply_proc_badges(st, ok))
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=lambda st, s=seq: (self._apply_proc_badges(st, ok) if s == self._target_seq else None))
 
     def _apply_proc_badges(self, st: Any, ok: bool) -> None:
         if self._closing or not isinstance(st, dict): return

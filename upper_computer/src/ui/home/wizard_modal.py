@@ -12,10 +12,10 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP, get_default_http_port
 from src.services.home_conn_ops import run_startup_check_op
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
+from src.ui.home.ops_target_bar import OpsTargetBar
 from src.ui.home.wizard_step1_merged import WizardStep1ConnectPrecheck
 from src.ui.home.wizard_step3_image import WizardStep3Image
 from src.ui.home.wizard_step4_license import WizardStep4License
@@ -41,8 +41,8 @@ class DeploymentWizardModal(QDialog):
         self._toast_mgr, self._closing = toast_mgr, False
         self.current_step = 1
         self.total_steps = len(WIZARD_STEPS)
-        self._target_host = WIRED_DEFAULT_ROBOT_IP
-        self._target_port = get_default_http_port()
+        self._target_host = ""
+        self._target_port = 8090
 
         self.setObjectName("WizardModal")
         self.setWindowTitle("VSISLAB 机器人自动化部署向导")
@@ -65,9 +65,9 @@ class DeploymentWizardModal(QDialog):
         hdr = QHBoxLayout()
         title = QLabel("VSISLAB 机器人自动化部署向导", self)
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb;")
-        self.target_badge = QLabel(f"部署目标(单控): {self._target_host}:{self._target_port}", self)
-        self.target_badge.setStyleSheet("background: rgba(56,189,248,28); color: #38bdf8; border: 1px solid rgba(56,189,248,95); border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 600;")
-        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.target_badge)
+        self.target_bar = OpsTargetBar(toast_mgr=toast_mgr, allow_ssh=True, label_text="部署目标(单控):", parent=self)
+        self.target_bar.targetChanged.connect(self._on_wizard_target_changed)
+        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.target_bar)
         root.addLayout(hdr)
 
         self.ready_banner = QFrame(self)
@@ -96,7 +96,12 @@ class DeploymentWizardModal(QDialog):
         root.addLayout(steps_row)
 
         self.stack = QStackedWidget(self)
-        self.step1_page = WizardStep1ConnectPrecheck(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
+        self.step1_page = WizardStep1ConnectPrecheck(
+            toast_mgr=toast_mgr,
+            target_ip_getter=self.current_target_host,
+            target_ctx_getter=self.target_bar.current_context,
+            parent=self.stack,
+        )
         self.step3_page = WizardStep3Image(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
         self.step4_page = WizardStep4License(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
         self.step5_page = WizardStep5Ready(parent=self.stack)
@@ -159,26 +164,39 @@ class DeploymentWizardModal(QDialog):
             btn.setStyleSheet(css)
 
     def current_target_host(self) -> str:
-        return self._target_host
+        return self._target_host or self.target_bar.current_ip()
 
     def set_target_endpoint(self, host: str, port: int = 8090) -> None:
-        self._target_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
-        self._target_port = int(port or get_default_http_port())
-        self.target_badge.setText(f"部署目标(单控): {self._target_host}:{self._target_port}")
+        self._target_host = (host or "").strip()
+        self._target_port = int(port or 8090)
+        if self._target_host:
+            self.check_already_deployed_banner()
+            self.target_bar.probe_current(emit_on_resolve=False)
+
+    def _on_wizard_target_changed(self, _rid: str, ip: str, port: int) -> None:
+        if self._closing:
+            return
+        self._target_host = (ip or "").strip()
+        self._target_port = int(port or 8090)
+        self.ready_banner.setVisible(False)
+        self.go_to_step(self.current_step, auto_trigger=True)
+        if self._target_host:
+            self.check_already_deployed_banner()
 
     def open_modal(self, step: int = 1, check_ready: bool = True) -> None:
         if (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             self.resize(min(1140, int(geo.width() * 0.92)), min(760, int(geo.height() * 0.92)))
-        self._closing = False
+        self._closing = False; self.target_bar._closing = False
         self.ready_banner.setVisible(False)
-        self.set_target_endpoint(WIRED_DEFAULT_ROBOT_IP, get_default_http_port())
+        self._target_host = ""
+        self.target_bar.reload_options()
         for page in self._step_pages.values():
             if hasattr(page, "_closing"):
                 page._closing = False
         self.show(); self.raise_(); self.activateWindow()
         self.go_to_step(max(1, min(self.total_steps, int(step or 1))), auto_trigger=True)
-        if check_ready:
+        if check_ready and self.target_bar.current_ip():
             self.check_already_deployed_banner()
 
     def _on_enter_console(self) -> None:
@@ -208,7 +226,10 @@ class DeploymentWizardModal(QDialog):
         self.go_to_step(self.current_step - 1, False)
 
     def check_already_deployed_banner(self) -> None:
-        host = self._target_host
+        host = self.current_target_host()
+        if not host:
+            self.ready_banner.setVisible(False)
+            return
         run_in_background(
             lambda: run_startup_check_op(robot_ip=host, allow_fleet_fallback=False),
             on_done=lambda res: (None if self._closing else self.apply_ready_banner(res)),
@@ -226,6 +247,7 @@ class DeploymentWizardModal(QDialog):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
+        self.target_bar.cleanup()
         for page in self._step_pages.values():
             if callable(fn := getattr(page, "cleanup", None)):
                 fn()

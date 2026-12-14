@@ -85,6 +85,14 @@ class WizardStep2Precheck(QWidget):
         if self._toast_mgr is not None:
             self._toast_mgr.show_toast(msg, kind)
 
+    def show_lora_only_hint(self, lora_port: str = "") -> None:
+        self._precheck_gen += 1; _clear_grid(self._grid)
+        port_s = f" ({lora_port})" if lora_port else ""
+        lbl = QLabel(f"当前仅通过物理 LoRa 串口{port_s} 检测到机器人，LoRa 通道仅用于「运维中心 -> 网络管理」配网。\n请插入有线网线或先配置 Wi-Fi 后重新探测，即可继续部署与环境预检。", self._grid_host)
+        lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
+        self._grid.addWidget(lbl, 0, 0, 1, 2)
+
     def reset_idle_hint(self) -> None:
         self._precheck_gen += 1
         _clear_grid(self._grid)
@@ -195,7 +203,8 @@ class WizardStep2Precheck(QWidget):
         title = "正在执行 LoRa 串口驱动与群控通信环境深度自愈修复" if key == "serial_ch341" else "正在自动修复 Docker 运行环境"
         self._fix_modal.reset_for_task(title=title, status="正在初始化修复任务...")
         fn = run_fix_lora_stream_op if key == "serial_ch341" else run_fix_docker_stream_op
-        self._active_task_id = fn(self._emitter)
+        tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+        self._active_task_id = fn(self._emitter, robot_ip=tip)
         self._fix_modal.bind_stream(self._emitter, task_id=self._active_task_id)
         self._fix_modal.show(); self._fix_modal.raise_()
 

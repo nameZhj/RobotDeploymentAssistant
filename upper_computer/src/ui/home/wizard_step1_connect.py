@@ -14,10 +14,9 @@ from PySide6.QtWidgets import (
 )
 
 from backend.ssh_client import ssh_manager
-from src.services.home_conn_ops import connect_robot_op, get_single_robot_status_op
-from src.services.home_wifi_ops import (
-    auto_connect_op, configure_nic_static_op, list_interfaces_op, restore_nic_dhcp_op, scan_network_op,
-)
+from src.services.home_conn_ops import connect_robot_op
+from src.services.home_wifi_ops import auto_connect_op, configure_nic_static_op, list_interfaces_op, restore_nic_dhcp_op, scan_network_op
+from src.services.ops_target_session import OPS_MODE_AUTO, OPS_MODE_CUSTOM, resolve_ops_target_op
 from src.ui.common.async_task import run_in_background
 
 
@@ -49,12 +48,12 @@ class WizardStep1Connect(QWidget):
     """Step 1 pane mirroring #wizard-step-1 in wizard_modal.html."""
 
     nextRequested, advanceToStepRequested, statusChanged = Signal(), Signal(int, bool), Signal()
-    targetConnected = Signal(str, int)
+    targetConnected, loraOnlyDetected = Signal(str, int), Signal(str)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, embedded: bool = False, parent: Optional[QWidget] = None, target_ctx_getter: Optional[Callable[[], Dict[str, Any]]] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
-        self._cached_nics: List[Dict[str, Any]] = []
+        self._toast_mgr, self._target_ip_getter, self._target_ctx_getter, self._closing = toast_mgr, target_ip_getter, target_ctx_getter, False
+        self._probe_seq, self._cached_nics = 0, []
         root = QHBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(14)
 
         left = QFrame(self); left.setProperty("homeCard", True)
@@ -126,40 +125,46 @@ class WizardStep1Connect(QWidget):
         root.addWidget(left, 1); root.addWidget(right, 1)
 
     def _toast(self, msg: str, kind: str = "info") -> None:
-        if self._toast_mgr is not None:
-            self._toast_mgr.show_toast(msg, kind)
+        if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
 
     def _current_host(self) -> str:
-        raw = self.host_input.text().strip()
-        if raw:
-            return raw
-        return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "192.168.123.164"
+        return self.host_input.text().strip() or (str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "192.168.123.164")
 
     def on_enter(self, auto_trigger: bool = True) -> None:
         self.refresh_interfaces()
-        if auto_trigger:
-            host, port = self._current_host(), int(self.port_spin.value())
-            run_in_background(lambda: get_single_robot_status_op(host, port), on_done=self._on_auto_status)
-
-    def _on_auto_status(self, st: Any) -> None:
-        if self._closing:
+        ctx = self._target_ctx_getter() if self._target_ctx_getter else {}
+        mode = str((ctx or {}).get("mode") or OPS_MODE_AUTO)
+        erid = str((ctx or {}).get("expected_robot_id") or "")
+        cfg_ip = str((ctx or {}).get("configured_ip") or "").strip()
+        if mode != OPS_MODE_AUTO:
+            self.host_input.setText(cfg_ip)
+        if not auto_trigger or (mode == OPS_MODE_CUSTOM and not cfg_ip):
             return
-        if isinstance(st, dict) and (st.get("connected") or st.get("ssh_connected")):
-            ep_host = str(st.get("host") or self._current_host())
-            ep_port = int(st.get("port") or 8090)
-            self.targetConnected.emit(ep_host, ep_port)
-            self._toast(f"单机网络已联通 ({ep_host}:{ep_port})，正在自动执行环境预检...", "success")
-            return
-        host = self._current_host()
-        run_in_background(lambda: auto_connect_op(force_nic=False, update_global_active=False, preferred_host=host), on_done=self._on_auto_probe_done)
+        self._probe_seq += 1; seq = self._probe_seq
+        tip = cfg_ip or (self._current_host() if mode != OPS_MODE_AUTO else "")
+        run_in_background(
+            lambda: resolve_ops_target_op(mode=mode, expected_robot_id=erid, target_ip=tip, target_port=int(self.port_spin.value()), allow_ssh=True),
+            on_done=lambda res, s=seq, m=mode: self._on_auto_status(res, s, m),
+        )
 
-    def _on_auto_probe_done(self, res: Any) -> None:
-        if not self._closing and isinstance(res, dict) and res.get("connected"):
-            tip = str(res.get("target_ip") or self._current_host())
-            if tip: self.host_input.setText(tip)
-            self.targetConnected.emit(tip, int(res.get("port") or 8090))
-            self._toast(res.get("msg") or "已自动连接机器人，正在自动执行环境预检...", "success")
-            self.statusChanged.emit()
+    def _on_auto_status(self, st: Any, seq: int = 0, mode: str = OPS_MODE_AUTO) -> None:
+        if self._closing or (seq and seq != self._probe_seq) or not isinstance(st, dict):
+            return
+        if not st.get("online"):
+            if mode != OPS_MODE_AUTO and st.get("message"):
+                self._toast(str(st["message"]), "warning")
+            return
+        if st.get("transport") == "lora_serial":
+            lport = str(st.get("lora_port") or "")
+            self.loraOnlyDetected.emit(lport)
+            self._toast(str(st.get("message") or f"已检测到 LoRa 串口 ({lport})，仅支持网络管理配网"), "info")
+            return
+        ep_host = str(st.get("host") or self._current_host())
+        ep_port = int(st.get("port") or 8090)
+        if ep_host: self.host_input.setText(ep_host)
+        self.targetConnected.emit(ep_host, ep_port)
+        self._toast(f"{st.get('message') or f'单机网络已联通 ({ep_host}:{ep_port})'}，正在自动执行环境预检...", "success")
+        self.statusChanged.emit()
 
     def connect_manual(self) -> None:
         host, port = self.host_input.text().strip(), int(self.port_spin.value())
@@ -167,7 +172,7 @@ class WizardStep1Connect(QWidget):
         if user and pwd:
             ssh_manager.set_credentials(host=host, port=port, username=user, password=pwd)
         run_in_background(
-            lambda: connect_robot_op(host=host, port=port, update_global_active=False), busy_widgets=[self._btn_connect],
+            lambda: connect_robot_op(host=host, port=port, update_global_active=False, allow_ssh_fallback=True), busy_widgets=[self._btn_connect],
             on_done=lambda r: self._on_manual_conn_done(host, r),
             on_error=lambda e: self._toast(f"连接异常: {e}", "error"),
         )
@@ -224,38 +229,24 @@ class WizardStep1Connect(QWidget):
         )
 
     def _on_static_done(self, nic_name: str, res: Any) -> None:
-        if self._closing:
-            return
+        if self._closing: return
         if isinstance(res, dict) and res.get("success"):
-            self.refresh_interfaces()
-            self.nic_badge.setText(f"网卡 [{html.escape(nic_name)}] 已设为 192.168.123.200")
+            self.refresh_interfaces(); self.nic_badge.setText(f"网卡 [{html.escape(nic_name)}] 已设为 192.168.123.200")
             self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(16,185,129,31); color: #34d399; font-weight: 600;")
-        else:
-            self._toast((res.get("msg") if isinstance(res, dict) else "") or "设置本机网卡 IP 失败（可能需要管理员权限）", "error")
+        else: self._toast((res.get("msg") if isinstance(res, dict) else "") or "设置本机网卡 IP 失败（可能需要管理员权限）", "error")
 
     def restore_nic_dhcp(self) -> None:
-        nic_name = str(self.nic_combo.currentData() or "")
-        if not nic_name:
-            return self._toast("请先选择需要恢复的网卡", "warning")
-        run_in_background(
-            lambda: restore_nic_dhcp_op(nic_name),
-            on_done=lambda r: (self._toast(r.get("msg", "已恢复 DHCP"), "success" if r.get("success") else "error"), QTimer.singleShot(1200, self.refresh_interfaces)),
-            on_error=lambda e: self._toast(f"恢复异常: {e}", "error"),
-        )
+        if not (nic_name := str(self.nic_combo.currentData() or "")): return self._toast("请先选择需要恢复的网卡", "warning")
+        run_in_background(lambda: restore_nic_dhcp_op(nic_name), on_done=lambda r: (self._toast(r.get("msg", "已恢复 DHCP"), "success" if r.get("success") else "error"), QTimer.singleShot(1200, self.refresh_interfaces)), on_error=lambda e: self._toast(f"恢复异常: {e}", "error"))
 
     def one_click_direct_connect(self) -> None:
         nic_name, target_ip = str(self.nic_combo.currentData() or ""), self.host_input.text().strip() or "192.168.123.164"
         if nic_name or (target_ip and target_ip != "192.168.123.164"):
             self._toast("提示：自动连接由后端自动探测网卡与目标 IP，手动指定的网卡/IP 不参与本次连接", "warning")
-        run_in_background(
-            lambda: auto_connect_op(force_nic=True, update_global_active=False, preferred_host=target_ip), busy_widgets=[self._btn_auto],
-            button_labels={self._btn_auto: "正在配置网卡并探测连接..."},
-            on_done=self._on_one_click_done, on_error=lambda e: self._toast(f"一键直连异常: {e}", "error"),
-        )
+        run_in_background(lambda: auto_connect_op(force_nic=True, update_global_active=False, preferred_host=target_ip), busy_widgets=[self._btn_auto], button_labels={self._btn_auto: "正在配置网卡并探测连接..."}, on_done=self._on_one_click_done, on_error=lambda e: self._toast(f"一键直连异常: {e}", "error"))
 
     def _on_one_click_done(self, res: Any) -> None:
-        if self._closing:
-            return
+        if self._closing: return
         self.refresh_interfaces()
         if isinstance(res, dict) and res.get("connected"):
             tip = str(res.get("target_ip") or self._current_host())
@@ -267,18 +258,12 @@ class WizardStep1Connect(QWidget):
             self._toast(msg or "未能探测到在线机器人，请检查网线连接与机器人电源", "error" if ("管理员" in msg or "权限" in msg) else "warning")
 
     def run_network_scan(self) -> None:
-        _clear_layout(self._scan_lay)
-        lbl = QLabel("正在扫描局域网 (192.168.123.1~254) ...", self._scan_host); lbl.setStyleSheet("color: #00f0ff; font-size: 12px;")
+        _clear_layout(self._scan_lay); lbl = QLabel("正在扫描局域网 (192.168.123.1~254) ...", self._scan_host); lbl.setStyleSheet("color: #00f0ff; font-size: 12px;")
         self._scan_lay.addWidget(lbl)
-        run_in_background(
-            lambda: scan_network_op("192.168.123."), busy_widgets=[self._btn_scan],
-            on_done=lambda r: self.render_scan_results((r or {}).get("devices") if isinstance(r, dict) else []),
-            on_error=lambda e: self.render_scan_results(None, error_msg=f"扫描失败: {e}"),
-        )
+        run_in_background(lambda: scan_network_op("192.168.123."), busy_widgets=[self._btn_scan], on_done=lambda r: self.render_scan_results((r or {}).get("devices") if isinstance(r, dict) else []), on_error=lambda e: self.render_scan_results(None, error_msg=f"扫描失败: {e}"))
 
     def render_scan_results(self, devices: Optional[List[Dict[str, Any]]], error_msg: str = "") -> None:
-        if self._closing:
-            return
+        if self._closing: return
         _clear_layout(self._scan_lay)
         if error_msg or not devices:
             txt = error_msg or "未发现活跃设备。请确认网线已连接、电脑网卡已配置为 192.168.123.x 网段且机器人已开机。"

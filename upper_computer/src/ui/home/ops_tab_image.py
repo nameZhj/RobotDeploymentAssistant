@@ -24,10 +24,17 @@ class OpsTabImage(QWidget):
     danceUpdated = Signal()
     statusChanged = Signal()
 
-    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        toast_mgr: Optional[Any] = None,
+        target_ip_getter: Optional[Callable[[], str]] = None,
+        target_ctx_getter: Optional[Callable[[], Any]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._closing, self._target_ip_getter = toast_mgr, False, target_ip_getter
+        self._toast_mgr, self._closing, self._target_ip_getter, self._target_ctx_getter = toast_mgr, False, target_ip_getter, target_ctx_getter
         self._active_env_task: Optional[str] = None
+        self._target_seq = 0
         self._emitter = QtTaskStreamEmitter(self)
         self._emitter.lineReceived.connect(self._on_env_line)
         self._emitter.taskFinished.connect(self._on_env_finished)
@@ -83,22 +90,34 @@ class OpsTabImage(QWidget):
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
-    def load_images(self) -> None:
-        tip = self._target_ip()
-        run_in_background(lambda: list_images_op(robot_ip=tip), on_done=self._on_images_loaded)
+    def _is_lora_mode(self) -> bool:
+        return bool(self._target_ctx_getter and str((self._target_ctx_getter() or {}).get("transport") or "") == "lora_serial")
 
-    def _on_images_loaded(self, res: Any) -> None:
-        if self._closing or not isinstance(res, dict): return
+    def reset_for_target_change(self) -> None:
+        self._target_seq += 1; self._active_env_task = None; self._process_poll_timer.stop()
+        self.proc_card.reset_for_target_change(); self.container_card.reset_for_target_change()
+
+    def load_images(self) -> None:
+        if self._is_lora_mode():
+            return
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: list_images_op(robot_ip=tip), on_done=lambda r, s=seq: self._on_images_loaded(r, s))
+
+    def _on_images_loaded(self, res: Any, seq: int = 0) -> None:
+        if self._closing or (seq and seq != self._target_seq) or not isinstance(res, dict): return
         imgs = res.get("available_images") or res.get("images") or []
         containers = res.get("running_containers") or []
         self.container_card.set_images_and_containers(imgs, containers)
 
     def check_container_status(self) -> None:
-        tip = self._target_ip()
-        run_in_background(lambda: get_container_status_op(robot_ip=tip), on_done=self.container_card.apply_container_status)
+        if self._is_lora_mode():
+            return
+        tip, seq = self._target_ip(), self._target_seq
+        run_in_background(lambda: get_container_status_op(robot_ip=tip), on_done=lambda r, s=seq: (self.container_card.apply_container_status(r) if s == self._target_seq else None))
 
     def check_process_status(self) -> None:
-        self.proc_card.check_process_status()
+        if not self._is_lora_mode():
+            self.proc_card.check_process_status()
 
     def _on_docker_load_completed(self) -> None:
         self.load_images()
@@ -122,6 +141,10 @@ class OpsTabImage(QWidget):
             self._toast("环境修复检测发现警告，请查看日志", "warning")
 
     def on_activated(self) -> None:
+        if self._is_lora_mode():
+            self._process_poll_timer.stop()
+            self.append_log("当前通过 LoRa 串口连接，仅支持「网络管理」配网；舞蹈热更新与容器管理请接入有线或无线网络。", True)
+            return
         self.load_images()
         self.check_container_status()
         self.check_process_status()
