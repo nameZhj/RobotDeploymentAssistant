@@ -1,6 +1,6 @@
 # @file: src/services/home_conn_ops.py
 # @brief: In-process Python service ops for robot connection, fleet sync, CH341 driver checks, and Qt file pickers.
-# @exports: should_return_http_result, get_status_snapshot_op, get_single_robot_status_op, connect_robot_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
+# @exports: should_return_http_result, get_status_snapshot_op, get_single_robot_status_op, connect_robot_op, connect_wizard_ssh_op, probe_wizard_ch340_op, disconnect_robot_op, run_startup_check_op, get_fleet_snapshot_op, save_fleet_op, confirm_fleet_identity_op, get_receipts_op, check_win_ch341_op, install_win_ch341_op, pick_local_file_qt, pick_local_folder_qt
 
 from __future__ import annotations
 
@@ -92,49 +92,47 @@ def connect_robot_op(
     use_port = http_lower_bridge.default_port if raw_port in (0, 22) else raw_port
     health = http_lower_bridge.check_health(clean_host, port=use_port)
     if health.get("online"):
-        if update_global_active:
-            http_lower_bridge.active_robot_ip = clean_host
-        return {
-            "success": True,
-            "connected": True,
-            "ssh_connected": False,
-            "transport": "WIFI_HTTP",
-            "host": clean_host,
-            "port": use_port,
-            "robot_id": str(health.get("robot_id") or ""),
-            "msg": f"HTTP 直连成功 ({clean_host}:{use_port})",
-        }
+        if update_global_active: http_lower_bridge.active_robot_ip = clean_host
+        return {"success": True, "connected": True, "ssh_connected": False, "transport": "WIFI_HTTP", "host": clean_host, "port": use_port, "robot_id": str(health.get("robot_id") or ""), "msg": f"HTTP 直连成功 ({clean_host}:{use_port})"}
     if allow_ssh_fallback and clean_host and ssh_manager.host == clean_host and ssh_manager.username and ssh_manager.password:
+        ssh_manager.set_credentials(host=clean_host, port=int(ssh_manager.port or 22), username=ssh_manager.username, password=ssh_manager.password, transport_mode="tcp", serial_port="")
         ok_ssh, ssh_msg = ssh_manager.connect(timeout=4.0)
         if ok_ssh:
-            return {
-                "success": True,
-                "connected": True,
-                "ssh_connected": True,
-                "transport": "SSH",
-                "host": clean_host,
-                "port": int(ssh_manager.port or 22),
-                "robot_id": "",
-                "msg": f"HTTP 未上线，SSH 直连成功 ({clean_host}:{ssh_manager.port})",
-            }
-        return {
-            "success": False,
-            "connected": False,
-            "ssh_connected": False,
-            "transport": "SSH",
-            "host": clean_host,
-            "port": use_port,
-            "msg": f"HTTP 与 SSH 均连接失败: {ssh_msg}",
-        }
-    return {
-        "success": False,
-        "connected": False,
-        "ssh_connected": False,
-        "transport": "WIFI_HTTP",
-        "host": clean_host,
-        "port": use_port,
-        "msg": health.get("msg") or f"无法连接下位机 HTTP ({clean_host}:{use_port})",
-    }
+            return {"success": True, "connected": True, "ssh_connected": True, "transport": "SSH", "host": clean_host, "port": int(ssh_manager.port or 22), "robot_id": "", "msg": f"HTTP 未上线，SSH 直连成功 ({clean_host}:{ssh_manager.port})"}
+        return {"success": False, "connected": False, "ssh_connected": False, "transport": "SSH", "host": clean_host, "port": use_port, "msg": f"HTTP 与 SSH 均连接失败: {ssh_msg}"}
+    return {"success": False, "connected": False, "ssh_connected": False, "transport": "WIFI_HTTP", "host": clean_host, "port": use_port, "msg": health.get("msg") or f"无法连接下位机 HTTP ({clean_host}:{use_port})"}
+
+
+def probe_wizard_ch340_op() -> List[Dict[str, Any]]:
+    """Enumerate CH340 USB-serial ports for brand-new robot LoRa SSH connection."""
+    try:
+        from backend.drivers.ch32_lora_bridge import probe_ch340_ports
+        return probe_ch340_ports()
+    except Exception:
+        return []
+
+
+def connect_wizard_ssh_op(
+    host: str = WIRED_DEFAULT_ROBOT_IP,
+    port: int = 22,
+    username: str = "unitree",
+    password: str = "123",
+    transport_mode: str = "tcp",
+    serial_port: str = "",
+) -> Dict[str, Any]:
+    """Wizard-only SSH bootstrap connection (wired/Wi-Fi TCP SSH or CH32 LoRa serial SSH)."""
+    clean_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
+    clean_port = int(port or 22)
+    clean_user = (username or "unitree").strip()
+    clean_pw = password if password is not None else "123"
+    mode = "lora_serial" if str(transport_mode or "").strip() == "lora_serial" else "tcp"
+    if mode == "tcp" and not network_manager.probe_ssh_banner(clean_host, clean_port, timeout_s=2.0):
+        return {"success": False, "connected": False, "transport_mode": "tcp", "host": clean_host, "port": clean_port, "msg": f"目标 {clean_host}:{clean_port} 未返回 SSH- 协议头，请检查网线与 IP"}
+    ssh_manager.set_credentials(host=clean_host, port=clean_port, username=clean_user, password=clean_pw, transport_mode=mode, serial_port=serial_port)
+    ok_ssh, ssh_msg = ssh_manager.connect(timeout=6.0)
+    if not ok_ssh:
+        return {"success": False, "connected": False, "transport_mode": mode, "host": clean_host, "port": clean_port, "msg": ssh_msg}
+    return {"success": True, "connected": True, "ssh_connected": True, "transport_mode": mode, "is_high_speed": ssh_manager.is_high_speed, "serial_port": ssh_manager.serial_port, "host": clean_host, "port": clean_port, "msg": ssh_msg}
 
 
 def disconnect_robot_op() -> Dict[str, Any]:

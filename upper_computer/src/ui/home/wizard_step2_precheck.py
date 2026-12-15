@@ -12,9 +12,10 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from backend.deployment_core import deployment_core
 from backend.ssh_client import ssh_manager
 from src.services.home_conn_ops import get_single_robot_status_op
-from src.services.home_deploy_ops import run_fix_docker_stream_op, run_fix_lora_stream_op, run_precheck_op
+from src.services.home_deploy_ops import run_fix_docker_stream_op, run_precheck_op
 from src.services.home_task_stream import QtTaskStreamEmitter
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_modals import FixStreamModal
@@ -122,9 +123,14 @@ class WizardStep2Precheck(QWidget):
 
     @staticmethod
     def _fetch_precheck_bundle(robot_ip: str) -> Dict[str, Any]:
+        if ssh_manager.is_connected():
+            data = deployment_core.run_environment_precheck()
+            if isinstance(data, dict) and data.get("error"):
+                return {"net_connected": True, "precheck": {"success": False, "msg": str(data["error"]), "data": data}}
+            return {"net_connected": True, "precheck": {"success": True, "data": data}}
         st = get_single_robot_status_op(robot_ip)
-        net_conn = bool(st.get("connected") or st.get("ssh_connected") or (ssh_manager.is_connected() and ssh_manager.host == robot_ip))
-        return {"net_connected": net_conn, "precheck": run_precheck_op(robot_ip=robot_ip)}
+        net_conn = bool(st.get("connected") or st.get("ssh_connected"))
+        return {"net_connected": net_conn, "precheck": run_precheck_op(robot_ip=robot_ip, allow_ssh=True)}
 
     def _on_bundle_ready(self, bundle: Any, auto_advance: bool, gen: int) -> None:
         if self._closing or gen != self._precheck_gen or not isinstance(bundle, dict):
@@ -179,7 +185,7 @@ class WizardStep2Precheck(QWidget):
         btn_cp.setStyleSheet("padding: 2px 6px; font-size: 11px;")
         btn_cp.clicked.connect(lambda _=False, t=copy_txt: copy_text_to_clipboard(t, self._toast_mgr, "指标信息已复制"))
         top.addWidget(btn_cp)
-        if item.get("can_fix"):
+        if item.get("can_fix") and key == "docker":
             btn_fix = QPushButton("修复", box); btn_fix.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_fix.setProperty("homeBtn", "primary")
             btn_fix.setStyleSheet("padding: 2px 8px; font-size: 11px;")
             btn_fix.clicked.connect(lambda _=False, k=key: self.run_fix_item(k))
@@ -196,15 +202,13 @@ class WizardStep2Precheck(QWidget):
         return box
 
     def run_fix_item(self, key: str) -> None:
-        if key not in ("serial_ch341", "docker"):
+        if key != "docker":
             return
         if self._fix_modal is None:
             self._fix_modal = FixStreamModal(self._toast_mgr, self)
-        title = "正在执行 LoRa 串口驱动与群控通信环境深度自愈修复" if key == "serial_ch341" else "正在自动修复 Docker 运行环境"
-        self._fix_modal.reset_for_task(title=title, status="正在初始化修复任务...")
-        fn = run_fix_lora_stream_op if key == "serial_ch341" else run_fix_docker_stream_op
+        self._fix_modal.reset_for_task(title="正在自动修复 Docker 运行环境", status="正在初始化修复任务...")
         tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
-        self._active_task_id = fn(self._emitter, robot_ip=tip)
+        self._active_task_id = run_fix_docker_stream_op(self._emitter, robot_ip=tip, allow_ssh=True)
         self._fix_modal.bind_stream(self._emitter, task_id=self._active_task_id)
         self._fix_modal.show(); self._fix_modal.raise_()
 

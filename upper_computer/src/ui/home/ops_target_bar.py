@@ -31,7 +31,7 @@ class OpsTargetBar(QWidget):
         self,
         toast_mgr: Optional[Any] = None,
         allow_ssh: bool = False,
-        label_text: str = "运维目标(单控):",
+        label_text: str = "目标:",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -58,7 +58,7 @@ class OpsTargetBar(QWidget):
 
         self.custom_ip_input = QLineEdit(self)
         self.custom_ip_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.custom_ip_input.setPlaceholderText("输入单机 IP (如 192.168.123.164)")
+        self.custom_ip_input.setPlaceholderText("输入 IP")
         self.custom_ip_input.setFixedWidth(170)
         self.custom_ip_input.hide()
         self.custom_ip_input.returnPressed.connect(self._on_custom_commit)
@@ -179,7 +179,7 @@ class OpsTargetBar(QWidget):
         self.target_combo.blockSignals(True)
         self.target_combo.clear()
         self.target_combo.addItem(
-            "自动单机 (有线 > 串口 > 无线)",
+            "自动连接",
             {"mode": OPS_MODE_AUTO, "id": "AUTO", "ip": "", "port": self._def_port, "custom": False},
         )
         for r in robots:
@@ -187,10 +187,10 @@ class OpsTargetBar(QWidget):
             rip = str(r.get("ip") or "").strip()
             rport = int(r.get("port") or self._def_port)
             self.target_combo.addItem(
-                f"Robot {rid} ({rip or '未配IP'})",
+                f"Robot {rid} · {rip or '无 IP'}",
                 {"mode": OPS_MODE_FLEET, "id": rid, "ip": rip, "port": rport, "custom": False},
             )
-        self.target_combo.addItem("自定义单机 IP...", {"mode": OPS_MODE_CUSTOM, "id": "CUSTOM", "ip": "", "port": self._def_port, "custom": True})
+        self.target_combo.addItem("自定义 IP...", {"mode": OPS_MODE_CUSTOM, "id": "CUSTOM", "ip": "", "port": self._def_port, "custom": True})
 
         pick = 0
         if want_id == "CUSTOM" or (want_ip and not any(str(r.get("ip") or "").strip() == want_ip for r in robots)):

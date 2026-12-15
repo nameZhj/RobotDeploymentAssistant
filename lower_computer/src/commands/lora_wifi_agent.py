@@ -12,7 +12,7 @@ import signal
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.commands.wifi_nmcli_ops import build_configure_ipv4_script, build_connect_script, discover_wifi_ifname
+from src.commands.wifi_nmcli_ops import build_configure_ipv4_script, build_connect_script, check_and_rollback_conflict, discover_wifi_ifname
 from src.commands.wifi_nmcli_parser import (
     is_forbidden_iface_name,
     parse_device_state,
@@ -216,36 +216,34 @@ class LoraWifiAgent:
             return {"ok": False, "error_code": "INVALID_PARAM", "message": "Wi-Fi 密码不能包含换行符"}
         if self._bridge is not None:
             return self._bridge.wifi_connect(ssid=clean_ssid, password=password, ifname=ifname, ipv4=ipv4)
+        if isinstance(ipv4, dict) and str(ipv4.get("method", "")).strip().lower() == "manual":
+            _, wired_subnets = self._read_wired_context()
+            dns_t = [p.strip() for p in str(ipv4.get("dns", "") or "").replace(";", ",").split(",") if p.strip()]
+            try:
+                validate_wifi_static_ipv4(str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "255.255.255.0")), gateway=str(ipv4.get("gateway", "")), dns=dns_t, wired_subnets=wired_subnets)
+            except ValueError as exc:
+                return {"ok": False, "error_code": "SUBNET_CONFLICT" if "重叠" in str(exc) else "INVALID_PARAM", "message": str(exc)}
 
         cmd = build_connect_script(ifname, clean_ssid, password)
         rc, out, err_s = self._shell(cmd, 70.0)
         if rc != 0:
-            return {
-                "ok": False, "ssid": clean_ssid, "ifname": ifname, "raw_output": (out or err_s).strip(),
-                "message": err_s or f"连接 Wi-Fi '{clean_ssid}' 失败 (code={rc})",
-            }
+            return {"ok": False, "ssid": clean_ssid, "ifname": ifname, "raw_output": (out or err_s).strip(), "message": err_s or f"连接 Wi-Fi '{clean_ssid}' 失败 (code={rc})"}
         if ipv4 and isinstance(ipv4, dict) and ipv4.get("method"):
             ip_res = self.configure_ipv4(
-                ifname=ifname, method=str(ipv4.get("method", "auto")),
-                address=str(ipv4.get("address", "")), netmask=str(ipv4.get("netmask", "255.255.255.0")),
-                gateway=str(ipv4.get("gateway", "")), dns=str(ipv4.get("dns", "")),
-                target_ssid=clean_ssid, skip_if_same_auto=True,
+                ifname=ifname, method=str(ipv4.get("method", "auto")), address=str(ipv4.get("address", "")),
+                netmask=str(ipv4.get("netmask", "255.255.255.0")), gateway=str(ipv4.get("gateway", "")),
+                dns=str(ipv4.get("dns", "")), target_ssid=clean_ssid, skip_if_same_auto=True,
             )
             if not ip_res.get("ok"):
                 return ip_res
-            return {
-                "ok": True, "ssid": clean_ssid, "ifname": ifname,
-                "state": ip_res.get("state", {}), "ip_address": ip_res.get("ip_address", ""),
-                "raw_output": ip_res.get("raw_output", out),
-                "message": f"已连接 Wi-Fi '{clean_ssid}' 并更新无线 IP ({ip_res.get('ip_address') or ipv4.get('method')})",
-            }
+            return {"ok": True, "ssid": clean_ssid, "ifname": ifname, "state": ip_res.get("state", {}), "ip_address": ip_res.get("ip_address", ""), "raw_output": ip_res.get("raw_output", out), "message": f"已连接 Wi-Fi '{clean_ssid}' 并更新无线 IP ({ip_res.get('ip_address') or ipv4.get('method')})"}
         state = parse_device_state(out)
         ip_txt = state.get("ip_address", "")
-        return {
-            "ok": True, "ssid": clean_ssid, "ifname": ifname, "state": state,
-            "ip_address": ip_txt, "raw_output": out,
-            "message": f"已连接 Wi-Fi '{clean_ssid}'" + (f" (无线 IP: {ip_txt})" if ip_txt else ""),
-        }
+        _, wired_subnets = self._read_wired_context()
+        conflict = check_and_rollback_conflict(ifname, state.get("ip_cidr") or ip_txt, wired_subnets, self._shell)
+        if conflict:
+            return conflict
+        return {"ok": True, "ssid": clean_ssid, "ifname": ifname, "state": state, "ip_address": ip_txt, "raw_output": out, "message": f"已连接 Wi-Fi '{clean_ssid}'" + (f" (无线 IP: {ip_txt})" if ip_txt else "")}
 
     def configure_ipv4(
         self, ifname: str = "wlan0", method: str = "manual", address: str = "",
@@ -278,14 +276,14 @@ class LoraWifiAgent:
         )
         rc, out, err_s = self._shell(cmd, 35.0)
         state = parse_device_state(out)
+        if rc == 0:
+            conflict = check_and_rollback_conflict(ifname, state.get("ip_cidr") or state.get("ip_address", ""), wired_subnets, self._shell)
+            if conflict:
+                return conflict
         if not state.get("ip_address") and mode == "manual":
             state["ip_address"] = address.split("/", 1)[0]
         return {
-            "ok": rc == 0,
-            "ifname": ifname,
-            "method": mode,
-            "state": state,
-            "ip_address": state.get("ip_address", ""),
+            "ok": rc == 0, "ifname": ifname, "method": mode, "state": state, "ip_address": state.get("ip_address", ""),
             "raw_output": out,
             "message": (
                 f"无线 Wi-Fi IPv4 已更新 ({mode}: {state.get('ip_address') or 'DHCP'})"

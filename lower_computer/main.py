@@ -33,7 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lora-yaml", default="/home/ubuntu/vsis_mimic_deploy/group/lora_recv_group.yaml")
     parser.add_argument("--robot-id-file", default="/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
     parser.add_argument("--use-navctl-shell", action="store_true", help="Execute ROS CLI inside sudo /opt/vsis_nav/navctl shell")
-    parser.add_argument("--lora-serial-port", default="auto", help="LoRa serial device path, 'auto' to detect CH340/CH341, or 'none' to disable")
+    parser.add_argument(
+        "--lora-serial-port",
+        default=os.environ.get("VSIS_LORA_SERIAL_PORT", "none"),
+        help="Optional legacy USB serial Wi-Fi listener ('none' by default to avoid hijacking onboard CH340/UART devices)",
+    )
     parser.add_argument("--lora-baud", type=int, default=9600, help="LoRa serial baudrate")
     parser.add_argument("--motion-udp-host", default="127.0.0.1", help="G1 motion UDP target IP (default: 127.0.0.1)")
     parser.add_argument("--motion-udp-port", type=int, default=8899, help="G1 motion UDP target port (default: 8899)")

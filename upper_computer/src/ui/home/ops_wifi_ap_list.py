@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, Signal
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from backend.g1_wifi_parser import parse_static_ipv4
 from src.network.network_constants import is_wired_mgmt_ip
 
 _TAG_STYLES = {
@@ -92,10 +94,18 @@ def render_wired_pills(host: QWidget, lay: QLayout, wired_list: List[Dict[str, A
 
 def validate_ipv4_payload(mode: str, address: str, netmask: str, gateway: str, dns: str, require_addr: bool = True) -> Tuple[bool, Dict[str, Any], str]:
     if mode != "manual": return True, {"method": "auto"}, ""
-    addr = address.strip()
+    addr, mask, gw = address.strip(), netmask.strip() or "255.255.255.0", gateway.strip()
     if require_addr and not addr: return False, {}, "静态 Wi-Fi IP 模式下请填写目标 IP"
-    if addr and is_wired_mgmt_ip(addr): return False, {}, "禁止将 Wi-Fi 设为 192.168.123.x：该网段为有线管理只读段"
-    return True, {"method": "manual", "address": addr, "netmask": netmask.strip() or "255.255.255.0", "gateway": gateway.strip(), "dns": dns.strip()}, ""
+    if not addr:
+        return True, {"method": "manual", "address": "", "netmask": mask, "gateway": gw, "dns": dns.strip()}, ""
+    if is_wired_mgmt_ip(addr): return False, {}, "禁止将 Wi-Fi 设为 192.168.123.x：该网段为有线管理只读段"
+    try:
+        dns_list = [d.strip() for d in (dns or "").replace(";", ",").split(",") if d.strip()]
+        cfg = parse_static_ipv4(addr, netmask=mask if "/" not in addr else "", gateway=gw, dns=dns_list)
+        iface = ipaddress.IPv4Interface(cfg.address)
+    except ValueError as exc:
+        return False, {}, str(exc)
+    return True, {"method": "manual", "address": str(iface.ip), "netmask": str(iface.netmask), "gateway": gw, "dns": dns.strip()}, ""
 
 
 class OpsWifiApList(QFrame):

@@ -260,7 +260,10 @@ class OpsTabLicense(QWidget):
 
     def _apply_proc_badges(self, st: Any, ok: bool) -> None:
         if self._closing or not isinstance(st, dict): return
-        ctrl_on, http_on = bool(st.get("g1_ctrl_running")), bool(st.get("http_agent_running") or st.get("http_used") or st.get("lora_recv_running"))
+        if not st.get("connected"):
+            ctrl_on, http_on = False, False
+        else:
+            ctrl_on, http_on = bool(st.get("g1_ctrl_running")), bool(st.get("http_agent_running") or st.get("lora_recv_running"))
         self.badge_ctrl.setText("运控: 运行中" if ctrl_on else "运控: 未运行"); self._style_badge(self.badge_ctrl, ctrl_on)
         self.badge_http.setText("HTTP: 运行中" if http_on else "HTTP: 未运行"); self._style_badge(self.badge_http, http_on)
         self.lbl_proc_title.setText("机载程序已启动就绪" if (ok and (st.get("all_running") or ctrl_on)) else "启动指令已完成")

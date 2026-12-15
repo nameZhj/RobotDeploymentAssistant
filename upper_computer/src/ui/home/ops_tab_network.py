@@ -84,7 +84,7 @@ class OpsTabNetwork(QWidget):
 
     def _build_ipv4_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
-        hdr = QHBoxLayout(); t = QLabel("无线 IP 配置（可选）", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        hdr = QHBoxLayout(); t = QLabel("无线 IP 配置", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
         self.lbl_profile_hint = QLabel("未选中热点", c); self.lbl_profile_hint.setStyleSheet("color: #38bdf8; font-size: 11px;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(self.lbl_profile_hint); vl.addLayout(hdr)
         r1 = QHBoxLayout(); self.ipv4_mode_combo = QComboBox(c)
@@ -101,7 +101,7 @@ class OpsTabNetwork(QWidget):
 
     def _build_wired_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(6)
-        hdr = QHBoxLayout(); t = QLabel("有线网口（只读）", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        hdr = QHBoxLayout(); t = QLabel("有线网口", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
         b = QLabel("只读", c); b.setStyleSheet("background: rgba(245,158,11,35); color: #fbbf24; border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 700;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(b); vl.addLayout(hdr)
         w = QWidget(c); self._wired_lay = QHBoxLayout(w); self._wired_lay.setContentsMargins(0, 0, 0, 0); self._wired_lay.setSpacing(6)
@@ -221,7 +221,7 @@ class OpsTabNetwork(QWidget):
     def probe_robot_wifi(self) -> None:
         if not (ifname := self._guard_ifname()): return
         tmode, erid, tip = self._target_params(); seq = self._detect_seq
-        run_in_background(lambda: probe_robot_wifi_op(ifname, target_host=tip, allow_fleet_fallback=False, sync_to_fleet=False, expected_robot_id=erid, transport_mode=tmode), on_done=lambda r, s=seq: (None if self._closing or s != self._detect_seq else (self._update_wifi_ip_label(r.get("state")), self._render_wired_readonly(r.get("wired_interfaces") or []), self._log(r.get("msg") or "探测完成", "success" if r.get("success") else "error"))))
+        run_in_background(lambda: probe_robot_wifi_op(ifname, target_host=tip, allow_fleet_fallback=False, sync_to_fleet=False, expected_robot_id=erid, transport_mode=tmode), on_done=lambda r, s=seq: (None if self._closing or s != self._detect_seq else (self._log(r.get("msg") or "探测完成", "success" if r.get("success") else "error"), (self._wifi_state.update(r.get("state") or {}), self._saved_profiles.update(r.get("saved_profiles") or {}), self._update_wifi_ip_label(r.get("state")), self._render_wired_readonly(r.get("wired_interfaces") or [])) if r.get("success") else None)))
 
     def scan_robot_wifi(self, show_feedback: bool = True) -> None:
         if not (ifname := self._guard_ifname()): return
@@ -267,7 +267,7 @@ class OpsTabNetwork(QWidget):
 
     def set_robot_wifi_ipv4(self) -> None:
         if not (ifname := self._guard_ifname()): return
-        ok_ip, ipv4, err = self.validate_manual_ipv4(False)
+        ok_ip, ipv4, err = self.validate_manual_ipv4(True)
         if not ok_ip: self._toast(err, "error"); return
         tmode, erid, tip = self._target_params(); seq = self._detect_seq
         run_in_background(lambda: configure_wifi_ipv4_op(ifname, ipv4.get("method", "auto"), ipv4.get("address", ""), ipv4.get("netmask", ""), ipv4.get("gateway", ""), ipv4.get("dns", ""), target_host=tip, allow_fleet_fallback=False, sync_to_fleet=False, expected_robot_id=erid, transport_mode=tmode), busy_widgets=[self.btn_apply_ipv4], on_done=lambda r, s=seq: (self._on_ipv4_done(r) if s == self._detect_seq else None), on_error=lambda e: self._toast(f"IPv4 配置异常: {e}", "error"))
@@ -276,7 +276,8 @@ class OpsTabNetwork(QWidget):
         if self._closing or not isinstance(res, dict): return
         if res.get("switching_over_wifi"): self._toast("无线 IP 修改指令已送达，请重新检测新地址", "success"); return
         if res.get("state"): self._wifi_state = res["state"]; self._update_wifi_ip_label(res["state"])
-        self._log(res.get("msg") or "IPv4 配置完成", "success" if res.get("success") else "error")
+        msg = res.get("msg") or ("IPv4 配置完成" if res.get("success") else "IPv4 配置失败")
+        self._log(msg, "success" if res.get("success") else "error"); (None if res.get("success") else self._toast(msg, "error"))
 
     def bind_wifi_to_fleet(self) -> None:
         ip = self.current_wifi_ip or self.static_ip_input.text().strip()

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from src.api.routes import LowerComputerContext
@@ -25,9 +25,9 @@ def dispatch_wifi_route(
     ctx: LowerComputerContext,
     method: str,
     path: str,
-    query: Dict[str, list[str]],
+    query: Dict[str, List[str]],
     data: Dict[str, Any],
-) -> Optional[Tuple[int, Dict[str, Any] | bytes, str]]:
+) -> Optional[Tuple[int, Union[Dict[str, Any], bytes], str]]:
     """Handle /api/v1/wifi/* REST endpoints with strict wired-interface read-only protection."""
     m = method.upper()
 
@@ -39,7 +39,34 @@ def dispatch_wifi_route(
     if m == "GET" and path == "/api/v1/wifi/scan":
         ifname = str(query.get("ifname", ["wlan0"])[0] or "wlan0").strip()
         rescan = str(query.get("rescan", ["yes"])[0] or "yes").strip()
+        limit_raw = str(query.get("limit", ["0"])[0] or "0").strip()
+        compact = str(query.get("compact", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+        try:
+            limit = max(0, min(50, int(limit_raw)))
+        except ValueError:
+            limit = 0
         res = ctx.lora_wifi.scan_networks(ifname=ifname, rescan=rescan)
+        if res.get("ok") and isinstance(res.get("networks"), list):
+            nets = list(res["networks"])
+            if limit > 0 and len(nets) > limit:
+                res = dict(res)
+                res["total_count"] = len(nets)
+                res["truncated"] = True
+                nets = nets[:limit]
+            if compact:
+                res = dict(res)
+                res.pop("raw_scan", None)
+                nets = [
+                    {
+                        k: item[k]
+                        for k in ("ssid", "signal", "security", "in_use", "band", "is_5ghz", "dual_band", "saved")
+                        if k in item
+                    }
+                    for item in nets
+                    if isinstance(item, dict)
+                ]
+            if limit > 0 or compact:
+                res["networks"] = nets
         return _http_status_for_wifi(res), res, "application/json"
 
     if m == "POST" and path == "/api/v1/wifi/connect":

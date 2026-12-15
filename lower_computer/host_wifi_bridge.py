@@ -205,7 +205,11 @@ def create_bridge_server(
             data: Dict[str, Any] = {}
             if raw_body:
                 try:
-                    data = json.loads(raw_body.decode("utf-8"))
+                    parsed_body = json.loads(raw_body.decode("utf-8"))
+                    if not isinstance(parsed_body, dict):
+                        self._send(400, {"ok": False, "message": "请求体必须为 JSON 对象"})
+                        return
+                    data = parsed_body
                 except Exception:
                     self._send(400, {"ok": False, "message": "无效 JSON 请求体"})
                     return

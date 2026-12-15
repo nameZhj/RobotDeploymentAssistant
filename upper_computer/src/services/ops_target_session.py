@@ -121,13 +121,8 @@ def _try_ssh_connect(host: str) -> Tuple[bool, int, str]:
         return False, 22, "未指定 SSH 目标 IP"
     if not (ssh_manager.username and ssh_manager.password):
         return False, int(ssh_manager.port or 22), "未填写 SSH 凭据"
-    if ssh_manager.host != clean_host:
-        ssh_manager.set_credentials(
-            host=clean_host,
-            port=int(ssh_manager.port or 22),
-            username=ssh_manager.username,
-            password=ssh_manager.password,
-        )
+    if ssh_manager.host != clean_host or ssh_manager.transport_mode != "tcp":
+        ssh_manager.set_credentials(host=clean_host, port=int(ssh_manager.port or 22), username=ssh_manager.username, password=ssh_manager.password, transport_mode="tcp", serial_port="")
     ok, msg = ssh_manager.connect(timeout=3.0)
     return bool(ok), int(ssh_manager.port or 22), msg
 
@@ -167,6 +162,7 @@ def _resolve_auto(
         return _base_result(
             OPS_MODE_AUTO, expected_rid,
             online=True, transport="lora_serial", host="", port=0,
+            robot_id=str(lora.get("robot_id") or ""),
             lora_port=lport,
             message=f"已通过物理 LoRa 串口 ({lport}) 连接单机（仅支持网络管理配网）",
         )
@@ -209,17 +205,6 @@ def _resolve_fleet(
         conflict_id = w_rid or "未命名"
         conflict_ip = wired["host"]
 
-    lora = g1_wifi_service.probe_lora_channel(ifname=ifname, target_id=expected_rid or "ALL", usb_only=True)
-    if lora.get("available"):
-        lport = str(lora.get("port") or "")
-        return _base_result(
-            OPS_MODE_FLEET, expected_rid,
-            online=True, transport="lora_serial", host="", port=0,
-            robot_id=expected_rid, lora_port=lport,
-            wired_conflict_id=conflict_id, wired_conflict_ip=conflict_ip,
-            message=f"已通过物理 LoRa 串口定向连接 Robot {expected_rid} ({lport})",
-        )
-
     clean_ip = (target_ip or "").strip()
     if clean_ip:
         hit = _probe_http_single(clean_ip, use_port)
@@ -235,6 +220,17 @@ def _resolve_fleet(
                 wired_conflict_id=conflict_id, wired_conflict_ip=conflict_ip,
                 message=msg,
             )
+
+    lora = g1_wifi_service.probe_lora_channel(ifname=ifname, target_id=expected_rid or "ALL", usb_only=True)
+    if lora.get("available"):
+        lport = str(lora.get("port") or "")
+        return _base_result(
+            OPS_MODE_FLEET, expected_rid,
+            online=True, transport="lora_serial", host="", port=0,
+            robot_id=str(lora.get("robot_id") or expected_rid), lora_port=lport,
+            wired_conflict_id=conflict_id, wired_conflict_ip=conflict_ip,
+            message=f"已通过 CH32 LoRa HTTP (:8090) 定向连接 Robot {expected_rid} ({lport})",
+        )
 
     fail_msg = f"Robot {expected_rid} 有线/串口/无线 ({clean_ip or '无IP'}) 均不可达"
     if conflict_id:

@@ -6,15 +6,13 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from src.services.home_deploy_ops import run_fix_docker_stream_op, run_fix_lora_stream_op, run_precheck_op
-from src.services.home_task_stream import QtTaskStreamEmitter
+from src.services.home_deploy_ops import run_precheck_op
 from src.ui.common.async_task import run_in_background
-from src.ui.home.home_modals import FixStreamModal
 from src.ui.home.home_theme import copy_text_to_clipboard
 
 _STATUS_MAP = {
@@ -23,14 +21,6 @@ _STATUS_MAP = {
     "warning": ("[警告]", "#fbbf24"),
     "info": ("[可选]", "#94a3b8"),
 }
-_CH341_STEPS = (
-    (("step 1", "检查 ch341 内核驱动"), 20, "[1/6] 检查与加载 CH341 Linux 内核驱动模块..."),
-    (("step 2", "配置 udev", "权限"), 35, "[2/6] 配置 udev 规则并放行 0666 设备读写权限..."),
-    (("step 3", "lora_recv_group.yaml"), 50, "[3/6] 优化 lora_recv_group.yaml 串口稳定参数..."),
-    (("step 4", "热补丁", "make.sh"), 70, "[4/6] 注入多端口自适应热补丁并编译 lora_recv_group..."),
-    (("step 5", "run_bg.sh"), 85, "[5/6] 写入自适应多节点扫描 run_bg.sh 启动与守护脚本..."),
-    (("step 6", "拉起 lora"), 95, "[6/6] 校验并守护拉起机载 LoRa 接收程序..."),
-)
 
 
 def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[[], Any]] = None) -> QPushButton:
@@ -54,12 +44,7 @@ class OpsTabPrecheck(QWidget):
     def __init__(self, toast_mgr: Optional[Any] = None, embedded: bool = False, target_ip_getter: Optional[Callable[[], str]] = None, target_ctx_getter: Optional[Callable[[], Dict[str, Any]]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._toast_mgr, self._closing, self._embedded, self._target_ip_getter, self._target_ctx_getter = toast_mgr, False, embedded, target_ip_getter, target_ctx_getter
-        self._fix_modal: Optional[FixStreamModal] = None
-        self._active_task_id: Optional[str] = None
         self._target_seq = 0
-        self._emitter = QtTaskStreamEmitter(self)
-        self._emitter.lineReceived.connect(self._on_fix_line)
-        self._emitter.taskFinished.connect(self._on_fix_finished)
 
         root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(10)
         card = QFrame(self); card.setProperty("homeCard", True)
@@ -68,10 +53,7 @@ class OpsTabPrecheck(QWidget):
         hdr = QHBoxLayout()
         title = QLabel("运行环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
         self.btn_refresh = _btn("刷新预检", card, slot=self.run_precheck)
-        self.btn_fix_ch341 = _btn("安装下位机 LoRa 驱动 (SSH)", card, "primary", lambda: self.fix_item("serial_ch341"))
-        self.btn_fix_ch341.setToolTip("在线编译安装机器人机载 Linux CH341 串口驱动（需有线 SSH 维护连接）")
-        self.btn_fix_ch341.hide()
-        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_refresh); hdr.addWidget(self.btn_fix_ch341)
+        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_refresh)
         vl.addLayout(hdr)
 
         if embedded:
@@ -101,7 +83,7 @@ class OpsTabPrecheck(QWidget):
         return bool(self._target_ctx_getter and str((self._target_ctx_getter() or {}).get("transport") or "") == "lora_serial")
 
     def reset_for_target_change(self) -> None:
-        self._target_seq += 1; self.btn_fix_ch341.hide(); _clear_grid(self._grid)
+        self._target_seq += 1; _clear_grid(self._grid)
         lbl = QLabel("已切换单机目标，点击「刷新预检」或等待加载...", self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
@@ -109,7 +91,7 @@ class OpsTabPrecheck(QWidget):
     def run_precheck(self) -> None:
         self._target_seq += 1; seq = self._target_seq
         if self._is_lora_mode():
-            _clear_grid(self._grid); self.btn_fix_ch341.hide()
+            _clear_grid(self._grid)
             lbl = QLabel("当前通过 LoRa 串口连接，仅支持「网络管理」配网；请接入有线网线或先配置 Wi-Fi 后再做环境预检。", self._grid_host)
             lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
             self._grid.addWidget(lbl, 0, 0, 1, 2); return
@@ -133,7 +115,6 @@ class OpsTabPrecheck(QWidget):
             return self._show_error(f"预检失败: {msg}", seq)
         data: Dict[str, Any] = res["data"]
         items: Dict[str, Any] = data.get("items") or {}
-        self.btn_fix_ch341.setVisible(bool((items.get("serial_ch341") or {}).get("can_fix")))
         _clear_grid(self._grid)
         valid_items = [(k, v) for k, v in items.items() if isinstance(v, dict)]
         if not valid_items:
@@ -158,8 +139,8 @@ class OpsTabPrecheck(QWidget):
         b_cp = _btn("复制", box, slot=lambda _c=False, t=copy_txt: copy_text_to_clipboard(t, self._toast_mgr, "指标信息已复制"))
         b_cp.setStyleSheet("padding: 1px 6px; font-size: 11px;")
         top.addWidget(slbl); top.addWidget(nlbl); top.addStretch(1); top.addWidget(b_cp)
-        if item.get("can_fix"):
-            bf = _btn("修复", box, "primary", lambda _c=False, k=key: self.fix_item(k))
+        if item.get("can_fix") and key == "docker":
+            bf = _btn("修复提示", box, "primary", lambda _c=False, k=key: self.fix_item(k))
             bf.setStyleSheet("padding: 2px 7px; font-size: 11px; font-weight: 700;"); top.addWidget(bf)
         bl.addLayout(top)
 
@@ -172,39 +153,11 @@ class OpsTabPrecheck(QWidget):
         bl.addWidget(ver); bl.addWidget(msg)
         return box
 
-    def fix_item(self, key: str) -> None:
-        if key not in ("serial_ch341", "docker"): return
-        if self._is_lora_mode():
-            self._toast("当前通过 LoRa 串口连接，环境修复需接入有线 SSH", "warning"); return
-        if self._fix_modal is None: self._fix_modal = FixStreamModal(self._toast_mgr, self)
-        is_lora = key == "serial_ch341"
-        if is_lora: self.btn_fix_ch341.setEnabled(False); self.btn_fix_ch341.setText("正在修复 LoRa 通信环境...")
-        self._fix_modal.reset_for_task("正在执行 LoRa 串口驱动与群控通信环境深度自愈修复" if is_lora else "正在自动修复 Docker 运行环境", "正在连接机器人并初始化修复环境...")
-        fn = run_fix_lora_stream_op if is_lora else run_fix_docker_stream_op
-        self._active_task_id = fn(self._emitter, robot_ip=self._target_ip())
-        self._fix_modal.bind_stream(self._emitter, task_id=self._active_task_id)
-        self._fix_modal.show(); self._fix_modal.raise_()
-
-    def _on_fix_line(self, tid: str, line: str, _is_err: bool) -> None:
-        if self._closing or tid != self._active_task_id or self._fix_modal is None: return
-        low = (line or "").lower()
-        for keys, pct, msg in _CH341_STEPS:
-            if any(k in low for k in keys):
-                self._fix_modal.set_progress(msg, pct); break
-
-    def _on_fix_finished(self, tid: str, ok: bool, _summary: str) -> None:
-        if self._closing or tid != self._active_task_id: return
-        self._active_task_id = None
-        self.btn_fix_ch341.setEnabled(True); self.btn_fix_ch341.setText("安装下位机 LoRa 驱动 (SSH)")
-        if ok:
-            self._toast("环境修复完成！", "success")
-            QTimer.singleShot(1200, lambda: (None if self._closing else (self._fix_modal.hide() if self._fix_modal else None, self.run_precheck())))
-        else:
-            self._toast("修复遇到问题，请检查日志", "error"); self.run_precheck()
+    def fix_item(self, _key: str) -> None:
+        self._toast("运维中心全程走 HTTP (:8090)；如需重装系统级 Docker 依赖请使用「一键部署向导」", "info")
 
     def on_activated(self) -> None: self.run_precheck()
     def on_deactivated(self) -> None: pass
 
     def cleanup(self) -> None:
         self._closing = True
-        if self._fix_modal is not None: self._fix_modal.close()

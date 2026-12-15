@@ -7,8 +7,10 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
+from backend.ssh_client import ssh_manager
+from src.ui.home.wizard_ssh_wifi_card import WizardSshWifiCard
 from src.ui.home.wizard_step1_connect import WizardStep1Connect
 from src.ui.home.wizard_step2_precheck import WizardStep2Precheck
 
@@ -35,27 +37,40 @@ class WizardStep1ConnectPrecheck(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        body = QWidget(scroll)
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 4, 0)
+        bl.setSpacing(10)
+
         self.connect_panel = WizardStep1Connect(
             toast_mgr=toast_mgr,
             target_ip_getter=target_ip_getter,
             target_ctx_getter=target_ctx_getter,
             embedded=True,
-            parent=self,
+            parent=body,
         )
+        self.wifi_card = WizardSshWifiCard(toast_mgr=toast_mgr, parent=body)
         self.precheck_panel = WizardStep2Precheck(
             toast_mgr=toast_mgr,
             target_ip_getter=target_ip_getter,
             embedded=True,
-            parent=self,
+            parent=body,
         )
         self.precheck_panel.setMinimumHeight(185)
 
-        root.addWidget(self.connect_panel, 0)
-        root.addWidget(self.precheck_panel, 1)
+        bl.addWidget(self.connect_panel, 0)
+        bl.addWidget(self.wifi_card, 0)
+        bl.addWidget(self.precheck_panel, 1)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
 
         footer = QHBoxLayout()
         footer.addStretch(1)
-        self.btn_next = QPushButton("下一步：镜像与自启配置", self)
+        self.btn_next = QPushButton("下一步：镜像与自启", self)
         self.btn_next.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_next.setProperty("homeBtn", "primary")
@@ -66,6 +81,7 @@ class WizardStep1ConnectPrecheck(QWidget):
         self.connect_panel.targetConnected.connect(self._on_target_connected)
         self.connect_panel.loraOnlyDetected.connect(self._on_lora_only)
         self.connect_panel.statusChanged.connect(self.statusChanged.emit)
+        self.wifi_card.wifiUpgraded.connect(self._on_wifi_upgraded)
         self.precheck_panel.advanceToStepRequested.connect(self.advanceToStepRequested.emit)
 
     @property
@@ -76,25 +92,40 @@ class WizardStep1ConnectPrecheck(QWidget):
     def _closing(self, value: bool) -> None:
         flag = bool(value)
         self.__closing = flag
-        if hasattr(self, "connect_panel"):
-            self.connect_panel._closing = flag
-        if hasattr(self, "precheck_panel"):
-            self.precheck_panel._closing = flag
+        for attr in ("connect_panel", "precheck_panel", "wifi_card"):
+            if hasattr(self, attr):
+                getattr(self, attr)._closing = flag
 
     def _on_target_connected(self, host: str, port: int) -> None:
         self.targetConnected.emit(host, port)
+        is_fast = ssh_manager.is_high_speed if ssh_manager.is_connected() else True
+        if is_fast:
+            self.wifi_card.on_ssh_connected()
+        else:
+            self.wifi_card.set_expanded(True)
         if not self._closing:
-            self.precheck_panel.run_precheck(auto_advance=True, robot_ip=host)
+            self.precheck_panel.run_precheck(auto_advance=is_fast, robot_ip=host)
+
+    def _on_wifi_upgraded(self, wifi_ip: str, port: int) -> None:
+        if self._closing:
+            return
+        self.connect_panel.host_input.setText(wifi_ip)
+        self.connect_panel.port_spin.setValue(int(port))
+        self.targetConnected.emit(wifi_ip, int(port))
+        self.precheck_panel.run_precheck(auto_advance=True, robot_ip=wifi_ip)
 
     def _on_lora_only(self, lora_port: str) -> None:
         if not self._closing:
             self.precheck_panel.show_lora_only_hint(lora_port)
 
     def on_enter(self, auto_trigger: bool = True) -> None:
-        self.precheck_panel.reset_idle_hint()
+        if not ssh_manager.is_connected():
+            self.wifi_card.reset_state()
+            self.precheck_panel.reset_idle_hint()
         self.connect_panel.on_enter(auto_trigger=auto_trigger)
 
     def cleanup(self) -> None:
         self._closing = True
         self.connect_panel.cleanup()
+        self.wifi_card.cleanup()
         self.precheck_panel.cleanup()

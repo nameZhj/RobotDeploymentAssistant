@@ -66,7 +66,7 @@ class NetworkManager:
             cmd = f'netsh interface ip set address name="{nic_name}" static {ip} {netmask} {gateway}'
             logger.info(f"正在配置网卡静态IP: {cmd}")
             res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
-            if res.returncode == 0 or "确定" in res.stdout or not res.stderr.strip():
+            if res.returncode == 0:
                 return {
                     "success": True,
                     "msg": f"网卡 [{nic_name}] 已成功配置为静态 IP: {ip} (子网掩码: {netmask})",
@@ -75,7 +75,7 @@ class NetworkManager:
             else:
                 return {
                     "success": False,
-                    "msg": f"配置网卡需要管理员权限或网卡名称不正确: {res.stderr or res.stdout}",
+                    "msg": f"配置网卡需要管理员权限或网卡名称不正确: {(res.stderr or res.stdout).strip()}",
                     "cmd": cmd
                 }
         except Exception as e:
@@ -94,6 +94,8 @@ class NetworkManager:
             logger.info(f"正在恢复网卡为DHCP: {cmd1}")
             res1 = subprocess.run(cmd1, shell=True, capture_output=True, text=True, timeout=10)
             res2 = subprocess.run(cmd2, shell=True, capture_output=True, text=True, timeout=10)
+            if res1.returncode != 0:
+                return {"success": False, "msg": f"恢复 DHCP 失败（可能需要管理员权限）: {(res1.stderr or res1.stdout).strip()}"}
             return {
                 "success": True,
                 "msg": f"网卡 [{nic_name}] 已恢复为自动获取 IP (DHCP)"
@@ -159,24 +161,35 @@ class NetworkManager:
             "msg": "未发现可配置的物理以太网卡"
         }
 
-    def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35) -> Optional[Dict[str, Any]]:
-        """探测单个 IP 的下位机 HTTP 服务端口连通性（默认 8090，禁用 SSH 22 探测）"""
+    @staticmethod
+    def probe_ssh_banner(ip: str, port: int = 22, timeout_s: float = 1.2) -> bool:
+        """真实探测目标 IP:22 是否返回有效 SSH- 协议横幅。"""
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(timeout_s)
+            if sock.connect_ex((ip, int(port))) != 0:
+                return False
+            banner = sock.recv(64)
+            return banner.startswith(b"SSH-")
+        except Exception:
+            return False
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35, check_ssh: bool = False) -> Optional[Dict[str, Any]]:
+        """探测单个 IP 的下位机 HTTP(:8090) 及可选 SSH(:22) 真实横幅连通性。"""
+        has_http = False
+        has_ssh = False
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
-            result = sock.connect_ex((ip, port))
-            if result == 0:
-                is_robot_default = ip in WIRED_ROBOT_CANDIDATES
-                return {
-                    "ip": ip,
-                    "port": port,
-                    "status": "online",
-                    "banner": "",
-                    "is_robot_default": is_robot_default,
-                    "device_type": "G1/Go2 Robot" if is_robot_default else "HTTP Robot Node",
-                    "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else "局域网活跃 HTTP 节点"
-                }
+            has_http = (sock.connect_ex((ip, port)) == 0)
         except Exception as e:
             logger.debug(f"探测端口 {ip}:{port} 异常: {e}")
         finally:
@@ -185,6 +198,29 @@ class NetworkManager:
                     sock.close()
                 except Exception as e:
                     logger.debug(f"关闭探测 socket 失败: {e}")
+
+        if check_ssh:
+            has_ssh = self.probe_ssh_banner(ip, 22, timeout_s=max(timeout, 0.7))
+
+        if has_http or has_ssh:
+            is_robot_default = ip in WIRED_ROBOT_CANDIDATES
+            if has_http and has_ssh:
+                dtype = "G1 已部署节点 (:8090 + SSH)"
+            elif has_http:
+                dtype = "G1/Go2 Robot" if is_robot_default else "HTTP Robot Node"
+            else:
+                dtype = "G1 裸机节点 (仅 SSH :22)"
+            return {
+                "ip": ip,
+                "port": port if has_http else 22,
+                "has_http": has_http,
+                "has_ssh": has_ssh,
+                "status": "online",
+                "banner": "SSH" if has_ssh else "",
+                "is_robot_default": is_robot_default,
+                "device_type": dtype,
+                "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else dtype,
+            }
         return None
 
     def auto_detect_and_connect(
@@ -269,10 +305,14 @@ class NetworkManager:
             with self._state_lock:
                 self.auto_detecting = False
 
-    def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 8090) -> List[Dict[str, Any]]:
+    def scan_network(self, target_subnet: str = WIRED_MGMT_PREFIX, port: int = 8090, include_ssh: bool = False) -> List[Dict[str, Any]]:
         """
-        多线程并发扫描局域网网段 HTTP 端口 (默认 8090)
+        多线程并发扫描局域网网段 HTTP 端口 (默认 8090；向导扫描可同时检测 SSH :22)
         """
+        clean_sub = (target_subnet or WIRED_MGMT_PREFIX).strip()
+        if clean_sub and not clean_sub.endswith("."):
+            clean_sub += "."
+        target_subnet = clean_sub
         with self._state_lock:
             if self.scanning:
                 return list(self.scan_results)
@@ -301,7 +341,7 @@ class NetworkManager:
 
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=60) as executor:
-                future_to_ip = {executor.submit(self._check_ip_port, ip, port): ip for ip in all_ips}
+                future_to_ip = {executor.submit(self._check_ip_port, ip, port, 0.35, include_ssh): ip for ip in all_ips}
                 for future in concurrent.futures.as_completed(future_to_ip):
                     completed += 1
                     with self._state_lock:

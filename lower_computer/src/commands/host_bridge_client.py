@@ -68,7 +68,7 @@ class HostBridgeClient:
         payload: Dict[str, Any] = {"ssid": ssid, "password": password, "ifname": ifname}
         if isinstance(ipv4, dict):
             payload["ipv4"] = ipv4
-        return self._call("POST", "/api/v1/wifi/connect", payload=payload, timeout_s=70.0)
+        return self._call("POST", "/api/v1/wifi/connect", payload=payload, timeout_s=110.0)
 
     def wifi_configure_ipv4(
         self, ifname: str, method: str, address: str, netmask: str, gateway: str, dns: str,

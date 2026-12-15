@@ -274,7 +274,8 @@ class HomeMainWindow(QMainWindow):
             self.settings_popover.update_license_display({"connected": False}); return
         if self._license_poll_inflight: return
         self._license_poll_inflight = True
-        run_in_background(get_license_status_op, on_done=self._on_license_result, on_error=lambda _e: setattr(self, "_license_poll_inflight", False))
+        tip = self._resolve_teleop_bundle()[1]
+        run_in_background(lambda: get_license_status_op(robot_ip=tip, strict_target=False), on_done=self._on_license_result, on_error=lambda _e: setattr(self, "_license_poll_inflight", False))
 
     def _on_license_result(self, res: Any) -> None:
         self._license_poll_inflight = False

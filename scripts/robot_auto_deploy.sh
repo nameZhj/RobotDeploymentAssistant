@@ -613,7 +613,7 @@ ${BRIDGE_FLAG}  --motion-udp-host "${MOTION_UDP_HOST}" \\
   --motion-udp-port ${MOTION_UDP_PORT} \\
   --motion-udp-source-ip "${MOTION_UDP_SRC_IP}" \\
   --motion-udp-source-port ${MOTION_UDP_SRC_PORT} \\
-  --lora-serial-port auto \\
+  --lora-serial-port "\${VSIS_LORA_SERIAL_PORT:-none}" \\
   > "\${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null 9>&- &
 for _ in \$(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done
 exit 0

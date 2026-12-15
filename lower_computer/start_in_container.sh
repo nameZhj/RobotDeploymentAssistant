@@ -88,7 +88,7 @@ CMD_ARGS=(
   --motion-udp-port "${MOTION_UDP_PORT}"
   --motion-udp-source-ip "${MOTION_UDP_SOURCE_IP}"
   --motion-udp-source-port "${MOTION_UDP_SOURCE_PORT}"
-  --lora-serial-port auto
+  --lora-serial-port "${VSIS_LORA_SERIAL_PORT:-none}"
 )
 if [[ -n "${BRIDGE_URL}" ]]; then
   CMD_ARGS+=(--host-bridge-url "${BRIDGE_URL}")

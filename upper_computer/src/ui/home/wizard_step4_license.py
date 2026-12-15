@@ -100,7 +100,7 @@ class WizardStep4License(QWidget):
         # Card 1: Machine ID banner
         mc = QFrame(self); mc.setProperty("homeCard", True)
         ml = QVBoxLayout(mc); ml.setContentsMargins(14, 12, 14, 12); ml.setSpacing(8)
-        mt = QHBoxLayout(); mt.addWidget(self._title_lbl("本机机器码 (Machine ID)", mc)); mt.addStretch(1)
+        mt = QHBoxLayout(); mt.addWidget(self._title_lbl("硬件机器码", mc)); mt.addStretch(1)
         self.btn_copy_mid = _btn("复制机器码", mc)
         self.btn_copy_mid.clicked.connect(lambda: (copy_text_to_clipboard(self.machine_id_input.text()), self._toast("机器码已复制", "success")))
         self.btn_refresh_mid = _btn("刷新机器码", mc); self.btn_refresh_mid.clicked.connect(self.fetch_machine_id)
@@ -134,8 +134,8 @@ class WizardStep4License(QWidget):
         # Card 3: Service launch & dual badges
         sc = QFrame(self); sc.setProperty("homeCard", True)
         sl = QVBoxLayout(sc); sl.setContentsMargins(14, 12, 14, 12); sl.setSpacing(8)
-        st = QHBoxLayout(); st.addWidget(self._title_lbl("环境服务状态与启动", sc)); st.addSpacing(8)
-        self.badge_ctrl = QLabel("运控: 待检测", sc); self.badge_http = QLabel("HTTP 服务: 待检测", sc)
+        st = QHBoxLayout(); st.addWidget(self._title_lbl("服务状态", sc)); st.addSpacing(8)
+        self.badge_ctrl = QLabel("运控：待检测", sc); self.badge_http = QLabel("HTTP：待检测", sc)
         self._style_badge(self.badge_ctrl, False); self._style_badge(self.badge_http, False)
         self.btn_start_svc = _btn("启动核心服务", sc, "primary")
         self.btn_start_svc.clicked.connect(lambda: self.start_robot_processes_with_progress(False))
@@ -168,14 +168,13 @@ class WizardStep4License(QWidget):
 
     def on_enter(self, auto_trigger: bool = True) -> None:
         self._auto_advance_pending = False
-        if auto_trigger:
-            self.fetch_machine_id(); self.refresh_process_status()
+        self.fetch_machine_id(); self.refresh_process_status()
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
     def fetch_machine_id(self) -> None:
         self.machine_id_input.setPlaceholderText("正在读取机器码..."); tip = self._target_ip()
-        run_in_background(lambda: get_machine_id_op(robot_ip=tip), on_done=self._on_machine_id_done)
+        run_in_background(lambda: get_machine_id_op(robot_ip=tip, allow_ssh=True), on_done=self._on_machine_id_done)
 
     def _on_machine_id_done(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict):
@@ -188,12 +187,15 @@ class WizardStep4License(QWidget):
 
     def refresh_process_status(self) -> None:
         tip = self._target_ip()
-        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip), on_done=self._on_process_status)
+        run_in_background(lambda: get_robot_process_status_op(robot_ip=tip, allow_ssh=True), on_done=self._on_process_status)
 
     def _on_process_status(self, st: Any) -> None:
         if self._closing or not isinstance(st, dict):
             return
-        ctrl_ok, http_ok = bool(st.get("g1_ctrl_running")), bool(st.get("http_agent_running") or st.get("http_used"))
+        if not st.get("connected"):
+            ctrl_ok, http_ok = False, False
+        else:
+            ctrl_ok, http_ok = bool(st.get("g1_ctrl_running")), bool(st.get("http_agent_running"))
         self.badge_ctrl.setText(f"运控: {'运行中' if ctrl_ok else '未启动'}")
         self.badge_http.setText(f"HTTP 服务: {'运行中' if http_ok else '未启动'}")
         self._style_badge(self.badge_ctrl, ctrl_ok); self._style_badge(self.badge_http, http_ok)
@@ -218,9 +220,9 @@ class WizardStep4License(QWidget):
             self.lbl_lic_info.setText(f"校验失败: {msg}"); self._toast(msg, "error"); return
         parsed: Dict[str, Any] = res.get("parsed") or {}
         verif: Dict[str, Any] = res.get("verification") or {}
-        valid = verif.get("valid", True)
-        reason = verif.get("reason") or ("授权匹配通过" if valid else "机器码或有效期不匹配")
-        self.lbl_lic_info.setText(f"Robot ID: {parsed.get('robot_id') or '--'} · 有效期: {parsed.get('expire_date') or parsed.get('expires_at') or '--'} · {reason}")
+        valid = bool(verif.get("is_match", verif.get("valid", False)))
+        reason = str(verif.get("msg") or verif.get("reason") or ("授权匹配通过" if valid else "机器码或有效期不匹配"))
+        self.lbl_lic_info.setText(f"客户: {parsed.get('customer') or '--'} · 动作数: {parsed.get('dance_count') or 0} · 有效期: {parsed.get('expire_date') or parsed.get('expires_at') or '--'} · {reason}")
         if not valid:
             self._toast(reason, "error"); return
         self.deploy_license(auto_advance=True)
@@ -229,7 +231,7 @@ class WizardStep4License(QWidget):
         if not is_json_license_path(self._selected_path):
             return
         self.lbl_proc_status.setText("正在部署 License 至下位机..."); tip = self._target_ip()
-        run_in_background(lambda: deploy_license_op("", self._selected_path, robot_ip=tip), on_done=lambda r: self._on_deployed(r, auto_advance), on_error=lambda e: self._on_deployed({"success": False, "msg": str(e)}, False))
+        run_in_background(lambda: deploy_license_op("", self._selected_path, robot_ip=tip, allow_ssh=True), on_done=lambda r: self._on_deployed(r, auto_advance), on_error=lambda e: self._on_deployed({"success": False, "msg": str(e)}, False))
 
     def _on_deployed(self, res: Any, auto_advance: bool) -> None:
         if self._closing:
@@ -244,7 +246,7 @@ class WizardStep4License(QWidget):
     def start_robot_processes_with_progress(self, auto_advance: bool = False) -> None:
         self._auto_advance_pending = auto_advance; self.btn_start_svc.setEnabled(False)
         self.proc_bar.setValue(10); self.lbl_proc_pct.setText("10%"); self.lbl_proc_status.setText("正在拉起 g1_ctrl 与 HTTP 服务..."); tip = self._target_ip()
-        run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
+        run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip, allow_ssh=True), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
 
     def _on_start_dispatched(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict):

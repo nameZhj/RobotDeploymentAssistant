@@ -12,10 +12,10 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from backend.ssh_client import ssh_manager
 from src.services.home_conn_ops import run_startup_check_op
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import build_home_stylesheet
-from src.ui.home.ops_target_bar import OpsTargetBar
 from src.ui.home.wizard_step1_merged import WizardStep1ConnectPrecheck
 from src.ui.home.wizard_step3_image import WizardStep3Image
 from src.ui.home.wizard_step4_license import WizardStep4License
@@ -45,7 +45,7 @@ class DeploymentWizardModal(QDialog):
         self._target_port = 8090
 
         self.setObjectName("WizardModal")
-        self.setWindowTitle("VSISLAB 机器人自动化部署向导")
+        self.setWindowTitle("VSISLAB 机器人部署向导")
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -54,8 +54,8 @@ class DeploymentWizardModal(QDialog):
         )
         self.setModal(True)
         self.setMaximumWidth(1200)
-        self.setMinimumSize(860, 620)
-        self.resize(1120, 740)
+        self.setMinimumSize(880, 640)
+        self.resize(1120, 760)
         self.setStyleSheet(build_home_stylesheet())
 
         root = QVBoxLayout(self)
@@ -63,11 +63,14 @@ class DeploymentWizardModal(QDialog):
         root.setSpacing(12)
 
         hdr = QHBoxLayout()
-        title = QLabel("VSISLAB 机器人自动化部署向导", self)
+        title = QLabel("VSISLAB 机器人部署向导", self)
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb;")
-        self.target_bar = OpsTargetBar(toast_mgr=toast_mgr, allow_ssh=True, label_text="部署目标(单控):", parent=self)
-        self.target_bar.targetChanged.connect(self._on_wizard_target_changed)
-        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.target_bar)
+        self._lbl_channel = QLabel("通道：未连接", self)
+        self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(148,163,184,26); color: #cbd5e1;")
+        self._btn_disc_ssh = QPushButton("断开 SSH", self)
+        self._btn_disc_ssh.setFocusPolicy(Qt.FocusPolicy.NoFocus); self._btn_disc_ssh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_disc_ssh.clicked.connect(self._disconnect_wizard_ssh); self._btn_disc_ssh.hide()
+        hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self._lbl_channel); hdr.addWidget(self._btn_disc_ssh)
         root.addLayout(hdr)
 
         self.ready_banner = QFrame(self)
@@ -75,7 +78,7 @@ class DeploymentWizardModal(QDialog):
             "QFrame { background: rgba(16,185,129,36); border: 1px solid rgba(16,185,129,115); border-radius: 8px; }"
         )
         r_lay = QHBoxLayout(self.ready_banner); r_lay.setContentsMargins(14, 10, 14, 10); r_lay.setSpacing(12)
-        r_txt = QLabel("检测到机器人已完成部署，可正常发送指令与获取舞蹈，无需重复执行一键部署。", self.ready_banner)
+        r_txt = QLabel("当前机器人已部署就绪，可直接使用。", self.ready_banner)
         r_txt.setWordWrap(True); r_txt.setStyleSheet("color: #a7f3d0; font-size: 13px; background: transparent; border: none;")
         btn_ret = QPushButton("直接返回控制台", self.ready_banner)
         btn_ret.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_ret.setProperty("homeBtn", "success")
@@ -90,7 +93,7 @@ class DeploymentWizardModal(QDialog):
             btn = QPushButton(f"{num}  {label}", self)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, s=num: self.go_to_step(s, False))
+            btn.clicked.connect(lambda _=False, s=num: self.go_to_step(s, s in (2, 3)))
             self._step_buttons.append((num, btn))
             steps_row.addWidget(btn, 1)
         root.addLayout(steps_row)
@@ -99,7 +102,6 @@ class DeploymentWizardModal(QDialog):
         self.step1_page = WizardStep1ConnectPrecheck(
             toast_mgr=toast_mgr,
             target_ip_getter=self.current_target_host,
-            target_ctx_getter=self.target_bar.current_context,
             parent=self.stack,
         )
         self.step3_page = WizardStep3Image(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
@@ -163,23 +165,42 @@ class DeploymentWizardModal(QDialog):
                 )
             btn.setStyleSheet(css)
 
+    def _refresh_channel_pill(self) -> None:
+        info = ssh_manager.get_channel_info()
+        if info.get("connected"):
+            self._btn_disc_ssh.show()
+            if info.get("transport_mode") == "lora_serial":
+                sp = info.get("serial_port") or "CH340"
+                self._lbl_channel.setText(f"LoRa SSH · {sp} -> {info['host']}:{info['port']}")
+                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; background: rgba(139,92,246,38); border: 1px solid rgba(167,139,250,120); color: #ddd6fe;")
+            else:
+                self._lbl_channel.setText(f"TCP SSH · {info['host']}:{info['port']}")
+                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; background: rgba(16,185,129,36); border: 1px solid rgba(16,185,129,115); color: #34d399;")
+        elif self._target_host:
+            self._btn_disc_ssh.hide()
+            self._lbl_channel.setText(f"目标：{self._target_host}")
+            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(56,189,248,26); color: #7dd3fc;")
+        else:
+            self._btn_disc_ssh.hide()
+            self._lbl_channel.setText("通道：未连接")
+            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(148,163,184,26); color: #cbd5e1;")
+
+    def _disconnect_wizard_ssh(self) -> None:
+        run_in_background(ssh_manager.disconnect, on_done=lambda _r: (None if self._closing else self._refresh_channel_pill()))
+        self._btn_disc_ssh.hide()
+        self._lbl_channel.setText("通道: 正在断开 SSH...")
+        if self._toast_mgr is not None:
+            self._toast_mgr.show_toast("已断开向导 SSH 并释放本地串口/连接", "info")
+
     def current_target_host(self) -> str:
-        return self._target_host or self.target_bar.current_ip()
+        if ssh_manager.is_connected() and ssh_manager.host:
+            return ssh_manager.host
+        return self._target_host
 
     def set_target_endpoint(self, host: str, port: int = 8090) -> None:
         self._target_host = (host or "").strip()
         self._target_port = int(port or 8090)
-        if self._target_host:
-            self.check_already_deployed_banner()
-            self.target_bar.probe_current(emit_on_resolve=False)
-
-    def _on_wizard_target_changed(self, _rid: str, ip: str, port: int) -> None:
-        if self._closing:
-            return
-        self._target_host = (ip or "").strip()
-        self._target_port = int(port or 8090)
-        self.ready_banner.setVisible(False)
-        self.go_to_step(self.current_step, auto_trigger=True)
+        self._refresh_channel_pill()
         if self._target_host:
             self.check_already_deployed_banner()
 
@@ -187,17 +208,15 @@ class DeploymentWizardModal(QDialog):
         if (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             self.resize(min(1140, int(geo.width() * 0.92)), min(760, int(geo.height() * 0.92)))
-        self._closing = False; self.target_bar._closing = False
+        self._closing = False
         self.ready_banner.setVisible(False)
         self._target_host = ""
-        self.target_bar.reload_options()
+        self._refresh_channel_pill()
         for page in self._step_pages.values():
             if hasattr(page, "_closing"):
                 page._closing = False
         self.show(); self.raise_(); self.activateWindow()
         self.go_to_step(max(1, min(self.total_steps, int(step or 1))), auto_trigger=True)
-        if check_ready and self.target_bar.current_ip():
-            self.check_already_deployed_banner()
 
     def _on_enter_console(self) -> None:
         self.completedAndReturnRequested.emit()
@@ -247,7 +266,7 @@ class DeploymentWizardModal(QDialog):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
-        self.target_bar.cleanup()
+        run_in_background(ssh_manager.disconnect)
         for page in self._step_pages.values():
             if callable(fn := getattr(page, "cleanup", None)):
                 fn()

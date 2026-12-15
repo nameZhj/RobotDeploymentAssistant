@@ -14,7 +14,7 @@ import socket
 import sys
 import tarfile
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import paramiko
 
@@ -176,7 +176,7 @@ def _render_container_start_sh(
         f"  --motion-udp-port {int(motion_udp_port)} \\\n"
         f"  --motion-udp-source-ip {shlex.quote(motion_udp_source_ip)} \\\n"
         f"  --motion-udp-source-port {int(motion_udp_source_port)} \\\n"
-        '  --lora-serial-port auto \\\n'
+        '  --lora-serial-port "${VSIS_LORA_SERIAL_PORT:-none}" \\\n'
         '  > "${INSTALL_DIR}/lower_computer.log" 2>&1 < /dev/null 9>&- &\n'
         'for _ in $(seq 1 20); do health_is_ok && exit 0; sleep 0.4; done\n'
         "exit 0\n"
@@ -229,14 +229,24 @@ def _render_systemd_units(container: str, install_dir: str, bridge_dir: str, bri
     return bridge_unit, lower_unit
 
 
+def _docker_ssh_exec(
+    client: paramiko.SSHClient, cmd: str, pw: str = "", timeout_s: float = 30.0,
+) -> Tuple[int, str, str]:
+    """Run Docker commands with sudo when password is available so stock non-docker-group users never fail."""
+    if pw:
+        return _ssh_exec(client, f"sudo -S -k -p '' bash -c {shlex.quote(cmd)}", sudo_pw=pw, timeout_s=timeout_s)
+    return _ssh_exec(client, cmd, timeout_s=timeout_s)
+
+
 def _inspect_autostart_and_running(
-    ssh: paramiko.SSHClient, args: argparse.Namespace,
+    ssh: paramiko.SSHClient, args: argparse.Namespace, pw: str = "",
 ) -> Dict[str, object]:
     """Priority check: inspect container state, restart policy, in-container autostart hook, systemd, and :8090 health."""
     q_cont = shlex.quote(args.container)
-    _, out_st, _ = _ssh_exec(
+    _, out_st, _ = _docker_ssh_exec(
         ssh,
         f"docker inspect -f '{{{{.State.Running}}}}|{{{{.HostConfig.RestartPolicy.Name}}}}' {q_cont} 2>/dev/null || echo 'MISSING|'",
+        pw=pw,
     )
     parts = (out_st or "MISSING|").splitlines()[0].split("|")
     cont_running = parts[0].strip().lower() == "true"
@@ -247,7 +257,7 @@ def _inspect_autostart_and_running(
     http_ok = False
     proc_ok = False
     if cont_running:
-        _, out_h, _ = _ssh_exec(
+        _, out_h, _ = _docker_ssh_exec(
             ssh,
             f"docker exec {q_cont} bash -c "
             + shlex.quote(
@@ -255,6 +265,7 @@ def _inspect_autostart_and_running(
                 f"pgrep -af '{args.install_dir}/main\\.py' >/dev/null 2>&1 && echo PROC_OK || echo PROC_MISSING; "
                 f"python3 -c \"import urllib.request; opener=urllib.request.build_opener(urllib.request.ProxyHandler({{}})); r=opener.open('http://127.0.0.1:{int(args.port)}/api/v1/health', timeout=2.0); print('HTTP_OK' if r.status==200 else 'HTTP_BAD')\" 2>/dev/null || echo HTTP_MISSING"
             ),
+            pw=pw,
         )
         text = out_h or ""
         hook_ok = "HOOK_OK" in text
@@ -285,16 +296,18 @@ def _ensure_in_container_autostart_remote(
     if ensure_local.is_file():
         raw_ens = ensure_local.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         _upload_bytes(ssh, "/tmp/vsis_ensure_autostart.sh", raw_ens)
-        _ssh_exec(
+        _docker_ssh_exec(
             ssh,
-            f"docker cp /tmp/vsis_ensure_autostart.sh {args.container}:{args.install_dir}/ensure_container_autostart.sh && "
+            f"docker cp /tmp/vsis_ensure_autostart.sh {q_cont}:{shlex.quote(args.install_dir + '/ensure_container_autostart.sh')} && "
             f"docker exec {q_cont} chmod +x {q_inst}/ensure_container_autostart.sh && rm -f /tmp/vsis_ensure_autostart.sh",
+            pw=pw,
             timeout_s=15.0,
         )
     flag = "--restart " if restart else ""
-    rc_e, out_e, err_e = _ssh_exec(
+    rc_e, out_e, err_e = _docker_ssh_exec(
         ssh,
         f"docker exec {q_cont} bash {q_inst}/ensure_container_autostart.sh {flag}--port {int(args.port)}",
+        pw=pw,
         timeout_s=25.0,
     )
     if out_e:
@@ -302,6 +315,236 @@ def _ensure_in_container_autostart_remote(
     if rc_e != 0 and err_e:
         print(f"[WARN] ensure_container_autostart.sh 输出异常: {err_e}", file=sys.stderr)
     return rc_e == 0
+
+
+def _default_deploy_args(
+    host: str = "192.168.123.164",
+    ssh_port: int = 22,
+    user: str = "unitree",
+    password: str = "",
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        host=host, ssh_port=ssh_port, user=user, password=password,
+        container="vsis_g1", port=8090, bridge_port=8091,
+        install_dir="/opt/vsis_lower_computer", bridge_dir="/opt/vsis_lower_host_bridge",
+        motion_udp_host="127.0.0.1", motion_udp_port=8899,
+        motion_udp_source_ip="127.0.0.1", motion_udp_source_port=8900,
+        skip_host_bridge=False, install_autostart=True, ensure_only=False,
+        enable_auto_sync=False, auto_sync_interval=120,
+        auto_sync_repo="https://github.com/nameZhj/RobotDeploymentAssistant.git",
+    )
+
+
+def deploy_over_ssh_client(
+    ssh: paramiko.SSHClient,
+    pw: str,
+    args: Optional[argparse.Namespace] = None,
+    log_fn: Optional[Callable[[str], None]] = None,
+) -> int:
+    """Reuse an already-connected Paramiko SSHClient to deploy lower_computer + host bridge + systemd + health check."""
+    args = args or _default_deploy_args(password=pw)
+    emit = log_fn or (lambda msg: print(msg))
+    tar_bytes, file_count = build_lower_tar_bytes()
+    emit(f"[2/6] 已打包 lower_computer 运行时 ({file_count} 个文件, {len(tar_bytes) // 1024} KB, LF 换行已对齐)")
+
+    q_cont = shlex.quote(args.container)
+    pre = _inspect_autostart_and_running(ssh, args, pw=pw)
+    emit(
+        f"[0/6] 优先自检状态: 容器={args.container}({'运行中' if pre['container_running'] else ('已停止' if pre['container_exists'] else '不存在')}, "
+        f"RestartPolicy={pre['restart_policy'] or 'none'}), "
+        f"容器自启钩子={'已配置' if pre['container_hook_ok'] else '缺失'}, "
+        f"宿主机systemd={'已启用' if pre['systemd_enabled'] else '未启用'}, "
+        f"下位机:{args.port}={'健康' if pre['http_healthy'] else '未启动'}"
+    )
+    if not pre["container_exists"]:
+        emit(f"[ERROR] 目标容器 {args.container} 不存在，遵守零新建/不干扰原则中止部署。")
+        return 3
+    if not pre["container_running"]:
+        emit(f"[AUTO] 检测到容器 {args.container} 未运行，正在主动拉起现有容器...")
+        rc_start, out_start, err_start = _ssh_exec(
+            ssh, f"sudo -S -k -p '' docker start {q_cont}", sudo_pw=pw, timeout_s=25.0,
+        )
+        if rc_start != 0:
+            emit(f"[ERROR] 启动容器 {args.container} 失败: {err_start or out_start}")
+            return 3
+        time.sleep(2.0)
+        pre = _inspect_autostart_and_running(ssh, args, pw=pw)
+    emit(f"[3/6] 已确认目标容器 {args.container} 正在运行（不重建容器、不重启、不修改内置部署目录）")
+
+    if getattr(args, "ensure_only", False):
+        bridge_url = "" if args.skip_host_bridge else f"http://127.0.0.1:{args.bridge_port}"
+        rc_has_start, _, _ = _docker_ssh_exec(ssh, f"docker exec {q_cont} test -x {shlex.quote(args.install_dir + '/start_in_container.sh')}", pw=pw)
+        if rc_has_start != 0:
+            start_sh = _render_container_start_sh(
+                args.install_dir, args.port, bridge_url,
+                motion_udp_host=args.motion_udp_host, motion_udp_port=args.motion_udp_port,
+                motion_udp_source_ip=args.motion_udp_source_ip, motion_udp_source_port=args.motion_udp_source_port,
+            )
+            _upload_bytes(ssh, "/tmp/vsis_start_in_container.sh", start_sh.encode("utf-8"))
+            _docker_ssh_exec(
+                ssh,
+                f"docker exec {q_cont} mkdir -p {shlex.quote(args.install_dir)} && "
+                f"docker cp /tmp/vsis_start_in_container.sh {q_cont}:{shlex.quote(args.install_dir + '/start_in_container.sh')} && "
+                f"docker exec {q_cont} chmod +x {shlex.quote(args.install_dir + '/start_in_container.sh')} && rm -f /tmp/vsis_start_in_container.sh",
+                pw=pw,
+            )
+        if not args.skip_host_bridge:
+            rc_hb, _, _ = _ssh_exec(
+                ssh,
+                f"python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({{}})); r=o.open('http://127.0.0.1:{int(args.bridge_port)}/internal/health', timeout=1.5)\" 2>/dev/null",
+            )
+            if rc_hb != 0:
+                _ssh_exec(
+                    ssh,
+                    f"test -x {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} && sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} || true",
+                    sudo_pw=pw, timeout_s=15.0,
+                )
+        _ensure_in_container_autostart_remote(ssh, args, pw, restart=not bool(pre["http_healthy"]))
+        post = _inspect_autostart_and_running(ssh, args, pw=pw)
+        emit(
+            f"[OK] 自检修复完成: RestartPolicy={post['restart_policy']}, "
+            f"容器自启={'已配置' if post['container_hook_ok'] else '异常'}, "
+            f"下位机:{args.port}={'健康' if post['http_healthy'] else '异常'}"
+        )
+        return 0 if (post["container_hook_ok"] and post["http_healthy"]) else 7
+
+    remote_tar = f"/tmp/vsis_lower_deploy_{os.getpid()}.tar.gz"
+    _upload_bytes(ssh, remote_tar, tar_bytes)
+
+    bridge_url = "" if args.skip_host_bridge else f"http://127.0.0.1:{args.bridge_port}"
+    start_sh = _render_container_start_sh(
+        args.install_dir, args.port, bridge_url,
+        motion_udp_host=args.motion_udp_host, motion_udp_port=args.motion_udp_port,
+        motion_udp_source_ip=args.motion_udp_source_ip, motion_udp_source_port=args.motion_udp_source_port,
+    )
+    _upload_bytes(ssh, "/tmp/vsis_start_in_container.sh", start_sh.encode("utf-8"))
+
+    _, out_p, _ = _ssh_exec(
+        ssh,
+        f"if ! pgrep -af '{args.install_dir}/main.py' >/dev/null; then "
+        f"ss -lun | grep ':{int(args.motion_udp_source_port)}\\b' || true; fi",
+    )
+    if out_p.strip():
+        emit(f"[ERROR] UDP 源端口 {args.motion_udp_source_port} 已被其它进程占用:\n{out_p}")
+        return 3
+    q_inst = shlex.quote(args.install_dir)
+    in_cont_cmds = (
+        f"mkdir -p {q_inst} && tar -xzf /tmp/vsis_lower_deploy.tar.gz -C {q_inst} && "
+        f"rm -f /tmp/vsis_lower_deploy.tar.gz && chmod +x {q_inst}/start_in_container.sh {q_inst}/ensure_container_autostart.sh"
+    )
+    prep_cmd = (
+        f"docker exec {q_cont} rm -f /tmp/vsis_lower_deploy.tar.gz && "
+        f"docker exec {q_cont} mkdir -p {q_inst} && "
+        f"docker cp {shlex.quote(remote_tar)} {q_cont}:/tmp/vsis_lower_deploy.tar.gz && "
+        f"docker cp /tmp/vsis_start_in_container.sh {q_cont}:{shlex.quote(args.install_dir + '/start_in_container.sh')} && "
+        f"docker exec {q_cont} bash -c {shlex.quote(in_cont_cmds)} && rm -f /tmp/vsis_start_in_container.sh"
+    )
+    rc, out, err = _docker_ssh_exec(ssh, prep_cmd, pw=pw, timeout_s=30.0)
+    if rc != 0:
+        _ssh_exec(ssh, f"rm -f {remote_tar}")
+        emit(f"[ERROR] 同步代码到容器 {args.container}:{args.install_dir} 失败: {err or out}")
+        return 4
+    emit(f"[4/6] 已同步 lower_computer 至容器 {args.container}:{args.install_dir}")
+
+    if not args.skip_host_bridge:
+        q_bdir = shlex.quote(args.bridge_dir)
+        bridge_sh = _render_host_bridge_sh(args.bridge_dir, args.bridge_port)
+        _upload_bytes(ssh, "/tmp/vsis_start_host_bridge.sh", bridge_sh.encode("utf-8"))
+        host_cmd = (
+            f"sudo -S -k -p '' bash -c {shlex.quote(f'mkdir -p {q_bdir} && tar -xzf {shlex.quote(remote_tar)} -C {q_bdir} && cp /tmp/vsis_start_host_bridge.sh {q_bdir}/start_host_bridge.sh && chmod +x {q_bdir}/start_host_bridge.sh && rm -f {shlex.quote(remote_tar)} /tmp/vsis_start_host_bridge.sh')}"
+        )
+        rc, out, err = _ssh_exec(ssh, host_cmd, sudo_pw=pw, timeout_s=25.0)
+        if rc != 0:
+            emit(f"[ERROR] 部署宿主机桥接至 {args.bridge_dir} 失败: {err or out}")
+            return 5
+        emit(f"[5/6] 已同步回环宿主机桥接至 {args.bridge_dir} (127.0.0.1:{args.bridge_port})")
+    else:
+        _ssh_exec(ssh, f"rm -f {remote_tar}")
+        emit("[5/6] 已按 --skip-host-bridge 跳过宿主机桥接部署")
+
+    auto_script = REPO_ROOT / "scripts" / "robot_auto_deploy.sh"
+    if auto_script.is_file():
+        raw_sync_sh = auto_script.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        _upload_bytes(ssh, "/tmp/vsis_robot_auto_deploy.sh", raw_sync_sh)
+        sync_inst_cmd = (
+            "mkdir -p /opt/vsis_lower_sync && "
+            "install -m 0755 /tmp/vsis_robot_auto_deploy.sh /opt/vsis_lower_sync/robot_auto_deploy.sh && "
+            "ln -sf /opt/vsis_lower_sync/robot_auto_deploy.sh /usr/local/bin/vsis-lower-update && "
+            "rm -f /tmp/vsis_robot_auto_deploy.sh"
+        )
+        rc_as, _, _ = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sync_inst_cmd)}", sudo_pw=pw, timeout_s=15.0)
+        if rc_as == 0 and args.enable_auto_sync:
+            timer_cmd = (
+                f"/opt/vsis_lower_sync/robot_auto_deploy.sh --repo {shlex.quote(args.auto_sync_repo)} "
+                f"--branch main --port {int(args.port)} --bridge-port {int(args.bridge_port)} "
+                f"--install-timer {int(args.auto_sync_interval)}"
+            )
+            if args.skip_host_bridge:
+                timer_cmd += " --skip-host-bridge"
+            rc_tm, out_tm, err_tm = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(timer_cmd)}", sudo_pw=pw, timeout_s=20.0)
+            if rc_tm != 0:
+                emit(f"[ERROR] 启用自动拉取定时器失败: {err_tm or out_tm}")
+                return 6
+
+    if args.install_autostart:
+        bridge_unit, lower_unit = _render_systemd_units(args.container, args.install_dir, args.bridge_dir, args.bridge_port)
+        _upload_bytes(ssh, "/tmp/vsis-lower-host-bridge.service", bridge_unit.encode("utf-8"))
+        _upload_bytes(ssh, "/tmp/vsis-lower-computer.service", lower_unit.encode("utf-8"))
+        sysd_script = (
+            "mv /tmp/vsis-lower-host-bridge.service /etc/systemd/system/vsis-lower-host-bridge.service && "
+            "mv /tmp/vsis-lower-computer.service /etc/systemd/system/vsis-lower-computer.service && "
+            "systemctl daemon-reload && "
+            "systemctl enable vsis-lower-host-bridge.service vsis-lower-computer.service && "
+            "systemctl restart vsis-lower-host-bridge.service"
+        )
+        rc, out, err = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sysd_script)}", sudo_pw=pw, timeout_s=45.0)
+        if rc != 0:
+            emit(f"[ERROR] 安装并启动 systemd 自启服务失败: {err or out}")
+            return 6
+        emit("[5.5/6] 已注册宿主机 systemd 开机自启（vsis-lower-host-bridge + vsis-lower-computer）")
+    elif not args.skip_host_bridge:
+        rc_b, out_b, err_b = _ssh_exec(
+            ssh, f"sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')}", sudo_pw=pw, timeout_s=15.0,
+        )
+        if rc_b != 0:
+            emit(f"[ERROR] 启动宿主机桥接失败: {err_b or out_b}")
+            return 6
+
+    emit("[5.8/6] 正在配置容器内原生开机自启 (/docker_config/custom_startup.sh) 并拉起下位机...")
+    if not _ensure_in_container_autostart_remote(ssh, args, pw, restart=True):
+        rc_c, out_c, err_c = _docker_ssh_exec(
+            ssh, f"docker exec {q_cont} bash {shlex.quote(args.install_dir + '/start_in_container.sh')}", pw=pw, timeout_s=20.0,
+        )
+        if rc_c != 0:
+            emit(f"[ERROR] 在容器内启动 lower_computer 失败: {err_c or out_c}")
+            return 6
+
+    time.sleep(1.2)
+    verify_py = (
+        "import json, time, urllib.error, urllib.request\n"
+        f"base = 'http://127.0.0.1:{int(args.port)}'\n"
+        "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        "deadline = time.monotonic() + 10.0\n"
+        "while time.monotonic() < deadline:\n"
+        "  try:\n"
+        "    with opener.open(base + '/api/v1/health', timeout=2.0) as _:\n"
+        "      break\n"
+        "  except Exception:\n"
+        "    time.sleep(0.4)\n"
+        "for ep in ('/api/v1/health', '/api/v1/wifi/status?ifname=wlan0', '/api/v1/system/precheck'):\n"
+        "  try:\n"
+        "    with opener.open(base + ep, timeout=6.0) as r:\n"
+        "      print(ep, r.status, r.read().decode()[:200])\n"
+        "  except urllib.error.HTTPError as e:\n"
+        "    print(ep, e.code, e.read().decode()[:160])\n"
+    )
+    rc_v, out_v, err_v = _docker_ssh_exec(ssh, f"docker exec {q_cont} python3 -c {shlex.quote(verify_py)}", pw=pw, timeout_s=20.0)
+    emit(out_v or err_v)
+    if rc_v != 0 or "/api/v1/health 200" not in out_v:
+        emit("[ERROR] 下位机 HTTP 服务自检未通过，请查看容器内 /opt/vsis_lower_computer/lower_computer.log")
+        return 7
+    emit("[6/6] 下位机 :8090 与 host_wifi_bridge :8091 验证健康 (200 OK)")
+    return 0
 
 
 def deploy_to_robot(args: argparse.Namespace) -> int:
@@ -312,8 +555,6 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
 
     target_host = detect_robot_host(ssh_port=args.ssh_port) if args.host.lower() == "auto" else args.host
     print(f"[1/6] 连接机器人 {args.user}@{target_host}:{args.ssh_port} ...")
-    tar_bytes, file_count = build_lower_tar_bytes()
-    print(f"[2/6] 已打包 lower_computer 运行时 ({file_count} 个文件, {len(tar_bytes) // 1024} KB, LF 换行已对齐)")
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -334,216 +575,7 @@ def deploy_to_robot(args: argparse.Namespace) -> int:
     if last_ssh_err is not None:
         raise last_ssh_err
     try:
-        q_cont = shlex.quote(args.container)
-        pre = _inspect_autostart_and_running(ssh, args)
-        print(
-            f"[0/6] 优先自检状态: 容器={args.container}({'运行中' if pre['container_running'] else ('已停止' if pre['container_exists'] else '不存在')}, "
-            f"RestartPolicy={pre['restart_policy'] or 'none'}), "
-            f"容器自启钩子={'已配置' if pre['container_hook_ok'] else '缺失'}, "
-            f"宿主机systemd={'已启用' if pre['systemd_enabled'] else '未启用'}, "
-            f"下位机:{args.port}={'健康' if pre['http_healthy'] else '未启动'}"
-        )
-        if not pre["container_exists"]:
-            print(f"[ERROR] 目标容器 {args.container} 不存在，遵守零新建/不干扰原则中止部署。", file=sys.stderr)
-            return 3
-        if not pre["container_running"]:
-            print(f"[AUTO] 检测到容器 {args.container} 未运行，正在主动拉起现有容器...")
-            rc_start, out_start, err_start = _ssh_exec(
-                ssh, f"sudo -S -k -p '' docker start {q_cont}", sudo_pw=pw, timeout_s=25.0,
-            )
-            if rc_start != 0:
-                print(f"[ERROR] 启动容器 {args.container} 失败: {err_start or out_start}", file=sys.stderr)
-                return 3
-            time.sleep(2.0)
-            pre = _inspect_autostart_and_running(ssh, args)
-        print(f"[3/6] 已确认目标容器 {args.container} 正在运行（保持现有容器不重建、不重启、不修改 /home/ubuntu/vsis_mimic_deploy 与 /opt/vsis_nav）")
-
-        if getattr(args, "ensure_only", False):
-            bridge_url = "" if args.skip_host_bridge else f"http://127.0.0.1:{args.bridge_port}"
-            rc_has_start, _, _ = _ssh_exec(ssh, f"docker exec {q_cont} test -x {shlex.quote(args.install_dir + '/start_in_container.sh')}")
-            if rc_has_start != 0:
-                start_sh = _render_container_start_sh(
-                    args.install_dir, args.port, bridge_url,
-                    motion_udp_host=args.motion_udp_host, motion_udp_port=args.motion_udp_port,
-                    motion_udp_source_ip=args.motion_udp_source_ip, motion_udp_source_port=args.motion_udp_source_port,
-                )
-                _upload_bytes(ssh, "/tmp/vsis_start_in_container.sh", start_sh.encode("utf-8"))
-                _ssh_exec(
-                    ssh,
-                    f"docker exec {q_cont} mkdir -p {shlex.quote(args.install_dir)} && "
-                    f"docker cp /tmp/vsis_start_in_container.sh {args.container}:{args.install_dir}/start_in_container.sh && "
-                    f"docker exec {q_cont} chmod +x {shlex.quote(args.install_dir + '/start_in_container.sh')} && rm -f /tmp/vsis_start_in_container.sh",
-                )
-            if not args.skip_host_bridge:
-                rc_hb, _, _ = _ssh_exec(
-                    ssh,
-                    f"python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({{}})); r=o.open('http://127.0.0.1:{int(args.bridge_port)}/internal/health', timeout=1.5)\" 2>/dev/null",
-                )
-                if rc_hb != 0:
-                    _ssh_exec(
-                        ssh,
-                        f"test -x {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} && sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')} || true",
-                        sudo_pw=pw, timeout_s=15.0,
-                    )
-            _ensure_in_container_autostart_remote(ssh, args, pw, restart=not bool(pre["http_healthy"]))
-            post = _inspect_autostart_and_running(ssh, args)
-            print(
-                f"[OK] 自检修复完成: RestartPolicy={post['restart_policy']}, "
-                f"容器自启={'已配置' if post['container_hook_ok'] else '异常'}, "
-                f"下位机:{args.port}={'健康' if post['http_healthy'] else '异常'}"
-            )
-            return 0 if (post["container_hook_ok"] and post["http_healthy"]) else 7
-
-        remote_tar = f"/tmp/vsis_lower_deploy_{os.getpid()}.tar.gz"
-        _upload_bytes(ssh, remote_tar, tar_bytes)
-
-        bridge_url = "" if args.skip_host_bridge else f"http://127.0.0.1:{args.bridge_port}"
-        start_sh = _render_container_start_sh(
-            args.install_dir,
-            args.port,
-            bridge_url,
-            motion_udp_host=args.motion_udp_host,
-            motion_udp_port=args.motion_udp_port,
-            motion_udp_source_ip=args.motion_udp_source_ip,
-            motion_udp_source_port=args.motion_udp_source_port,
-        )
-        _upload_bytes(ssh, "/tmp/vsis_start_in_container.sh", start_sh.encode("utf-8"))
-
-        # Check port conflicts before deploying (ignoring our own previous processes)
-        rc_p, out_p, _ = _ssh_exec(
-            ssh,
-            f"if ! pgrep -af '{args.install_dir}/main.py' >/dev/null; then "
-            f"ss -lun | grep ':{int(args.motion_udp_source_port)}\\b' || true; fi",
-        )
-        if out_p.strip():
-            print(f"[ERROR] UDP 源端口 {args.motion_udp_source_port} 已被其它进程占用:\n{out_p}", file=sys.stderr)
-            return 3
-        # Upload into existing container /opt/vsis_lower_computer
-        q_inst = shlex.quote(args.install_dir)
-        in_cont_cmds = (
-            f"mkdir -p {q_inst} && "
-            f"tar -xzf /tmp/vsis_lower_deploy.tar.gz -C {q_inst} && "
-            f"rm -f /tmp/vsis_lower_deploy.tar.gz && "
-            f"chmod +x {q_inst}/start_in_container.sh {q_inst}/ensure_container_autostart.sh"
-        )
-        prep_cmd = (
-            f"docker exec {q_cont} rm -f /tmp/vsis_lower_deploy.tar.gz && "
-            f"docker exec {q_cont} mkdir -p {q_inst} && "
-            f"docker cp {remote_tar} {args.container}:/tmp/vsis_lower_deploy.tar.gz && "
-            f"docker cp /tmp/vsis_start_in_container.sh {args.container}:{args.install_dir}/start_in_container.sh && "
-            f"docker exec {q_cont} bash -c {shlex.quote(in_cont_cmds)} && "
-            f"rm -f /tmp/vsis_start_in_container.sh"
-        )
-        rc, out, err = _ssh_exec(ssh, prep_cmd, timeout_s=30.0)
-        if rc != 0:
-            _ssh_exec(ssh, f"rm -f {remote_tar}")
-            print(f"[ERROR] 同步代码到容器 {args.container}:{args.install_dir} 失败: {err or out}", file=sys.stderr)
-            return 4
-        print(f"[4/6] 已同步 lower_computer 至容器 {args.container}:{args.install_dir}")
-
-        if not args.skip_host_bridge:
-            q_bdir = shlex.quote(args.bridge_dir)
-            bridge_sh = _render_host_bridge_sh(args.bridge_dir, args.bridge_port)
-            _upload_bytes(ssh, "/tmp/vsis_start_host_bridge.sh", bridge_sh.encode("utf-8"))
-            host_cmd = (
-                f"sudo -S -k -p '' bash -c {shlex.quote(f'mkdir -p {q_bdir} && tar -xzf {shlex.quote(remote_tar)} -C {q_bdir} && cp /tmp/vsis_start_host_bridge.sh {q_bdir}/start_host_bridge.sh && chmod +x {q_bdir}/start_host_bridge.sh && rm -f {shlex.quote(remote_tar)} /tmp/vsis_start_host_bridge.sh')}"
-            )
-            rc, out, err = _ssh_exec(ssh, host_cmd, sudo_pw=pw, timeout_s=25.0)
-            if rc != 0:
-                print(f"[ERROR] 部署宿主机桥接至 {args.bridge_dir} 失败: {err or out}", file=sys.stderr)
-                return 5
-            print(f"[5/6] 已同步回环宿主机桥接至 {args.bridge_dir} (127.0.0.1:{args.bridge_port})")
-        else:
-            _ssh_exec(ssh, f"rm -f {remote_tar}")
-            print("[5/6] 已按 --skip-host-bridge 跳过宿主机桥接部署")
-
-        auto_script = REPO_ROOT / "scripts" / "robot_auto_deploy.sh"
-        if auto_script.is_file():
-            raw_sync_sh = auto_script.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-            _upload_bytes(ssh, "/tmp/vsis_robot_auto_deploy.sh", raw_sync_sh)
-            sync_inst_cmd = (
-                "mkdir -p /opt/vsis_lower_sync && "
-                "install -m 0755 /tmp/vsis_robot_auto_deploy.sh /opt/vsis_lower_sync/robot_auto_deploy.sh && "
-                "ln -sf /opt/vsis_lower_sync/robot_auto_deploy.sh /usr/local/bin/vsis-lower-update && "
-                "rm -f /tmp/vsis_robot_auto_deploy.sh"
-            )
-            rc_as, out_as, err_as = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sync_inst_cmd)}", sudo_pw=pw, timeout_s=15.0)
-            if rc_as == 0 and args.enable_auto_sync:
-                timer_cmd = (
-                    f"/opt/vsis_lower_sync/robot_auto_deploy.sh --repo {shlex.quote(args.auto_sync_repo)} "
-                    f"--branch main --port {int(args.port)} --bridge-port {int(args.bridge_port)} "
-                    f"--install-timer {int(args.auto_sync_interval)}"
-                )
-                if args.skip_host_bridge:
-                    timer_cmd += " --skip-host-bridge"
-                rc_tm, out_tm, err_tm = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(timer_cmd)}", sudo_pw=pw, timeout_s=20.0)
-                if rc_tm != 0:
-                    print(f"[ERROR] 启用方案 B 自动拉取定时器失败: {err_tm or out_tm}", file=sys.stderr)
-                    return 6
-                print(f"[5.2/6] 已启用方案 B 定时自动拉取部署 (每 {args.auto_sync_interval}s 检查 {args.auto_sync_repo})；手动命令: sudo vsis-lower-update")
-
-        if args.install_autostart:
-            bridge_unit, lower_unit = _render_systemd_units(args.container, args.install_dir, args.bridge_dir, args.bridge_port)
-            _upload_bytes(ssh, "/tmp/vsis-lower-host-bridge.service", bridge_unit.encode("utf-8"))
-            _upload_bytes(ssh, "/tmp/vsis-lower-computer.service", lower_unit.encode("utf-8"))
-            sysd_script = (
-                "mv /tmp/vsis-lower-host-bridge.service /etc/systemd/system/vsis-lower-host-bridge.service && "
-                "mv /tmp/vsis-lower-computer.service /etc/systemd/system/vsis-lower-computer.service && "
-                "systemctl daemon-reload && "
-                "systemctl enable vsis-lower-host-bridge.service vsis-lower-computer.service && "
-                "systemctl restart vsis-lower-host-bridge.service"
-            )
-            rc, out, err = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(sysd_script)}", sudo_pw=pw, timeout_s=45.0)
-            if rc != 0:
-                print(f"[ERROR] 安装并启动 systemd 自启服务失败: {err or out}", file=sys.stderr)
-                return 6
-            print("[5.5/6] 已注册并启用宿主机 systemd 开机自启（vsis-lower-host-bridge + vsis-lower-computer）")
-        elif not args.skip_host_bridge:
-            rc_b, out_b, err_b = _ssh_exec(
-                ssh, f"sudo -S -k -p '' bash {shlex.quote(args.bridge_dir + '/start_host_bridge.sh')}", sudo_pw=pw, timeout_s=15.0,
-            )
-            if rc_b != 0:
-                print(f"[ERROR] 启动宿主机桥接失败: {err_b or out_b}", file=sys.stderr)
-                return 6
-
-        print("[5.8/6] 正在配置容器内原生开机自启 (/docker_config/custom_startup.sh + unless-stopped) 并拉起下位机...")
-        if not _ensure_in_container_autostart_remote(ssh, args, pw, restart=True):
-            rc_c, out_c, err_c = _ssh_exec(
-                ssh, f"docker exec {q_cont} bash {shlex.quote(args.install_dir + '/start_in_container.sh')}", timeout_s=20.0,
-            )
-            if rc_c != 0:
-                print(f"[ERROR] 在容器内启动 lower_computer 失败: {err_c or out_c}", file=sys.stderr)
-                return 6
-
-        time.sleep(1.2)
-        verify_py = (
-            "import json, time, urllib.error, urllib.request\n"
-            f"base = 'http://127.0.0.1:{int(args.port)}'\n"
-            "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
-            "deadline = time.monotonic() + 10.0\n"
-            "while time.monotonic() < deadline:\n"
-            "  try:\n"
-            "    with opener.open(base + '/api/v1/health', timeout=2.0) as _:\n"
-            "      break\n"
-            "  except Exception:\n"
-            "    time.sleep(0.4)\n"
-            "for ep in ('/api/v1/health', '/api/v1/wifi/status?ifname=wlan0', '/api/v1/wifi/status?ifname=eth0', '/api/v1/navigation/discovery', '/api/v1/slam/maps', '/api/v1/slam/live_state', '/api/v1/control/probe', '/api/v1/system/precheck', '/api/v1/system/docker'):\n"
-            "  try:\n"
-            "    with opener.open(base + ep, timeout=6.0) as r:\n"
-            "      print(ep, r.status, r.read().decode()[:260])\n"
-            "  except urllib.error.HTTPError as e:\n"
-            "    print(ep, e.code, e.read().decode()[:200])\n"
-        )
-        rc_v, out_v, err_v = _ssh_exec(ssh, f"docker exec {q_cont} python3 -c {shlex.quote(verify_py)}", timeout_s=20.0)
-        rc_ps, out_ps, _ = _ssh_exec(ssh, f"docker exec {q_cont} bash -c \"ps -ef | grep -E 'g1_ctrl_vsis|lora_recv_group|rosmaster|nav_gait_bridge|main.py' | grep -v grep\"")
-        print("[6/6] 部署完成，实机联调自检输出：")
-        print(out_v or err_v)
-        print("=== 容器内并行进程状态 ===")
-        print(out_ps)
-        if rc_v != 0 or "/api/v1/health 200" not in out_v:
-            print("[ERROR] 下位机 HTTP 服务自检未通过，请查看容器内 /opt/vsis_lower_computer/lower_computer.log", file=sys.stderr)
-            return 7
-        return 0
+        return deploy_over_ssh_client(ssh, pw, args=args, log_fn=print)
     finally:
         ssh.close()
 

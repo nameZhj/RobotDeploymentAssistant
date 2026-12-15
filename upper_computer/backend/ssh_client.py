@@ -25,12 +25,17 @@ class SSHManager:
     def __init__(self):
         self.host = WIRED_DEFAULT_ROBOT_IP
         self.port = 22
-        # W-7: 不再内置默认 SSH 凭据，凭据必须由用户显式提供（/api/connect 或凭据存储）
-        self.username = ""
-        self.password = ""
+        # 默认内置出厂维护凭据（用户可在部署向导与运维重刷弹窗中按单机修改）
+        self.username = "unitree"
+        self.password = "123"
+        self.transport_mode = "tcp"  # "tcp" | "lora_serial"
+        self.serial_port = ""
         self.client: Optional[paramiko.SSHClient] = None
+        self._lora_link: Any = None
+        self._lora_stream: Any = None
         self._is_connected = False
         self._lock = threading.Lock()
+        self._connect_gen = 0
         self.cancel_upload_flag = False
 
         # 进度追踪
@@ -46,23 +51,64 @@ class SSHManager:
             "error_msg": "",
         }
 
-    def set_credentials(self, host: str = WIRED_DEFAULT_ROBOT_IP, port: int = 22, username: str = "", password: str = ""):
+    @property
+    def is_high_speed(self) -> bool:
+        """仅当通过有线或 Wi-Fi TCP 建立 SSH 时允许高带宽 SFTP 镜像传输。"""
+        return self.is_connected() and self.transport_mode != "lora_serial"
+
+    def get_channel_info(self) -> Dict[str, Any]:
+        """返回当前 SSH 会话的传输通道摘要。"""
+        connected = self.is_connected()
+        return {
+            "connected": connected,
+            "host": self.host,
+            "port": self.port,
+            "username": self.username,
+            "transport_mode": self.transport_mode if connected else "",
+            "serial_port": self.serial_port if connected else "",
+            "is_high_speed": connected and self.transport_mode != "lora_serial",
+        }
+
+    def set_credentials(
+        self,
+        host: str = WIRED_DEFAULT_ROBOT_IP,
+        port: int = 22,
+        username: str = "unitree",
+        password: str = "123",
+        transport_mode: str = "tcp",
+        serial_port: str = "",
+    ):
         new_host = (host or WIRED_DEFAULT_ROBOT_IP).strip()
         new_port = int(port or 22)
         new_user = (username or "").strip()
-        need_disconnect = False
+        new_mode = "lora_serial" if str(transport_mode or "").strip() == "lora_serial" else "tcp"
+        new_serial = str(serial_port or "").strip()
+        old_handles: Tuple[Any, Any, Any] = (None, None, None)
         with self._lock:
-            changed = (new_host != self.host) or (new_port != self.port) or (new_user != self.username) or (password != self.password)
+            changed = (
+                (new_host != self.host)
+                or (new_port != self.port)
+                or (new_user != self.username)
+                or (password != self.password)
+                or (new_mode != self.transport_mode)
+                or (new_serial != self.serial_port)
+            )
+            need_disconnect = changed and (self._is_connected or self.client is not None)
+            if need_disconnect:
+                self._connect_gen += 1
+                old_handles = self._cleanup_active_session_locked()
             self.host = new_host
             self.port = new_port
             self.username = new_user
             self.password = password
-            need_disconnect = changed and (self._is_connected or self.client is not None)
-        if need_disconnect:
-            self.disconnect()
+            self.transport_mode = new_mode
+            self.serial_port = new_serial
+        if any(x is not None for x in old_handles):
+            self._close_handles(*old_handles)
 
     def connect(self, timeout: float = 4.0) -> Tuple[bool, str]:
-        """建立 SSH 连接"""
+        """建立 SSH 连接（不持锁执行阻塞握手，防止关闭向导时卡死 GUI 线程）"""
+        stale_handles: Tuple[Any, Any, Any] = (None, None, None)
         with self._lock:
             if self._is_connected and self.client:
                 try:
@@ -71,75 +117,164 @@ class SSHManager:
                         return True, "已连接"
                 except Exception:
                     pass
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-                self.client = None
-                self._is_connected = False
+                stale_handles = self._cleanup_active_session_locked()
 
             if paramiko is None:
-                return False, "Python 环境缺少 paramiko 库，请安装 paramiko"
+                need_close = any(x is not None for x in stale_handles)
+                stale_out = stale_handles
+                stale_handles = (None, None, None)
+            else:
+                need_close = False
+                stale_out = (None, None, None)
+            if paramiko is not None and (not self.username or not self.password):
+                missing_creds = True
+            else:
+                missing_creds = False
 
-            if not self.username or not self.password:
-                return False, "未配置 SSH 用户名或密码，请先填写机器人连接凭据"
+            gen = self._connect_gen
+            host, port, user, pw = self.host, self.port, self.username, self.password
+            mode, serial_port = self.transport_mode, self.serial_port
 
-            last_err = ""
-            for attempt in range(2):
-                try:
-                    client = paramiko.SSHClient()
-                    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                    client.connect(
-                        hostname=self.host,
-                        port=self.port,
-                        username=self.username,
-                        password=self.password,
-                        timeout=max(timeout, 4.0),
-                        banner_timeout=15.0,
-                        auth_timeout=15.0,
-                        look_for_keys=False,
-                        allow_agent=False
-                    )
-                    self.client = client
-                    self._is_connected = True
-                    logger.info(f"成功连接至机器人 {self.host}")
-                    return True, f"成功连接至 {self.host}"
-                except socket.timeout:
-                    self._is_connected = False
-                    return False, f"连接超时：无法访问 {self.host}:{self.port}，请检查网线与网段"
-                except paramiko.AuthenticationException:
-                    self._is_connected = False
-                    return False, f"认证失败：用户名或密码错误 ({self.username})"
-                except Exception as e:
-                    last_err = str(e)
-                    time.sleep(0.3)
+        if need_close:
+            self._close_handles(*stale_out)
+            return False, "Python 环境缺少 paramiko 库，请安装 paramiko"
+        if any(x is not None for x in stale_handles):
+            self._close_handles(*stale_handles)
+        if paramiko is None:
+            return False, "Python 环境缺少 paramiko 库，请安装 paramiko"
+        if missing_creds:
+            return False, "未配置 SSH 用户名或密码，请先填写机器人连接凭据"
 
-            self._is_connected = False
-            return False, f"连接失败: {last_err}"
+        if mode == "lora_serial":
+            try:
+                from backend.drivers.ch32_lora_bridge import close_lora_ssh_session, open_lora_ssh_client
+                client, link, stream, used_port = open_lora_ssh_client(
+                    serial_port=serial_port, target_ip=host, target_port=port, username=user, password=pw,
+                )
+                replaced: Tuple[Any, Any, Any] = (None, None, None)
+                with self._lock:
+                    if self._connect_gen != gen:
+                        cancelled = True
+                    else:
+                        cancelled = False
+                        replaced = self._cleanup_active_session_locked()
+                        self.client = client
+                        self._lora_link = link
+                        self._lora_stream = stream
+                        self.serial_port = used_port
+                        self._is_connected = True
+                if cancelled:
+                    self._close_handles(client, link, stream)
+                    return False, "SSH 连接已取消"
+                if any(x is not None for x in replaced):
+                    self._close_handles(*replaced)
+                logger.info(f"成功通过 CH32 LoRa ({used_port}) 建立 SSH -> {host}:{port}")
+                return True, f"CH32 LoRa ({used_port}) 已连接至 {host}:{port}"
+            except Exception as e:
+                with self._lock:
+                    if self._connect_gen == gen:
+                        self._is_connected = False
+                return False, f"LoRa SSH 连接失败: {e}"
+
+        last_err = ""
+        for attempt in range(2):
+            try:
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                client.connect(
+                    hostname=host, port=port, username=user, password=pw,
+                    timeout=max(timeout, 4.0), banner_timeout=15.0, auth_timeout=15.0,
+                    look_for_keys=False, allow_agent=False,
+                )
+                replaced: Tuple[Any, Any, Any] = (None, None, None)
+                with self._lock:
+                    if self._connect_gen != gen:
+                        cancelled = True
+                    else:
+                        cancelled = False
+                        replaced = self._cleanup_active_session_locked()
+                        self.client = client
+                        self._lora_link = None
+                        self._lora_stream = None
+                        self._is_connected = True
+                if cancelled:
+                    self._close_handles(client, None, None)
+                    return False, "SSH 连接已取消"
+                if any(x is not None for x in replaced):
+                    self._close_handles(*replaced)
+                logger.info(f"成功连接至机器人 {host}")
+                return True, f"成功连接至 {host}"
+            except socket.timeout:
+                with self._lock:
+                    if self._connect_gen == gen:
+                        self._is_connected = False
+                return False, f"连接超时：无法访问 {host}:{port}，请检查网线与网段"
+            except paramiko.AuthenticationException:
+                with self._lock:
+                    if self._connect_gen == gen:
+                        self._is_connected = False
+                return False, f"认证失败：用户名或密码错误 ({user})"
+            except Exception as e:
+                last_err = str(e)
+                time.sleep(0.3)
+
+        with self._lock:
+            if self._connect_gen == gen:
+                self._is_connected = False
+        return False, f"连接失败: {last_err}"
+
+    def _cleanup_active_session_locked(self) -> Tuple[Any, Any, Any]:
+        old_client, old_link, old_stream = self.client, self._lora_link, self._lora_stream
+        self.client = None
+        self._lora_link = None
+        self._lora_stream = None
+        self._is_connected = False
+        return old_client, old_link, old_stream
+
+    @staticmethod
+    def _close_handles(client: Any, link: Any, stream: Any) -> None:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        if link is not None or stream is not None:
+            try:
+                from backend.drivers.ch32_lora_bridge import close_lora_ssh_session
+                close_lora_ssh_session(link, stream)
+            except Exception:
+                pass
 
     def disconnect(self):
-        """断开连接"""
+        """断开连接并重置为默认 TCP 模式，防止 lora_serial 状态泄漏至有线调用方。"""
         with self._lock:
-            if self.client:
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-            self.client = None
-            self._is_connected = False
-            logger.info("SSH 连接已断开")
+            self._connect_gen += 1
+            old_client, old_link, old_stream = self._cleanup_active_session_locked()
+            self.transport_mode = "tcp"
+            self.serial_port = ""
+        try:
+            from backend.drivers.ch32_lora_bridge import abort_inflight_lora_ssh
+            abort_inflight_lora_ssh()
+        except Exception:
+            pass
+        self._close_handles(old_client, old_link, old_stream)
+        logger.info("SSH 连接已断开")
 
     def is_connected(self) -> bool:
-        if not self._is_connected or self.client is None:
+        client = self.client
+        if not self._is_connected or client is None:
             return False
-        # 检测底层 transport 状态
         try:
-            transport = self.client.get_transport()
+            transport = client.get_transport()
             if transport and transport.is_active():
                 return True
         except Exception:
             pass
-        self._is_connected = False
+        old = (None, None, None)
+        with self._lock:
+            if self.client is client:
+                old = self._cleanup_active_session_locked()
+        self._close_handles(*old)
         return False
 
     def test_latency(self) -> float:
@@ -148,6 +283,8 @@ class SSHManager:
             return 0.5
         if not self.is_connected():
             return -1.0
+        if self.transport_mode == "lora_serial":
+            return 120.0
         try:
             start = time.perf_counter()
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -170,16 +307,19 @@ class SSHManager:
                 return -1, "", f"未连接至机器人: {msg}"
 
         try:
+            client = self.client
+            if client is None:
+                return -1, "", "未连接至机器人"
             cmd = command
             if sudo:
                 escaped_command = command.replace("'", "'\\''")
                 escaped_pw = self.password.replace("'", "'\\''")
                 cmd = f"echo '{escaped_pw}' | sudo -S -p '' bash -c '{escaped_command}'"
 
-            stdin, stdout, stderr = self.client.exec_command(cmd, timeout=timeout)
-            exit_code = stdout.channel.recv_exit_status()
+            stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
             out_str = stdout.read().decode("utf-8", errors="replace")
             err_str = stderr.read().decode("utf-8", errors="replace")
+            exit_code = stdout.channel.recv_exit_status()
             return exit_code, out_str, err_str
         except Exception as e:
             logger.error(f"执行命令 '{command}' 异常: {e}")
@@ -241,6 +381,13 @@ class SSHManager:
                 self.upload_progress["error_msg"] = err_msg
                 self.upload_progress["is_uploading"] = False
                 return False, err_msg
+
+        if not self.is_high_speed:
+            err_msg = "当前通过 LoRa 串口 SSH 无线连接（速率约 85 B/s），禁止传输大型镜像；请先在向导配置 Wi-Fi 或接入有线网线后上传"
+            self.upload_progress["status"] = "error"
+            self.upload_progress["error_msg"] = err_msg
+            self.upload_progress["is_uploading"] = False
+            return False, err_msg
 
         start_time = time.time()
         last_time = start_time
@@ -451,30 +598,42 @@ class SSHManager:
 
     def write_remote_text_file(self, content: str, remote_path: str, sudo: bool = True) -> Tuple[bool, str]:
         """向远程写入文本文件"""
-        if not self.is_connected():
+        import shlex
+        client = self.client
+        if not self.is_connected() or client is None:
             return False, "未连接至机器人"
 
         temp_remote = f"/tmp/_vsis_tmp_{int(time.time()*1000)}.tmp"
+        sftp = None
         try:
-            sftp = self.client.open_sftp()
+            sftp = client.open_sftp()
             with sftp.file(temp_remote, "w") as f:
                 f.write(content)
-            sftp.close()
-
             remote_dir = os.path.dirname(remote_path).replace("\\", "/")
-            self.execute_command(f"mkdir -p {remote_dir}", sudo=True)
-            code, out, err = self.execute_command(f"cp {temp_remote} {remote_path} && rm -f {temp_remote}", sudo=sudo)
+            if remote_dir:
+                self.execute_command(f"mkdir -p {shlex.quote(remote_dir)}", sudo=True)
+            code, out, err = self.execute_command(
+                f"cp {shlex.quote(temp_remote)} {shlex.quote(remote_path)} && rm -f {shlex.quote(temp_remote)}",
+                sudo=sudo,
+            )
             if code == 0:
                 return True, "文件写入成功"
             return False, f"写入失败: {err}"
         except Exception as e:
             return False, f"写入文件异常: {str(e)}"
+        finally:
+            if sftp is not None:
+                try:
+                    sftp.close()
+                except Exception:
+                    pass
 
     def read_remote_text_file(self, remote_path: str) -> Tuple[bool, str]:
         """读取远程文本文件"""
+        import shlex
         if not self.is_connected():
             return False, "未连接至机器人"
-        code, out, err = self.execute_command(f"cat {remote_path}", sudo=False)
+        code, out, err = self.execute_command(f"cat {shlex.quote(remote_path)}", sudo=False)
         if code == 0:
             return True, out
         return False, err

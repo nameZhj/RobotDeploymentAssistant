@@ -1,6 +1,6 @@
 # @file: src/services/home_wifi_ops.py
 # @brief: In-process Python service ops for PC NIC config, LAN scanning, LoRa Wi-Fi tunnel, and onboard Wi-Fi provisioning.
-# @exports: list_interfaces_op, configure_nic_static_op, restore_nic_dhcp_op, auto_connect_op, get_auto_network_status_op, toggle_auto_network_op, scan_network_op, get_wifi_transport_status_op, configure_lora_tunnel_op, probe_robot_wifi_op, scan_robot_wifi_op, connect_robot_wifi_op, configure_wifi_ipv4_op
+# @exports: list_interfaces_op, configure_nic_static_op, restore_nic_dhcp_op, auto_connect_op, get_auto_network_status_op, toggle_auto_network_op, scan_network_op, scan_multi_subnet_op, get_wifi_transport_status_op, configure_lora_tunnel_op, probe_robot_wifi_op, scan_robot_wifi_op, connect_robot_wifi_op, configure_wifi_ipv4_op
 
 from __future__ import annotations
 
@@ -100,9 +100,27 @@ def toggle_auto_network_op(enabled: bool = True) -> Dict[str, Any]:
     return {"success": True, "auto_connect_enabled": network_manager.auto_connect_enabled}
 
 
-def scan_network_op(subnet: str = WIRED_MGMT_PREFIX) -> Dict[str, Any]:
-    """Scan local LAN subnet for G1 robots."""
-    devices = network_manager.scan_network(target_subnet=subnet)
+def scan_network_op(subnet: str = WIRED_MGMT_PREFIX, include_ssh: bool = False) -> Dict[str, Any]:
+    """Scan local LAN subnet for G1 robots (:8090 and optional :22 SSH)."""
+    devices = network_manager.scan_network(target_subnet=subnet, include_ssh=include_ssh)
+    return {"success": True, "devices": devices, "count": len(devices)}
+
+
+def scan_multi_subnet_op(extra_ips: Optional[list] = None, include_ssh: bool = True) -> Dict[str, Any]:
+    """Scan 192.168.123.x plus active local LAN /24 prefixes and merge deduplicated robot nodes."""
+    prefixes = [WIRED_MGMT_PREFIX]
+    for raw_ip in (extra_ips or []):
+        ip_s = str(raw_ip or "").strip()
+        if ip_s.count(".") == 3 and not ip_s.startswith(("127.", "169.254.")):
+            pref = ip_s.rsplit(".", 1)[0] + "."
+            if pref not in prefixes:
+                prefixes.append(pref)
+    seen: Dict[str, Dict[str, Any]] = {}
+    for pref in prefixes[:3]:
+        for d in network_manager.scan_network(target_subnet=pref, include_ssh=include_ssh):
+            if isinstance(d, dict) and d.get("ip") and d["ip"] not in seen:
+                seen[d["ip"]] = d
+    devices = list(seen.values())
     return {"success": True, "devices": devices, "count": len(devices)}
 
 
@@ -132,7 +150,9 @@ def configure_lora_tunnel_op(
     target_id: Optional[str] = None,
     target_ip: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Update LoRa Wi-Fi tunnel endpoint parameters."""
+    """Update CH32 LoRa serial port & tunnel endpoint parameters."""
+    if serial_port:
+        g1_wifi_service.configure_lora_channel(serial_port, int(baudrate or 9600), target_id or "ALL")
     res = lora_wifi_tunnel.configure(
         serial_port=serial_port,
         baudrate=baudrate,

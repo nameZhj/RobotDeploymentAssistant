@@ -52,167 +52,141 @@ class DeploymentCore:
 
     def __init__(self):
         self._container_lock = threading.Lock()
+        self.last_loaded_image: str = ""
 
     # ==========================
     # 1. 环境预检
     # ==========================
     def run_environment_precheck(self) -> Dict[str, Any]:
-        """
-        全面预检目标机器人的运行环境
-        包含：Docker 版本、NVIDIA Runtime、GPU状态、CH341 串口、磁盘空间、系统架构等
-        """
-        results = {
-            "timestamp": time.time(),
-            "all_passed": False,
-            "items": {}
-        }
-
+        """单次 SSH 批处理预检（适配 9600bps LoRa SSH 无线与有线高延迟环境，约 3~5 秒完成）。"""
+        results: Dict[str, Any] = {"timestamp": time.time(), "all_passed": False, "items": {}}
         if not ssh_manager.is_connected():
             return {
-                "timestamp": time.time(),
-                "all_passed": False,
-                "items": {},
-                "error": "未连接至机器人，请先连接机器人后再进行环境预检"
+                "timestamp": time.time(), "all_passed": False, "items": {},
+                "error": "未连接至机器人，请先连接机器人后再进行环境预检",
             }
 
-        # 真实环境检查
-        # 1. 架构与内核
-        code, uname_m, _ = ssh_manager.execute_command("uname -m")
-        code_r, uname_r, _ = ssh_manager.execute_command("uname -r")
-        arch_str = f"{uname_m.strip()} (Linux {uname_r.strip()})"
+        batch_cmd = (
+            "export LC_ALL=C TERM=dumb PAGER= && "
+            "echo '@@ARCH@@'; uname -m; uname -r; "
+            "echo '@@DOCKER@@'; (docker --version 2>&1 || true); "
+            "echo \"DOCKER_ACTIVE=$(systemctl is-active docker 2>/dev/null || (pgrep -x dockerd >/dev/null && echo active || echo inactive))\"; "
+            "echo '@@NVRT@@'; (which nvidia-container-cli || which nvidia-container-runtime || true); "
+            "cat /etc/docker/daemon.json 2>/dev/null || true; "
+            "echo '@@GPU@@'; (nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null || true); "
+            "echo '@@TEGRA@@'; ((which tegrastats || ls /sys/devices/soc0) >/dev/null 2>&1 && echo TEGRA_OK || true); "
+            "echo '@@SERIAL@@'; (ls -1 /dev/ttyCH34* /dev/ttyUSB* 2>/dev/null || true); "
+            "echo '@@DF@@'; (df -BG / 2>/dev/null | tail -n 1 || true)"
+        )
+        rc, out, err = ssh_manager.execute_command(batch_cmd, sudo=False, timeout=25.0)
+        if rc != 0 and not out.strip():
+            return {
+                "timestamp": time.time(), "all_passed": False, "items": {},
+                "error": f"环境预检批处理命令执行失败: {err or '连接异常'}",
+            }
 
-        # 2. Docker
-        code, docker_v, docker_err = ssh_manager.execute_command("docker --version")
-        docker_ok = (code == 0)
+        sections: Dict[str, List[str]] = {}
+        cur = ""
+        for raw in (out or "").splitlines():
+            s = raw.strip()
+            if s.startswith("@@") and s.endswith("@@"):
+                cur = s.strip("@")
+                sections.setdefault(cur, [])
+            elif cur:
+                sections[cur].append(raw)
+
+        arch_lines = [x.strip() for x in sections.get("ARCH", []) if x.strip()]
+        arch_str = f"{arch_lines[0]} (Linux {arch_lines[1]})" if len(arch_lines) >= 2 else (" ".join(arch_lines) or "未知")
+
+        docker_lines = [x.strip() for x in sections.get("DOCKER", []) if x.strip()]
+        docker_ver = next((x for x in docker_lines if "Docker version" in x), "")
+        docker_act = next((x.split("=", 1)[1].strip().lower() for x in docker_lines if x.startswith("DOCKER_ACTIVE=")), "")
+        docker_running = docker_act in ("active", "running")
+        docker_ok = bool(docker_ver) and docker_running
         docker_status = "ok" if docker_ok else "error"
-        docker_msg = "Docker 已安装" if docker_ok else "未检测到 Docker 或服务未启动"
+        if docker_ok:
+            docker_msg = "Docker 已安装且守护进程运行中"
+        elif docker_ver:
+            docker_msg = f"Docker 已安装但服务未运行 (状态: {docker_act or 'inactive'})"
+        else:
+            docker_msg = "未检测到 Docker 或服务未启动"
 
-        # 3. NVIDIA Runtime
-        code, nvc_v, _ = ssh_manager.execute_command("which nvidia-container-cli || which nvidia-container-runtime")
-        code2, daemon_json, _ = ssh_manager.execute_command("cat /etc/docker/daemon.json")
-        nv_ok = (code == 0) or ("nvidia" in daemon_json)
+        nv_text = "\n".join(sections.get("NVRT", []))
+        nv_ok = bool(("nvidia-container" in nv_text) or ("nvidia" in nv_text.lower()))
         nv_status = "ok" if nv_ok else "warning"
         nv_msg = "NVIDIA Container Runtime 正常" if nv_ok else "未检测到 nvidia runtime 默认配置（若为标准 Docker 容器直通可继续）"
 
-        # 4. GPU / nvidia-smi
-        code, gpu_out, _ = ssh_manager.execute_command("nvidia-smi --query-gpu=name,driver_version --format=csv,noheader")
-        if code != 0:
-            # Jetson / Tegra 设备可能用 jtop 或 tegrastats
-            code_tegrastats, tegra_out, _ = ssh_manager.execute_command("which tegrastats || ls /sys/devices/soc0")
-            gpu_ok = (code_tegrastats == 0)
-            gpu_ver = "Jetson / Tegra Integrated GPU" if gpu_ok else "未检测到独立 GPU"
-            gpu_msg = "Jetson 嵌入式 GPU 架构就绪" if gpu_ok else "未能执行 nvidia-smi 检查 GPU"
+        gpu_lines = [x.strip() for x in sections.get("GPU", []) if x.strip()]
+        tegra_ok = "TEGRA_OK" in "\n".join(sections.get("TEGRA", []))
+        if gpu_lines:
+            gpu_ok, gpu_ver, gpu_msg = True, gpu_lines[0], f"检测到 GPU: {gpu_lines[0]}"
+        elif tegra_ok:
+            gpu_ok, gpu_ver, gpu_msg = True, "Jetson / Tegra Integrated GPU", "Jetson 嵌入式 GPU 架构就绪"
         else:
-            gpu_ok = True
-            gpu_ver = gpu_out.strip()
-            gpu_msg = f"检测到 GPU: {gpu_out.strip()}"
+            gpu_ok, gpu_ver, gpu_msg = False, "未检测到独立 GPU", "未能执行 nvidia-smi 检查 GPU"
         gpu_status = "ok" if gpu_ok else "warning"
 
-        # 5. CH341 / USB 串口与 LoRa 群控通信环境检查
-        code_dev, ch341_ls, _ = ssh_manager.execute_command(CH341_ALL_SERIAL_DEVS_CMD)
-        active_nodes = [n.strip() for n in ch341_ls.splitlines() if n.strip()]
-        has_dev = len(active_nodes) > 0
+        ser_nodes = [x.strip() for x in sections.get("SERIAL", []) if x.strip()]
+        ch341_status = "ok" if ser_nodes else "info"
+        ch341_ver = f"已识别串口: {', '.join(ser_nodes)}" if ser_nodes else "未检测到（可选）"
+        ch341_msg = "CH341 / USB 串口就绪" if ser_nodes else "网络预检模式，无需强制本机挂载 CH341 串口"
 
-        code_mod, lsmod_out, _ = ssh_manager.execute_command(CH341_LSMOD_CMD)
-        has_mod = (code_mod == 0 and "ch341" in lsmod_out.lower())
+        df_lines = [x.strip() for x in sections.get("DF", []) if x.strip()]
+        df_out = df_lines[-1] if df_lines else ""
+        disk_ok, disk_ver, disk_msg = True, "未知", "磁盘空间检查完成"
+        parts = df_out.split()
+        if len(parts) >= 4:
+            try:
+                total_gb = int(parts[1].replace("G", ""))
+                avail_gb = int(parts[3].replace("G", ""))
+                use_pct = parts[4]
+                disk_ver = f"可用 {avail_gb} GB / 总共 {total_gb} GB (使用率 {use_pct})"
+                if avail_gb < 10:
+                    disk_ok = False
+                    disk_msg = f"磁盘可用空间仅剩 {avail_gb}GB，镜像解压推荐保留至少 15GB！"
+                else:
+                    disk_msg = f"磁盘可用空间充足 ({avail_gb}GB >= 10GB)"
+            except Exception:
+                disk_ver = df_out
 
-        code_info, modinfo_out, _ = ssh_manager.execute_command(CH341_MODINFO_CMD)
-        has_ko = (code_info == 0 and bool(modinfo_out.strip()))
-
-        # 检查 lora_recv_group 二进制与权限
-        code_bin, _, _ = ssh_manager.execute_command("test -x /home/ubuntu/vsis_mimic_deploy/lora_recv_group")
-        has_bin = (code_bin == 0)
-
-        # 检查 lora_recv_group 运行状态
-        code_proc, proc_out, _ = ssh_manager.execute_command("pgrep -f lora_recv_group 2>/dev/null || (docker exec vsis_g1 pgrep -f lora_recv_group 2>/dev/null)")
-        is_proc_running = (code_proc == 0 and bool(proc_out.strip()))
-
-        # 检查设备权限 (0666)
-        code_perm, perm_out, _ = ssh_manager.execute_command("ls -ld /dev/ttyCH34* /dev/ttyUSB* 2>/dev/null")
-        has_perm = ("rw-rw-rw-" in perm_out or "666" in perm_out) if has_dev else True
-
-        ch341_found = bool(has_dev or has_mod or has_ko)
-        
-        if has_dev and has_perm and (has_bin or not os.path.exists("/home/ubuntu/vsis_mimic_deploy")):
-            ch341_status = "ok"
-            ch341_ver = f"已识别串口: {', '.join(active_nodes)}" + (f" (进程运行中 PID: {proc_out.strip()})" if is_proc_running else "")
-            ch341_msg = "CH341 / USB 串口与权限正常"
-        else:
-            ch341_status = "info"
-            ch341_ver = "未检测到（可选）"
-            ch341_msg = "网络已连通，日常控制走 Wi-Fi HTTP，无需 LoRa 串口"
-        ch341_can_fix = False
-
-        # 6. 磁盘空间
-        code, df_out, _ = ssh_manager.execute_command("df -BG / | tail -n 1")
-        disk_ok = True
-        disk_ver = "未知"
-        disk_msg = "磁盘空间检查完成"
-        if code == 0:
-            parts = df_out.split()
-            if len(parts) >= 4:
-                try:
-                    total_gb = int(parts[1].replace("G", ""))
-                    avail_gb = int(parts[3].replace("G", ""))
-                    use_pct = parts[4]
-                    disk_ver = f"可用 {avail_gb} GB / 总共 {total_gb} GB (使用率 {use_pct})"
-                    if avail_gb < 10:
-                        disk_ok = False
-                        disk_msg = f"磁盘可用空间仅剩 {avail_gb}GB，镜像解压推荐保留至少 15GB！"
-                    else:
-                        disk_msg = f"磁盘可用空间充足 ({avail_gb}GB >= 15GB)"
-                except Exception:
-                    disk_ver = df_out.strip()
-
-        all_ok = docker_ok and disk_ok
-
-        results["all_passed"] = all_ok
+        results["all_passed"] = docker_ok and disk_ok
         results["items"] = {
-            "docker": {
-                "name": "Docker 运行环境",
-                "status": docker_status,
-                "version": docker_v.strip() if docker_ok else "未安装",
-                "msg": docker_msg,
-                "can_fix": not docker_ok
-            },
-            "nvidia_runtime": {
-                "name": "NVIDIA Container Runtime",
-                "status": nv_status,
-                "version": "nvidia-container-toolkit" if nv_ok else "缺失",
-                "msg": nv_msg,
-                "can_fix": not nv_ok
-            },
-            "gpu": {
-                "name": "GPU / CUDA 加速",
-                "status": gpu_status,
-                "version": gpu_ver,
-                "msg": gpu_msg,
-                "can_fix": False
-            },
-            "serial_ch341": {
-                "name": "LoRa CH341 串口",
-                "status": ch341_status,
-                "optional": True,
-                "version": ch341_ver,
-                "msg": ch341_msg,
-                "can_fix": ch341_can_fix
-            },
-            "disk_space": {
-                "name": "磁盘剩余空间",
-                "status": "ok" if disk_ok else "warning",
-                "version": disk_ver,
-                "msg": disk_msg,
-                "can_fix": False
-            },
-            "system_arch": {
-                "name": "系统架构与内核",
-                "status": "ok",
-                "version": arch_str,
-                "msg": "架构匹配",
-                "can_fix": False
-            }
+            "docker": {"name": "Docker 运行环境", "status": docker_status, "version": docker_ver or "未安装", "msg": docker_msg, "can_fix": not docker_ok},
+            "nvidia_runtime": {"name": "NVIDIA Container Runtime", "status": nv_status, "version": "nvidia-container-toolkit" if nv_ok else "缺失", "msg": nv_msg, "can_fix": False},
+            "gpu": {"name": "GPU / CUDA 加速", "status": gpu_status, "version": gpu_ver, "msg": gpu_msg, "can_fix": False},
+            "serial_ch341": {"name": "LoRa CH341 串口", "status": ch341_status, "optional": True, "version": ch341_ver, "msg": ch341_msg, "can_fix": False},
+            "disk_space": {"name": "磁盘剩余空间", "status": "ok" if disk_ok else "warning", "version": disk_ver, "msg": disk_msg, "can_fix": False},
+            "system_arch": {"name": "系统架构与内核", "status": "ok", "version": arch_str, "msg": "架构匹配", "can_fix": False},
         }
         return results
+
+    def deploy_lower_runtime(self, stream_callback=None) -> Tuple[bool, str]:
+        """复用 scripts/deploy_lower_computer.py 在当前活跃高速 SSH 会话上自动部署 lower_computer + host_wifi_bridge + systemd + :8090 校验。"""
+        emit = (lambda msg: stream_callback(msg + "\n", False)) if stream_callback else (lambda msg: logger.info(msg))
+        if not ssh_manager.is_connected() or not ssh_manager.client:
+            return False, "SSH 未连接，无法注入下位机服务"
+        if not ssh_manager.is_high_speed:
+            return False, "当前处于低速 LoRa 串口 SSH，跳过下位机在线注入（请连入 Wi-Fi/有线后部署）"
+        try:
+            import importlib.util
+            from pathlib import Path
+
+            script_path = Path(__file__).resolve().parents[2] / "scripts" / "deploy_lower_computer.py"
+            if not script_path.is_file():
+                return False, f"找不到部署脚本: {script_path}"
+            spec = importlib.util.spec_from_file_location("_vsis_deploy_lower_mod", str(script_path))
+            if spec is None or spec.loader is None:
+                return False, "无法加载 deploy_lower_computer.py"
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            args = mod._default_deploy_args(host=ssh_manager.host, ssh_port=ssh_manager.port, user=ssh_manager.username, password=ssh_manager.password)
+            emit("[INFO] 正在向容器 vsis_g1 自动注入 lower_computer (:8090) 与 host_wifi_bridge (:8091) ...")
+            rc = mod.deploy_over_ssh_client(ssh_manager.client, ssh_manager.password, args=args, log_fn=emit)
+            if rc == 0:
+                return True, "lower_computer (:8090) 自动部署并自检健康"
+            return False, f"lower_computer 自动部署返回退出码 {rc}"
+        except Exception as e:
+            return False, f"lower_computer 自动部署异常: {e}"
 
     # ==========================
     # 2. 一键修复功能
@@ -514,17 +488,25 @@ else
     exit 1
 fi
 """
-        code = ssh_manager.execute_command_stream(import_script, stream_callback, sudo=True, timeout=1200.0)
+        self.last_loaded_image = ""
+        loaded_images: List[str] = []
+
+        def _capture_cb(line: str, is_err: bool = False):
+            m_load = re.search(r"Loaded image:\s*([^\s\r\n]+)", line or "")
+            if m_load:
+                loaded_images.append(m_load.group(1).strip())
+            if stream_callback:
+                stream_callback(line, is_err)
+
+        code = ssh_manager.execute_command_stream(import_script, _capture_cb, sudo=True, timeout=1200.0)
         if code == 0:
+            if loaded_images:
+                self.last_loaded_image = loaded_images[-1]
             code_img, img_out, _ = ssh_manager.execute_command(
                 "docker images --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedAt}}' | head -n 5", sudo=True)
-            stream_callback("\n[SUCCESS] 🎉 Docker 镜像成功导入完成！\n", False)
+            stream_callback("\n[INFO] Docker 镜像层已导入完成。\n", False)
             if code_img == 0 and img_out.strip():
                 stream_callback(f"[INFO] 机器人宿主机当前镜像列表:\n{img_out.strip()}\n", False)
-
-            # 导入镜像后自动执行环境巡检与权限修复
-            self.check_and_fix_robot_environment(stream_callback)
-
             return True, "镜像导入成功"
         else:
             stream_callback(f"[ERROR] 镜像导入失败，退出码: {code}\n", True)
@@ -615,7 +597,13 @@ fi
                 # 启动容器后自动执行环境巡检与权限修复
                 self.check_and_fix_robot_environment(stream_callback)
 
-                return True, "容器启动成功"
+                # 自动部署 lower_computer (:8090) + host_wifi_bridge (:8091) 并校验健康
+                dep_ok, dep_msg = self.deploy_lower_runtime(stream_callback)
+                if not dep_ok:
+                    stream_callback(f"[WARNING] lower_computer 自动注入告警: {dep_msg}\n", True)
+                    return False, f"容器已启动但下位机服务部署未通过: {dep_msg}"
+
+                return True, "容器启动且下位机 :8090 部署就绪"
             else:
                 stream_callback(f"[WARNING] 容器已创建但未能处于 Up 状态，请检查镜像日志: docker logs {container_name}\n", True)
                 return False, "容器未处于运行状态"
@@ -647,14 +635,19 @@ fi
         # 确保 run_bg.sh 是最新的高可靠开机自启与守护版本并完成同步赋权
         ch341_manager.deploy_run_bg_script(ssh_manager, _cb)
 
-        # 确保 g1_ctrl_vsis 为有效的 ARM aarch64 原生可执行二进制
-        chk_bin_cmd = "docker exec vsis_g1 file /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis 2>/dev/null || true"
-        code_b, out_b, _ = ssh_manager.execute_command(chk_bin_cmd, sudo=True)
-        if "aarch64" not in out_b.lower() or "not a dynamic executable" in out_b.lower() or "cannot open" in out_b.lower():
-            _cb("⚙️ [自动编译] 检测到机载主控二进制未就绪，正在容器内执行纯净编译 (make -j$(nproc))...\n", False)
-            compile_cmd = "docker exec vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && rm -rf build && mkdir -p build && cd build && cmake .. && make -j$(nproc)'"
-            ssh_manager.execute_command_stream(compile_cmd, _cb, sudo=True)
-            _cb("[SUCCESS] ✅ 运控主程序 g1_ctrl_vsis 原生编译完成！\n", False)
+        # 确保 g1_ctrl_vsis 为有效的 ARM aarch64 原生可执行二进制（仅在容器运行时检查）
+        rc_run, out_run, _ = ssh_manager.execute_command("docker inspect -f '{{.State.Running}}' vsis_g1 2>/dev/null || true", sudo=True)
+        if rc_run == 0 and out_run.strip().lower() == "true":
+            chk_bin_cmd = "docker exec vsis_g1 file /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis 2>/dev/null || true"
+            code_b, out_b, _ = ssh_manager.execute_command(chk_bin_cmd, sudo=True)
+            if "aarch64" not in out_b.lower() or "not a dynamic executable" in out_b.lower() or "cannot open" in out_b.lower():
+                _cb("⚙️ [自动编译] 检测到机载主控二进制未就绪，正在容器内执行纯净编译 (make -j$(nproc))...\n", False)
+                compile_cmd = "docker exec vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && rm -rf build && mkdir -p build && cd build && cmake .. && make -j$(nproc)'"
+                rc_cmp = ssh_manager.execute_command_stream(compile_cmd, _cb, sudo=True)
+                if rc_cmp == 0:
+                    _cb("[INFO] ✅ 运控主程序 g1_ctrl_vsis 原生编译完成！\n", False)
+                else:
+                    _cb(f"[WARN] 运控主程序编译退出码 {rc_cmp}，请检查容器日志\n", True)
 
         _cb("[SUCCESS] ✅ run_bg.sh、守护逻辑与 USB/串口权限已自动完成检查与修复 (赋予 0666 与 +x)！\n", False)
 

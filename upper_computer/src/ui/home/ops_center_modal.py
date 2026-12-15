@@ -236,9 +236,8 @@ class OpsCenterModal(QDialog):
     def handle_diag_fix_action(self, action: str) -> None:
         """Route all 6 smart-diagnostics fix actions matching LogViewer.triggerFix."""
         if action == "fix_ch341":
-            self._toast("正在触发 CH341 驱动一键修复...", "info")
-            self.switch_tab("tab-precheck", False)
-            self.tab_precheck.fix_item("serial_ch341")
+            self._toast("请通过 CH340 LoRa 串口在「网络管理」配网，或接入「一键部署向导」检查裸机驱动", "info")
+            self.switch_tab("tab-network", True)
         elif action == "goto_license":
             self.switch_tab("tab-license", True)
         elif action == "restart_processes":

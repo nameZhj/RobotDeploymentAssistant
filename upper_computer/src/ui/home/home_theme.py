@@ -35,7 +35,7 @@ HOME_PALETTE: Dict[str, str] = {
 
 HOME_RADIUS: Dict[str, int] = {"sm": 6, "md": 10, "lg": 16}
 
-_SCOPES = ("#HomeRoot", "#WizardModal", "#OpsModal", "#HomeDialog")
+_SCOPES = ("#HomeRoot", "#WizardModal", "#OpsModal", "#OpsCenterModal", "#HomeDialog")
 _ROBOT_ID_RE = re.compile(r"^[A-Z0-9_-]{1,20}$")
 
 
@@ -118,7 +118,8 @@ def build_home_stylesheet() -> str:
     font-weight: 700;
 }}
 {_scoped('QLineEdit, QComboBox, QSpinBox')} {{
-    padding: 7px 10px;
+    padding: 6px 10px;
+    min-height: 20px;
     background-color: rgba(0, 0, 0, 90);
     border: 1px solid rgba(255, 255, 255, 31);
     border-radius: {HOME_RADIUS['sm']}px;

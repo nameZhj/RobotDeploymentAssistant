@@ -1,7 +1,7 @@
 """
 @file: backend/g1_wifi_parser.py
 @brief: 适配 docs/g1_wifi_setup(1).py 的 G1 Wi-Fi nmcli 解析、IPv4 网段冲突校验与远端命令构建器
-@exports: IPv4Config, WifiRecord, PROBE_SCRIPT, parse_static_ipv4, split_nmcli_terse, parse_wifi_record, wifi_network_rows, parse_scan_output, parse_device_state, build_scan_cmd, build_connect_cmd, build_ipv4_cmd
+@exports: IPv4Config, WifiRecord, PROBE_SCRIPT, parse_static_ipv4, validate_acquired_wifi_ipv4, split_nmcli_terse, parse_wifi_record, wifi_network_rows, parse_scan_output, parse_device_state, build_scan_cmd, build_connect_cmd, build_ipv4_cmd
 """
 import ipaddress
 import re
@@ -83,8 +83,9 @@ def parse_static_ipv4(
     netmask: str = "",
     gateway: str = "",
     dns: Sequence[str] = (),
+    wired_subnets: Sequence[ipaddress.IPv4Network] = (),
 ) -> IPv4Config:
-    """校验静态 IPv4 配置并阻断与有线管理网段 192.168.123.0/24 的冲突"""
+    """校验静态 IPv4 配置并阻断与有线管理网段 192.168.123.0/24 及所有活跃有线网段的重叠"""
     addr = (address or "").strip()
     mask_in = (netmask or "").strip()
     if not addr:
@@ -108,6 +109,9 @@ def parse_static_ipv4(
         raise ValueError("静态 IP 不能为网络地址或广播地址")
     if network.overlaps(ipaddress.IPv4Network(WIRED_MGMT_SUBNET)):
         raise ValueError("Wi-Fi 网段不可与 G1 有线管理网段 192.168.123.0/24 重叠")
+    for wnet in wired_subnets or ():
+        if network.overlaps(wnet):
+            raise ValueError(f"Wi-Fi 网段 {network} 与活跃有线网段 {wnet} 重叠，已拦截以防破坏雷达/运控路由")
     gw_str = (gateway or "").strip()
     if gw_str:
         gw = ipaddress.IPv4Address(gw_str)
@@ -116,6 +120,28 @@ def parse_static_ipv4(
     dns_list = [d.strip() for d in dns if d and d.strip()]
     servers = tuple(dict.fromkeys(str(ipaddress.IPv4Address(v)) for v in dns_list))
     return IPv4Config("manual", str(iface), gw_str, servers)
+
+
+def validate_acquired_wifi_ipv4(
+    ip_cidr_or_addr: str,
+    wired_subnets: Sequence[ipaddress.IPv4Network] = (),
+) -> Optional[str]:
+    """校验已获取（含 DHCP）的 Wi-Fi IPv4 地址，若与有线管理段或活跃有线子网重叠则返回错误描述。"""
+    raw = (ip_cidr_or_addr or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = raw if "/" in raw else f"{raw}/24"
+        iface = ipaddress.IPv4Interface(candidate)
+    except ValueError:
+        return None
+    mgmt_net = ipaddress.IPv4Network(WIRED_MGMT_SUBNET)
+    if iface.ip in mgmt_net or iface.network.overlaps(mgmt_net):
+        return f"Wi-Fi 获取到的 IP ({raw}) 落入有线管理网段 192.168.123.0/24，已自动断开以保护雷达/运控路由"
+    for wnet in wired_subnets or ():
+        if iface.ip in wnet or iface.network.overlaps(wnet):
+            return f"Wi-Fi 获取到的 IP ({raw}) 与有线网卡子网 {wnet} 重叠，已自动断开以防路由冲突"
+    return None
 
 
 def split_nmcli_terse(line: str) -> List[str]:
@@ -298,42 +324,35 @@ def build_connect_cmd(ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_
         connect_body = (
             'nmcli_rc=1\n'
             'if [ -n "$BEST_5G_BSSID" ]; then\n'
-            f'  nmcli --colors no --wait 35 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID"{pwd_part} ifname {q_if}\n'
+            f'  nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID"{pwd_part} ifname {q_if}\n'
             '  nmcli_rc=$?\n'
-            '  if [ "$nmcli_rc" -eq 0 ]; then\n'
-            f'    act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
-            '    [ -n "$act_uuid" ] && nmcli connection modify uuid "$act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
-            '  fi\n'
             'fi\n'
             'if [ "$nmcli_rc" -ne 0 ]; then\n'
-            f'  nmcli --colors no --wait 60 device wifi connect {q_ssid}{pwd_part} ifname {q_if}\n'
+            f'  nmcli --colors no --wait 35 device wifi connect {q_ssid}{pwd_part} ifname {q_if}\n'
             '  nmcli_rc=$?\n'
             'fi\n'
         )
     else:
         connect_body = (
             saved_lookup
+            + 'if [ -n "$SAVED_UUID" ]; then nmcli connection modify uuid "$SAVED_UUID" ipv4.route-metric 600 >/dev/null 2>&1 || true; fi\n'
             + 'nmcli_rc=1\n'
             + 'if [ -n "$BEST_5G_BSSID" ]; then\n'
             + '  if [ -n "$SAVED_UUID" ]; then\n'
             + '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "$BEST_5G_BSSID" >/dev/null 2>&1 || true\n'
-            + f'    nmcli --colors no --wait 35 connection up uuid "$SAVED_UUID" ifname {q_if}\n'
+            + f'    nmcli --colors no --wait 25 connection up uuid "$SAVED_UUID" ifname {q_if}\n'
             + '    nmcli_rc=$?\n'
             + '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
             + '  else\n'
-            + f'    nmcli --colors no --wait 35 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID" ifname {q_if}\n'
+            + f'    nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID" ifname {q_if}\n'
             + '    nmcli_rc=$?\n'
-            + '    if [ "$nmcli_rc" -eq 0 ]; then\n'
-            + f'      act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
-            + '      [ -n "$act_uuid" ] && nmcli connection modify uuid "$act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" >/dev/null 2>&1 || true\n'
-            + '    fi\n'
             + '  fi\n'
             + 'fi\n'
             + 'if [ "$nmcli_rc" -ne 0 ]; then\n'
             + '  if [ -n "$SAVED_UUID" ]; then\n'
-            + f'    nmcli --colors no --wait 45 connection up uuid "$SAVED_UUID" ifname {q_if} || nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if}\n'
+            + f'    nmcli --colors no --wait 30 connection up uuid "$SAVED_UUID" ifname {q_if} || nmcli --colors no --wait 35 device wifi connect {q_ssid} ifname {q_if}\n'
             + '  else\n'
-            + f'    nmcli --colors no --wait 60 device wifi connect {q_ssid} ifname {q_if}\n'
+            + f'    nmcli --colors no --wait 35 device wifi connect {q_ssid} ifname {q_if}\n'
             + '  fi\n'
             + '  nmcli_rc=$?\n'
             + 'fi\n'
@@ -341,6 +360,8 @@ def build_connect_cmd(ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_
     return (
         "export LC_ALL=C TERM=dumb PAGER=\n"
         f"ifname={q_if}\n"
+        'kind=$(nmcli -g GENERAL.TYPE device show "$ifname" 2>/dev/null || true)\n'
+        'case "$kind" in wifi|802-11-wireless) ;; *) echo "Refusing Wi-Fi connect: target device ($kind) is not wireless." >&2; exit 2;; esac\n'
         f"TARGET_SSID={q_ssid}\n"
         "nmcli radio wifi on >/dev/null 2>&1 || true\n"
         f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true\n"
@@ -349,6 +370,19 @@ def build_connect_cmd(ssid: str, password: str = "", ifname: str = DEFAULT_WIFI_
         'for(k=5;k<=n;k++) s=s ":" a[k]; gsub(/\\037/, ":", b); gsub(/\\037/, ":", s); '
         'if(s==target && fq>=4900 && sg>=min_sig && sg>best_sig){ best_sig=sg; best=b; } } } END{ print best }\' || true)\n'
         + connect_body
+        + 'if [ "$nmcli_rc" -eq 0 ]; then\n'
+        + '  for _i in 1 2 3 4 5 6; do\n'
+        + f'    _st=$(nmcli -g GENERAL.STATE device show {q_if} 2>/dev/null || true)\n'
+        + f'    _ip4=$(nmcli -g IP4.ADDRESS device show {q_if} 2>/dev/null | head -n 1 || true)\n'
+        + '    case "$_st" in 100*) [ -n "$_ip4" ] && [ "$_ip4" != "--" ] && break ;; esac\n'
+        + '    sleep 0.5\n'
+        + '  done\n'
+        + f'  _act_uuid=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
+        + '  if [ -n "$_act_uuid" ]; then\n'
+        + '    nmcli connection modify uuid "$_act_uuid" 802-11-wireless.bssid "" 802-11-wireless.band "" ipv4.route-metric 600 >/dev/null 2>&1 || true\n'
+        + f'    nmcli device reapply {q_if} >/dev/null 2>&1 || true\n'
+        + '  fi\n'
+        + 'fi\n'
         + _STATE_SNIPPET
         + f'nmcli --mode tabular --colors no -t --escape yes -f IN-USE,FREQ,SIGNAL device wifi list ifname {q_if} --rescan no 2>/dev/null | awk -F: \'$1=="*"{{print "WIFI.ACTIVE_FREQ:" $2; print "WIFI.ACTIVE_SIGNAL:" $3; exit}}\' || true\n'
         + 'printf "\\nWi-Fi connection command status: %s\\n" "$nmcli_rc"\n'
@@ -364,6 +398,8 @@ def build_ipv4_cmd(ifname: str, config: IPv4Config) -> str:
         "ipv4.gateway", config.gateway,
         "ipv4.dns", ",".join(config.dns),
         "ipv4.ignore-auto-dns", "yes" if config.method == "manual" else "no",
+        "ipv4.route-metric", "600",
+        "ipv4.never-default", "no",
     ]
     mod_args = " ".join(shlex.quote(v) for v in props)
     verify = (

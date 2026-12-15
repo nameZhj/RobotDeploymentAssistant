@@ -1,13 +1,14 @@
 # @file: src/commands/wifi_nmcli_ops.py
 # @brief: Resilient nmcli shell command builders and Wi-Fi device discovery for onboard Wi-Fi control.
-# @exports: build_connect_script, build_configure_ipv4_script, discover_wifi_ifname
+# @exports: build_connect_script, build_configure_ipv4_script, discover_wifi_ifname, check_and_rollback_conflict
 
 from __future__ import annotations
 
+import ipaddress
 import shlex
-from typing import Callable, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
-from src.commands.wifi_nmcli_parser import is_forbidden_iface_name
+from src.commands.wifi_nmcli_parser import WIRED_DEFAULT_SUBNET, is_forbidden_iface_name
 
 
 def discover_wifi_ifname(shell_fn: Callable[[str, float], Tuple[int, str, str]]) -> str:
@@ -59,12 +60,49 @@ def _active_wifi_freq_snippet(ifname_quoted: str) -> str:
     )
 
 
+def check_and_rollback_conflict(
+    ifname: str,
+    acquired_ip: str,
+    wired_subnets: Sequence[ipaddress.IPv4Network],
+    shell_fn: Callable[[str, float], Tuple[int, str, str]],
+) -> Optional[Dict[str, Any]]:
+    """Verify acquired/DHCP IPv4 does not overlap wired management or active wired subnets; rollback if conflicting."""
+    raw = (acquired_ip or "").strip()
+    if not raw:
+        return None
+    try:
+        iface = ipaddress.IPv4Interface(raw if "/" in raw else f"{raw}/24")
+    except ValueError:
+        return None
+    mgmt = WIRED_DEFAULT_SUBNET
+    reason = ""
+    if iface.ip in mgmt or iface.network.overlaps(mgmt):
+        reason = f"安全保护：Wi-Fi 获取到的 IP ({raw}) 落入有线管理网段 {WIRED_DEFAULT_SUBNET}，已自动断开以防止雷达/运控中断"
+    else:
+        for wnet in wired_subnets or ():
+            if iface.ip in wnet or iface.network.overlaps(wnet):
+                reason = f"安全保护：Wi-Fi 获取到的 IP ({raw}) 与有线网段 {wnet} 冲突，已自动断开"
+                break
+    if not reason:
+        return None
+    q_if = shlex.quote(ifname)
+    rollback_cmd = (
+        f'_act=$(nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d={q_if} \'$2==d{{print $1; exit}}\')\n'
+        '[ -n "$_act" ] && nmcli connection modify uuid "$_act" connection.autoconnect no >/dev/null 2>&1 || true\n'
+        f'nmcli device disconnect {q_if} >/dev/null 2>&1 || true'
+    )
+    shell_fn(rollback_cmd, 8.0)
+    return {"ok": False, "error_code": "SUBNET_CONFLICT", "ifname": ifname, "message": reason}
+
+
 def build_connect_script(ifname: str, ssid: str, password: str) -> str:
     """Build dual-band resilient nmcli connect script: 5 GHz BSSID primary, saved-UUID reuse, 2.4 GHz fallback."""
     q_if, q_ssid = shlex.quote(ifname), shlex.quote(ssid)
     pwd_arg = f" password {shlex.quote(password)}" if password else ""
     lines = [
         "export LC_ALL=C TERM=dumb PAGER=",
+        f'kind=$(nmcli -g GENERAL.TYPE device show {q_if} 2>/dev/null || true)',
+        'case "$kind" in wifi|802-11-wireless) ;; *) echo "Refusing connect: non-Wi-Fi device ($kind)" >&2; exit 2;; esac',
         "nmcli radio wifi on >/dev/null 2>&1 || true",
         f"nmcli -t -f SSID device wifi list ifname {q_if} --rescan yes >/dev/null 2>&1 || true",
         f"TARGET_SSID={q_ssid}",
@@ -76,7 +114,6 @@ def build_connect_script(ifname: str, ssid: str, password: str) -> str:
             'if [ -n "$BEST_5G_BSSID" ]; then',
             f'  if nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID"{pwd_arg} ifname {q_if}; then',
             "    CONN_OK=1",
-            "    " + _clear_band_lock_snippet(q_if).replace("\n", "\n    "),
             "  fi",
             "fi",
             'if [ "$CONN_OK" -ne 1 ]; then',
@@ -86,6 +123,7 @@ def build_connect_script(ifname: str, ssid: str, password: str) -> str:
     else:
         lines.extend([
             _ssid_lookup_loop("TARGET_SSID", "SAVED_UUID"),
+            'if [ -n "$SAVED_UUID" ]; then nmcli connection modify uuid "$SAVED_UUID" ipv4.route-metric 600 >/dev/null 2>&1 || true; fi',
             'if [ -n "$BEST_5G_BSSID" ]; then',
             '  if [ -n "$SAVED_UUID" ]; then',
             '    nmcli connection modify uuid "$SAVED_UUID" 802-11-wireless.bssid "$BEST_5G_BSSID" >/dev/null 2>&1 || true',
@@ -94,7 +132,6 @@ def build_connect_script(ifname: str, ssid: str, password: str) -> str:
             "  else",
             f'    if nmcli --colors no --wait 25 device wifi connect {q_ssid} bssid "$BEST_5G_BSSID" ifname {q_if}; then',
             "      CONN_OK=1",
-            "      " + _clear_band_lock_snippet(q_if).replace("\n", "\n      "),
             "    fi",
             "  fi",
             "fi",
@@ -113,6 +150,8 @@ def build_connect_script(ifname: str, ssid: str, password: str) -> str:
         '  case "$st" in 100*) [ -n "$ip4" ] && [ "$ip4" != "--" ] && break ;; esac',
         "  sleep 0.5",
         "done",
+        _clear_band_lock_snippet(q_if),
+        f'if [ -n "$act_uuid" ]; then nmcli connection modify uuid "$act_uuid" ipv4.route-metric 600 >/dev/null 2>&1 || true; nmcli device reapply {q_if} >/dev/null 2>&1 || true; fi',
         f"nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}",
         _active_wifi_freq_snippet(q_if),
     ])
@@ -137,6 +176,8 @@ def build_configure_ipv4_script(
         "ipv4.gateway", shlex.quote(gw_str),
         "ipv4.dns", shlex.quote(dns_str),
         "ipv4.ignore-auto-dns", ign_dns,
+        "ipv4.route-metric", "600",
+        "ipv4.never-default", "no",
     ])
     lines = [
         "export LC_ALL=C TERM=dumb PAGER=",
@@ -165,6 +206,8 @@ def build_configure_ipv4_script(
             'if [ "$cur_method" = "auto" ]; then',
             '  case "$cur_state" in',
             '    100*)',
+            '      nmcli connection modify uuid "$uuid" ipv4.route-metric 600 >/dev/null 2>&1 || true',
+            f'      nmcli device reapply {q_if} >/dev/null 2>&1 || true',
             f'      nmcli -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show {q_if}',
             f"      {_active_wifi_freq_snippet(q_if)}",
             "      exit 0",

@@ -47,24 +47,24 @@ def _strip_redundant_top_dir(rel_path: str) -> str:
     return clean
 
 
-def get_license_status_op(robot_ip: str = "", strict_target: bool = True) -> Dict[str, Any]:
-    """Query onboard License authorization state over HTTP or target-verified SSH."""
+def get_license_status_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
+    """Query onboard License authorization state over HTTP (or Wizard SSH)."""
     clean_ip = _clean_ip(robot_ip, strict_target)
     if not clean_ip:
         return {"connected": False, "has_license": False, "license_valid": False, "msg": _NO_TARGET_MSG, "license_data": {}}
     http_res = http_lower_bridge.get_license_status(robot_ip=clean_ip)
-    if http_res.get("connected") or not _ssh_matches(clean_ip):
+    if (not allow_ssh) or http_res.get("connected") or not _ssh_matches(clean_ip):
         return http_res
     return license_service.check_remote_license_status()
 
 
-def get_machine_id_op(robot_ip: str = "", strict_target: bool = True) -> Dict[str, Any]:
-    """Read 64-char onboard hardware machine ID over HTTP or target-verified SSH."""
+def get_machine_id_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
+    """Read 64-char onboard hardware machine ID over HTTP (or Wizard SSH)."""
     clean_ip = _clean_ip(robot_ip, strict_target)
     if not clean_ip:
         return {"success": False, "machine_id": "", "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.get_machine_id(robot_ip=clean_ip)
-    if should_return_http_result(http_res) or not _ssh_matches(clean_ip):
+    if (not allow_ssh) or should_return_http_result(http_res) or not _ssh_matches(clean_ip):
         return http_res
     return deployment_core.read_machine_id()
 
@@ -90,8 +90,8 @@ def parse_and_verify_license_op(
     return {"success": True, "parsed": parsed["data"], "verification": verified}
 
 
-def deploy_license_op(content_str: str = "", file_path: str = "", robot_ip: str = "", strict_target: bool = True) -> Dict[str, Any]:
-    """Deploy verified license content to the single target robot over HTTP or target-verified SSH."""
+def deploy_license_op(content_str: str = "", file_path: str = "", robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
+    """Deploy verified license content to the single target robot over HTTP (or Wizard SSH)."""
     text = content_str
     if not text and file_path:
         text = Path(file_path).read_text(encoding="utf-8", errors="ignore")
@@ -101,7 +101,7 @@ def deploy_license_op(content_str: str = "", file_path: str = "", robot_ip: str 
     if not clean_ip:
         return {"success": False, "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.deploy_license(text, robot_ip=clean_ip)
-    if should_return_http_result(http_res) or not _ssh_matches(clean_ip):
+    if (not allow_ssh) or should_return_http_result(http_res) or not _ssh_matches(clean_ip):
         return http_res
     return license_service.deploy_license_to_robot(text)
 
@@ -153,8 +153,9 @@ def run_dance_update_stream_op(
     dest_path: str = "/secure/config_vsis",
     robot_ip: str = "",
     strict_target: bool = True,
+    allow_ssh: bool = False,
 ) -> Dict[str, Any]:
-    """Package and deploy dance update via HTTP/target-verified SSH stream, cleaning temporary archives in finally."""
+    """Package and deploy dance update via pure HTTP (:8090) stream (SSH only when allow_ssh=True)."""
     clean_target = _clean_ip(robot_ip, strict_target)
     if not clean_target:
         return {"success": False, "msg": _NO_TARGET_MSG}
@@ -173,9 +174,8 @@ def run_dance_update_stream_op(
                 http_lower_bridge.control_processes("restart", robot_ip=clean_target)
                 cb("[SUCCESS] 舞蹈动作包已通过 HTTP 部署完成！\n", False)
                 return True
-            cb(f"[WARN] HTTP 部署失败 ({http_dp.get('msg')})，检查同 IP SSH 通道...\n", True)
-            if not _ssh_matches(clean_target):
-                cb(f"[ERROR] 单机目标 [{clean_target}] HTTP 不可达且无同 IP SSH 连接！\n", True)
+            cb(f"[ERROR] HTTP 动作包部署失败 ({http_dp.get('msg')})\n", True)
+            if not allow_ssh or not _ssh_matches(clean_target):
                 return False
             cb(f"[STEP 1/2] 开始导入舞蹈动作包 [{os.path.basename(temp_zip)}] ...\n", False)
             ok_zip, msg_zip = dance_updater.deploy_zip_package(temp_zip, cb, dest_path=dest_path)
@@ -210,8 +210,9 @@ def fetch_logs_op(
     lines: int = 200,
     robot_ip: str = "",
     strict_target: bool = True,
+    allow_ssh: bool = False,
 ) -> Dict[str, Any]:
-    """Fetch onboard logs and diagnostic rules via HTTP first with target-verified SSH fallback."""
+    """Fetch onboard logs and diagnostic rules via pure HTTP :8090 (SSH only when allow_ssh=True)."""
     clean_container = str(container_name or "").strip() or "vsis_g1"
     clean_ip = _clean_ip(robot_ip, strict_target)
     if not clean_ip:
@@ -222,7 +223,7 @@ def fetch_logs_op(
         container=clean_container,
         robot_ip=clean_ip,
     )
-    if should_return_http_result(http_res) or not _ssh_matches(clean_ip):
+    if (not allow_ssh) or should_return_http_result(http_res) or not _ssh_matches(clean_ip):
         if not http_res.get("ok") and not http_res.get("raw_text"):
             http_res["raw_text"] = http_res.get("msg") or "拉取日志失败"
         return http_res
