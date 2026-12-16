@@ -9,6 +9,7 @@ import socket
 import threading
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
+import warnings
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
@@ -85,11 +86,14 @@ class NavLiveStreamWorker(QObject):
         with self._emit_lock:
             self._alive = False
         self.stop_stream()
-        for sig in (self.liveStateReceived, self.liveCloudReceived, self.streamStatusChanged, self._wakeDrain):
-            try:
-                sig.disconnect()
-            except (RuntimeError, TypeError):
-                pass
+        self.blockSignals(True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for sig in (self.liveStateReceived, self.liveCloudReceived, self.streamStatusChanged, self._wakeDrain):
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
 
     def start_stream(self, robot_ip: str) -> None:
         if not self._alive:
@@ -228,7 +232,7 @@ class NavLiveStreamWorker(QObject):
                     if not chunk:
                         break
                     buf += chunk
-            except Exception as ex:
+            except Exception:
                 if not self._is_current(gen):
                     break
                 fb = self._http.fetch_slam_live_state(ip, port=reg_port)

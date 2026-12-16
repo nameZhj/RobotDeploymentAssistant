@@ -254,6 +254,18 @@ class NetworkManager:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _classify_scan_node(has_http: bool, has_ssh: bool, robot_id: str = "") -> Tuple[str, str]:
+        """Classify scanned endpoint honestly: only HTTP-verified nodes are labeled as robots."""
+        rid = str(robot_id or "").strip()
+        if has_http and has_ssh:
+            dtype = "已部署机器人"
+        elif has_http:
+            dtype = "机器人节点"
+        else:
+            dtype = "SSH 主机"
+        return dtype, (f"Robot {rid}" if rid else "")
+
     def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35, check_ssh: bool = False) -> Optional[Dict[str, Any]]:
         """探测单个 IP 的下位机 HTTP(:8090) 真实健康接口及可选 SSH(:22) 横幅连通性。"""
         health = self.probe_robot_http(ip, port, timeout_s=max(timeout, 0.55))
@@ -263,13 +275,7 @@ class NetworkManager:
         if has_http or has_ssh:
             is_robot_default = ip in WIRED_ROBOT_CANDIDATES
             rid = str((health or {}).get("robot_id") or "").strip()
-            if has_http and has_ssh:
-                dtype = "G1 已部署节点 (:8090 + SSH)"
-            elif has_http:
-                dtype = "G1 HTTP 节点 (:8090)"
-            else:
-                dtype = "G1 裸机节点 (仅 SSH :22)"
-            hint = f"Robot {rid}" if rid else ("机器人默认IP (G1/Go2)" if is_robot_default else "")
+            dtype, hint = self._classify_scan_node(has_http, has_ssh, rid)
             return {
                 "ip": ip,
                 "port": port if has_http else 22,

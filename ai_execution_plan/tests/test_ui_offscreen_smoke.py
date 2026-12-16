@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import unittest
+import warnings
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -18,6 +19,7 @@ if UPPER_DIR not in sys.path:
 from PySide6.QtWidgets import QApplication
 from src.ui.home.ops_center_modal import OpsCenterModal
 from src.ui.home.wizard_modal import DeploymentWizardModal
+from src.ui.mapping.nav_live_poller import NavLiveStreamWorker
 
 
 class TestUiOffscreenSmoke(unittest.TestCase):
@@ -100,6 +102,15 @@ class TestUiOffscreenSmoke(unittest.TestCase):
         finally:
             ops.close()
             self._app.processEvents()
+
+    def test_nav_live_stream_worker_shutdown_emits_no_disconnect_warning(self) -> None:
+        worker = NavLiveStreamWorker()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            worker.shutdown()
+            worker.shutdown()
+        runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        self.assertEqual(runtime_warns, [])
 
 
 if __name__ == "__main__":

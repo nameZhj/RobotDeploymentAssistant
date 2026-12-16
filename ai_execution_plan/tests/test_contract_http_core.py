@@ -51,6 +51,12 @@ class TestHttpCoreContracts(unittest.TestCase):
         assert hit is not None
         self.assertTrue(hit["has_http"])
         self.assertEqual(hit["robot_id"], "T1")
+        self.assertEqual(hit["device_type"], "机器人节点")
+        self.assertEqual(hit["default_hint"], "Robot T1")
+        ssh_dtype, ssh_hint = network_manager._classify_scan_node(False, True, "")
+        self.assertEqual((ssh_dtype, ssh_hint), ("SSH 主机", ""))
+        self.assertNotIn("G1", ssh_dtype)
+        self.assertNotIn("机器人", ssh_dtype)
 
         # 1. Bare TCP listener accepting SYN without HTTP health response (simulates Clash/TUN false positive)
         silent_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
