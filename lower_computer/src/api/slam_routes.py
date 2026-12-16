@@ -267,11 +267,15 @@ def dispatch_slam_route(
         disc = ctx.discovery.discover_pcd_maps()
         allowed_roots = [ctx.cfg.maps_dir.resolve(), *(Path(d).resolve() for d in (disc.get("search_dirs") or []))]
         target = None
-        if req_p is not None and ".." not in req_p.parts and req_p.suffix.lower() == ".pcd" and req_p.is_file():
+        if req_p is not None:
             rr = req_p.resolve()
-            if any(rt == rr.parent or rt in rr.parents for rt in allowed_roots):
-                target = req_p
-        if target is None:
+            in_roots = any(rt == rr.parent or rt in rr.parents for rt in allowed_roots)
+            if ".." in req_p.parts or req_p.suffix.lower() != ".pcd" or not in_roots:
+                return 403, {"ok": False, "message": "非法地图路径，仅允许白名单目录内的 .pcd 文件"}, "application/json"
+            if not req_p.is_file():
+                return 404, {"ok": False, "message": f"未找到指定地图文件: {req_p.name}"}, "application/json"
+            target = req_p
+        else:
             discovered = disc.get("maps") or []
             cand = Path(discovered[0]["path"]) if discovered else None
             target = cand if (cand is not None and cand.is_file()) else None

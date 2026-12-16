@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.network.clock_sync_service import get_clock_sync_service
 from src.network.fleet_identity_guard import validate_unique_fleet_ips, verify_robot_identity

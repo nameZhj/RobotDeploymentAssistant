@@ -1,6 +1,6 @@
 # @file: src/algorithms/formation_generators.py
 # @brief: Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon).
-# @exports: FormationKind, generate_formation
+# @exports: Point2D, transform_points, generate_line_formation, generate_circle_formation, generate_grid_formation, generate_wedge_formation, generate_staggered_formation, generate_polygon_formation, generate_formation
 
 from __future__ import annotations
 

@@ -1,17 +1,17 @@
-# upper_computer Module Index (Auto-Generated for Hydrogen High)
+# upper_computer Module Index (AST-Verified)
 
 Format: `path | brief | exported_symbols`
 
-src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | __version__
-src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | generate_formation, assign_targets_2opt, count_path_crossings, generate_scatter_positions, PotentialFieldParams, SwarmSimulationResult, solve_swarm_potential_field, rdp_simplify, CollisionInterval, detect_timeline_collisions
-src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | FormationKind, generate_formation
+src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | -
+src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | -
+src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | Point2D, transform_points, generate_line_formation, generate_circle_formation, generate_grid_formation, generate_wedge_formation, generate_staggered_formation, generate_polygon_formation, generate_formation
 src/algorithms/potential_field_solver.py | stage potential-field collision-free swarm trajectory planner with 3-pass safety projection and RDP simplification. | PotentialFieldParams, SwarmSimulationResult, rdp_simplify, compute_segment_times, solve_swarm_potential_field
 src/algorithms/scatter_stage.py | Two-ring radial intermediate scatter formation breaking high-crossing deadlocks in swarm transitions. | CROSSING_THRESHOLD, generate_scatter_positions
 src/algorithms/spatial_hash_grid.py | O(1) spatial hash grid accelerating neighbor queries in potential-field and collision workers. | SpatialHashGrid
 src/algorithms/target_assignment.py | Greedy nearest-neighbor + 2-opt swap solver minimizing total distance and path crossings. | count_path_crossings, assign_targets_2opt
 src/algorithms/text_formation.py | Character/text glyph bitmap sampler converting any Chinese or ASCII text into evenly spaced 2D targets. | generate_text_formation
 src/algorithms/timeline_collision_worker.py | Multi-robot timeline collision detector sampling every 0.05s and outputting red warning intervals. | CollisionInterval, detect_timeline_collisions
-src/core/__init__.py | Core infrastructure exports for paths, settings, logging, event bus, and undo stack. | WorkspacePaths, get_paths, StudioSettings, get_settings, StudioEvent, StudioEventBus, get_event_bus, StudioUndoStack
+src/core/__init__.py | Core infrastructure exports for paths, settings, logging, event bus, and undo stack. | -
 src/core/crash_guard.py | Process-wide native faulthandler & Python/threading uncaught-exception capture for field diagnostics. | install_crash_guard
 src/core/diag_logger.py | Rotating structured diagnostic logger for upper-computer mapping, navigation, and HTTP control. | get_diag_log_path, set_diag_log_listener, log_diag_event
 src/core/event_bus.py | Thread-safe decoupled pub/sub event bus coordinating domain services and desktop v3 UI panels with cross-thread marshalling. | StudioEvent, StudioEventBus, get_event_bus
@@ -19,7 +19,7 @@ src/core/logger.py | Isolated logging configurator directing Studio logs strictl
 src/core/paths.py | Centralized workspace, asset, runtime, and database path resolver preventing root directory pollution. | WorkspacePaths, get_paths
 src/core/settings.py | Strongly-typed configuration loader and persistent settings manager backed by configs/app_settings.yaml. | StageDefaults, VirtualInterfaceSettings, StudioSettings, get_settings, save_settings
 src/core/undo_stack.py | Bounded multi-level Undo/Redo command stack for trajectory editing, timeline manipulation, and formation updates. | UndoCommand, CallableUndoCommand, StudioUndoStack
-src/domain/__init__.py | Domain entity exports covering scenes, tasks, tracks, trajectories, actions, timeline blocks, and PCD maps. | StageConfig, SceneEntity, TaskEntity, TrackEntity, InitPointItem, InitPointConfig, ControlPoint2D, TrajectoryGroupEntity, TrajectoryEntity, ActionEntity, TimelineBlockEntity, TimelineFragmentEntity, PcdMapEntity
+src/domain/__init__.py | Domain entity exports covering scenes, tasks, tracks, trajectories, actions, timeline blocks, and PCD maps. | -
 src/domain/action_entities.py | Domain entity for dance and humanoid action assets (LRMP 33 official dances and custom CSV/NPZ). | ActionEntity
 src/domain/map_entities.py | Domain entity for local/SLAM PCD maps, 2D occupancy grid textures, and rigid calibration transforms. | PcdMapEntity
 src/domain/scene_entities.py | Domain entities representing stage stage physical bounds, scenes, and choreography tasks. | StageConfig, SceneEntity, TaskEntity
@@ -27,7 +27,7 @@ src/domain/show_dag.py | Multi-robot DAG dependency & sync-wave helpers (UID ass
 src/domain/timeline_entities.py | Domain entities for unified timeline lane blocks (trajectory or action) and numbered quick fragments. | TimelineBlockEntity, TimelineFragmentEntity
 src/domain/track_entities.py | Domain entities for robot timeline tracks and multi-robot initialization point presets. | TRACK_COLOR_PALETTE, TrackEntity, InitPointItem, InitPointConfig
 src/domain/trajectory_entities.py | Domain entities for 2D control points, trajectory groups, and stage-compatible trajectories. | ControlPoint2D, TrajectoryGroupEntity, TrajectoryEntity
-src/math/__init__.py | Mathematical kernels for 2D/3D splines, arc-length lookup, S-curve timing, and 50 FPS sampling. | catmull_rom_point_2d, build_arc_length_table_2d, sample_spline_equal_distance_2d, compute_min_execution_time, build_smooth_profile, sample_trajectory_50fps, evaluate_trajectory_pose, PlaneLevelingTransform, estimate_floor_leveling, level_point_cloud
+src/math/__init__.py | Mathematical kernels for 2D/3D splines, arc-length lookup, S-curve timing, and 50 FPS sampling. | -
 src/math/catmull_rom_spline.py | 2D/3D Catmull-Rom spline evaluator and 2000-sample arc-length lookup table with O(log N) inversion. | ArcLengthTable, catmull_rom_point_2d, catmull_rom_derivative_2d, catmull_rom_point_3d, build_arc_length_table_2d, u_from_s, sample_spline_equal_distance_2d
 src/math/map_stage_transform.py | Single-source-of-truth bidirectional transform between ROS map frame and user-rotated/translated 2D/3D stage frame. | MapStageTransform, wrap_angle_rad, normalize_angle_deg, build_rotation_calib_matrix, compose_rotation_around_pivot, compose_translation_delta, compute_cloud_xy_center, resolve_pcd_floor_leveling, resolve_active_map_transform
 src/math/point_cloud_leveling.py | Automatic RANSAC floor-plane leveling and matching rigid 3D pose transform for tilted LiDAR SLAM clouds. | PlaneLevelingTransform, estimate_floor_leveling, level_point_cloud
@@ -35,7 +35,7 @@ src/math/rigid_transform_svd.py | 2D and 3D Kabsch SVD rigid registration solver
 src/math/s_curve_profile.py | 7-segment jerk-limited S-curve velocity profile and physical minimum duration calculator matching standard stage specs. | SmoothProfile, compute_min_execution_time, build_time_frames, build_smooth_profile
 src/math/trajectory_sampler.py | 50 FPS trajectory generator and continuous pose evaluator supporting uniform S-curve, linear, holdDirection, and endTurn. | sample_trajectory_50fps, evaluate_trajectory_pose, TrajectoryMetrics
 src/math/vec_math.py | Pure 2D angle normalization/interpolation, segment intersection, and polyline length utilities. | clamp, normalize_angle, interpolate_angle, segments_intersect, compute_polyline_length
-src/network/__init__.py | Unified network constants, local LAN inspection, fleet endpoint registry, and HTTP robot discovery exports. | DEFAULT_ROBOT_HTTP_PORT, WIRED_DEFAULT_ROBOT_IP, WIRED_MGMT_PREFIX, WIRED_MGMT_SUBNET, WIRED_PC_GATEWAY, WIRED_PC_NETMASK, WIRED_PC_STATIC_IP, WIRED_ROBOT_CANDIDATES, WIRED_SCAN_PRIORITY_IPS, get_default_http_port, is_forbidden_onboard_ifname, is_usable_wifi_lan_ip, is_wired_mgmt_ip, list_local_interfaces, detect_wifi_lan_prefixes, detect_local_wifi_lan_ip, resolve_local_ip_for_peer, inspect_wired_ethernet_status, RobotEndpoint, RobotFleetRegistry, get_fleet_registry, sync_db_path_from_fleet_map, probe_wired_wifi_hint, scan_lan_http_robots, auto_rebind_stale_robots
+src/network/__init__.py | Unified network constants, local LAN inspection, fleet endpoint registry, and HTTP robot discovery exports. | -
 src/network/clock_sync_service.py | Application-layer 4-timestamp LAN clock offset estimator using min-RTT filtering for multi-robot sync. | ClockSyncSample, ClockSyncService, get_clock_sync_service
 src/network/fleet_identity_guard.py | IPv4 duplicate-IP validator and immutable robot_uuid anti-drift verifier for multi-robot fleets. | validate_unique_fleet_ips, verify_robot_identity
 src/network/fleet_selection_store.py | Single-source-of-truth GlobalFleetSelectionStore separating global selectedRobotIds from mappingRobotId and tracking identity conflicts. | GlobalFleetSelectionStore, get_fleet_selection_store
@@ -43,7 +43,7 @@ src/network/local_lan.py | Unified PC-side network interface discovery, LAN pref
 src/network/network_constants.py | Single authoritative source for G1 wired management subnet, LAN filtering, interface guards, and HTTP ports. | WIRED_MGMT_SUBNET, WIRED_MGMT_PREFIX, WIRED_DEFAULT_ROBOT_IP, WIRED_ROBOT_CANDIDATES, WIRED_SCAN_PRIORITY_IPS, WIRED_PC_STATIC_IP, WIRED_PC_NETMASK, WIRED_PC_GATEWAY, DEFAULT_ROBOT_HTTP_PORT, VIRTUAL_IFACE_KEYWORDS, FORBIDDEN_ONBOARD_IFACE_PREFIXES, is_wired_mgmt_ip, is_usable_wifi_lan_ip, is_forbidden_onboard_ifname, get_default_http_port
 src/network/robot_discovery.py | Unified LAN HTTP :8090 robot discovery, wired-port Wi-Fi hint probing, and stale IP auto-rebind engine. | probe_wired_wifi_hint, scan_lan_http_robots, auto_rebind_stale_robots
 src/network/robot_fleet_registry.py | Unified thread-safe robot fleet/endpoint store bridging http_robot_fleet.json and Stage Studio SQLite. | RobotEndpoint, RobotFleetRegistry, get_fleet_registry, sync_db_path_from_fleet_map
-src/persistence/__init__.py | Persistence layer exports for SQLite database engine, repositories, CSV points, and stage JSON codec. | StudioDatabase, get_database, SceneTaskRepository, TrajectoryRepository, ActionRepository, MapFragmentRepository, CsvPointCodec, StudioJsonCodec
+src/persistence/__init__.py | Persistence layer exports for SQLite database engine, repositories, CSV points, and stage JSON codec. | -
 src/persistence/action_repo.py | SQLite repository managing real serial-synced actions and user-imported local motion assets. | ActionRepository
 src/persistence/csv_point_codec.py | Encoder and decoder for stage trajectoryPointData CSV strings ("t,x,y,yaw\n..."). | CsvPointCodec
 src/persistence/db_engine.py | Thread-safe SQLite database connection manager, schema bootstrapper, and transaction context. | StudioDatabase, get_database
@@ -57,7 +57,7 @@ src/persistence/seed_builtin_data.py | Bootstraps a clean 0-robot, 0-fake-action
 src/persistence/studio_json_codec.py | Compact v2 stage JSON codec with backward-compatible v1 import and fragment unpacking helpers. | StudioJsonCodec, unpack_fragment_items, _merge_action_row
 src/persistence/studio_slice_merger.py | Merges compact v2 or legacy v1 stage JSON slices into the currently active Choreography task. | merge_slice_into_current_task
 src/persistence/trajectory_repo.py | SQLite CRUD repository for TrajectoryGroupEntity and TrajectoryEntity with track numbering rules. | TrajectoryRepository
-src/protocol/__init__.py | LRMP V1.0-R3 protocol, arbitration, timeline compiler, and Wi-Fi HTTP/callback exports. | ControlAuthority, LrmpFrame, LrmpCodec, AuthorityStateMachine, TimelineLrmpCompiler, HttpTrajectoryClient, RobotHttpClient, RobotHttpResponse, HttpCallbackListener, SlamMappingClient
+src/protocol/__init__.py | LRMP V1.0-R3 protocol, arbitration, timeline compiler, and Wi-Fi HTTP/callback exports. | -
 src/protocol/authority_state_machine.py | Enforces LRMP V1.0-R3 FREE/MANUAL/CHOREO mutual exclusion and EMERGENCY preemption per robot. | AuthorityTransitionResult, AuthorityStateMachine
 src/protocol/http_callback_listener.py | Upper computer HTTP webhook listener receiving authentic lower computer task-chain and telemetry callbacks. | HttpCallbackListener
 src/protocol/http_keepalive_pool.py | Thread-safe HTTP/1.1 Keep-Alive connection pool with TCP_NODELAY eliminating 5Hz TCP handshake latency. | HttpKeepAlivePool, get_http_keepalive_pool, pooled_http_request
@@ -74,7 +74,7 @@ src/protocol/teleop_control.py | Shared G1 dual-track 5Hz teleop keymap, velocit
 src/protocol/timeline_lrmp_compiler.py | Compiles multi-track timeline blocks into LRMP V1.0-R3 PREP/PLAY/DANCE/BARRIER/STOP schedules and validates safety. | ScheduledLrmpCommand, CompiledShowPlan, PreDanceCheckReport, TimelineLrmpCompiler
 src/protocol/virtual_robot_server.py | Local virtual robot HTTP receiver simulating robot-side choreography upload verification and storage. | HttpUploadReceipt, VirtualRobotServer
 src/protocol/virtual_slam_generator.py | Virtual SLAM scan synthesizer generating realistic ASCII PCD files driven by teleop pose integration. | VirtualSlamGenerator
-src/services/__init__.py | Public exports for StudioStateService and PlaybackCoordinator. | StudioStateService, PlaybackCoordinator
+src/services/__init__.py | Public exports for StudioStateService and PlaybackCoordinator. | -
 src/services/ai_log_formatter.py | Compact AI-readable Markdown formatters and error fingerprint normalizer for GitHub log uploads. | normalize_error_fingerprint, slugify_code, format_incident_markdown, format_periodic_markdown
 src/services/ai_log_reporter.py | Fleet-aware deduplicated log collector, disconnect-silence gate, lower-computer relay, and 8h/incident GitHub uploader. | AiLogReporter, get_ai_log_reporter
 src/services/base_image_pipeline.py | Shared base Docker image upload, load, container startup, and lower_computer auto-injection pipeline. | ensure_high_speed_ssh_target, start_sftp_image_upload, run_base_image_pipeline_stream_op
@@ -105,8 +105,8 @@ src/services/studio_state_service.py | Central decoupled application state facad
 src/services/task_chain_normalizer.py | Pure task-chain sequence ordering, formatting ("A - B - C"), and lower-computer payload compiler. | ordered_track_chain, sequence_track_chain, format_track_chain_summary, active_chain_node_label, compile_track_chain_payload
 src/services/task_chain_pruner.py | Dynamic task-chain invalid action pruning with sequential compaction, receipt logging, and one-click undo snapshot restore. | normalize_block_action_id, prune_invalid_chain_actions, restore_prune_snapshot
 src/services/timeline_reorder_ops.py | Atomic batch Undo/Redo transaction helper for non-overlapping timeline chain reordering, insertion, and deletion. | commit_track_layout_change_op
-src/ui/__init__.py | UI package root for desktop v3 Stage Choreography & Swarm Control desktop shell. | __all__
-src/ui/choreography/__init__.py | Exports for Stage Choreography page, viewport, playback scrubber, timeline editor, and right libraries. | ActionLibPanel, BatchChoreoDrawer, ChoreographyPage, EditorOpbar, PreviewMapPanel, PlaybackProgressBar, StageCanvas2D, TaskEditorWidget, TimelineHeader, TimelineLaneView, TrackLibPanel, BLOCK_MIME_TYPE
+src/ui/__init__.py | UI package root for desktop v3 Stage Choreography & Swarm Control desktop shell. | -
+src/ui/choreography/__init__.py | Exports for Stage Choreography page, viewport, playback scrubber, timeline editor, and right libraries. | -
 src/ui/choreography/action_lib_panel.py | Right-Bottom Action Library listing grouped LRMP dances & custom NPZ motion bindings. | ActionLibPanel, format_action_display_name
 src/ui/choreography/action_lib_widgets.py | Draggable action row and collapsible homepage-style action group card for ActionLibPanel. | format_action_display_name, has_bound_npz, DraggableActionRow, ActionGroupCard
 src/ui/choreography/batch_choreo_drawer.py | Push drawer for batch-appending actions into all active robot task chains. | BatchChoreoDrawer
@@ -120,7 +120,7 @@ src/ui/choreography/stage_live_nav_painter.py | Renders real-time ROS robot pose
 src/ui/choreography/stage_painters.py | Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, sketches, and robots. | G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_sketches, paint_empty_stage_hint
 src/ui/choreography/stage_traj_painter.py | Enhanced 2D trajectory painter (direction chevrons, S/E markers, Robot·Step pills, highlight glow) and screen hit-testing. | build_trajectory_visual_meta, paint_trajectories_enhanced, hit_test_trajectory
 src/ui/choreography/task_editor_widget.py | stage TaskEditor container combining 38px TimelineHeader, 40px EditorOpbar, and scrollable TimelineLaneView. | TaskEditorWidget
-src/ui/choreography/timeline_block_painter.py | High-contrast QPainter renderers for task-chain flow bar, robot lanes, chained blocks, and drag-reorder cues. | RULER_H, LANE_H, compute_chain_block_width, paint_ruler, paint_track_sidebar, paint_lane_blocks, paint_empty_timeline_hint
+src/ui/choreography/timeline_block_painter.py | High-contrast QPainter renderers for task-chain flow bar, robot lanes, chained blocks, and drag-reorder cues. | RULER_H, LANE_H, paint_ruler, paint_track_sidebar, paint_lane_blocks, paint_empty_timeline_hint
 src/ui/choreography/timeline_collision_clamp.py | Collision clamps, visual rect layout, hysteresis-free insert index, and non-overlapping chain packing helpers. | CHAIN_BLOCK_GAP_PX, compute_chain_block_width, same_type_siblings, clamp_move_start, clamp_resize_duration, resolve_non_overlapping_slot, compute_track_visual_rects, compute_all_tracks_visual_rects, resolve_cross_track_dep_anchor, compute_insert_index, pack_track_chain, reorder_track_blocks, repack_all_with_dag
 src/ui/choreography/timeline_context_menus.py | Streamlined track header and task-chain node right-click context menus (sync group, wait deps, delete). | show_track_context_menu, show_block_context_menu
 src/ui/choreography/timeline_dag_ops.py | Undoable timeline DAG operations (sync-wave grouping, cross-robot dependency picker dialog, cycle-safe layout). | apply_dag_layout_safe, list_existing_sync_groups, next_sync_group_name, prune_orphan_sync_groups, set_blocks_sync_group, set_block_sync_peers, clear_blocks_sync_group, set_block_dependencies, open_sync_group_picker_dialog, open_dependency_picker_dialog, resolve_slot_dep_hint
@@ -128,12 +128,12 @@ src/ui/choreography/timeline_header.py | 38px stage task-chain top control bar w
 src/ui/choreography/timeline_lane_view.py | Interactive multi-robot timeline canvas supporting drag-reorder/swap, zero-overlap packing, resize, and Undo/Redo. | TimelineLaneView
 src/ui/choreography/track_lib_panel.py | Right-Column Trajectory Library with collapsible category groups, drag-to-timeline, and JSON import. | TrackLibPanel, BLOCK_MIME_TYPE
 src/ui/choreography/track_lib_row.py | Trajectory Library row widget with visibility checkbox, drag-drop, edit, and delete controls. | TrajectoryRowWidget
-src/ui/common/__init__.py | Shared UI infrastructure: background task runner and 500ms-delayed blocking progress dialog keeping blocking I/O safe. | BackgroundTaskRunner, BusyProgressDialog, TaskHandle, get_task_runner, run_in_background, wait_for_all_tasks
+src/ui/common/__init__.py | Shared UI infrastructure: background task runner and 500ms-delayed blocking progress dialog keeping blocking I/O safe. | -
 src/ui/common/async_task.py | Qt-friendly background runner executing blocking network/SSH/PCD work on QThreadPool with GUI-thread result delivery. | BackgroundTaskRunner, TaskHandle, get_task_runner, run_in_background, wait_for_all_tasks, reset_task_runner
 src/ui/common/busy_progress_dialog.py | Application-modal blocking progress dialog shown automatically when background robot/PCD operations exceed 500ms. | BusyProgressDialog
 src/ui/common/teleop_key_filter.py | Application-wide Qt key & focus event filter shared by global teleop, SLAM mapping, and waypoint helpers. | UnifiedTeleopKeyFilter, clear_stray_input_focus
 src/ui/common/unified_teleop_controller.py | Unified Qt 5Hz teleop controller & key filter matching homepage parallel non-blocking G1 HTTP command semantics. | UnifiedQtTeleopController, UnifiedTeleopKeyFilter, clear_stray_input_focus
-src/ui/design_system/__init__.py | Public exports for desktop v3 design system tokens, icons, QSS, and U* widget primitives. | build_ugc_v3_stylesheet, render_svg_icon, get_icon_pixmap, UButton, UIconButton, USegmented, UBadge, UHelpIcon, UInputNumber, UTimeInput, USearchInput, USelect, UPanel, UCollapsibleGroup, UTable, UEmpty, UDialog, UDrawer, UFloatBar
+src/ui/design_system/__init__.py | Public exports for desktop v3 design system tokens, icons, QSS, and U* widget primitives. | -
 src/ui/design_system/svg_icons.py | Crisp DPI-aware vector SVG icon factory eliminating blurry text/emoji icons across toolbars. | SVG_PATHS, render_svg_icon, get_icon_pixmap
 src/ui/design_system/tokens.py | Authoritative desktop v3 design tokens (ugc-v3.css) for dark surfaces, brand accents, typography, and layout sizing. | C_CANVAS, C_BASE, C_PANEL, C_CARD, C_CONTROL, C_CONTROL_HOVER, C_FLOAT, C_ACCENT, C_OK, C_WARN, C_DANGER, ROBOT_COLORS, C_TEXT_1, C_TEXT_2, C_TEXT_3, LINE, LINE_STRONG, H_HEADER, H_STATUS, W_RIGHT_LIB, W_OPBAR, W_TRACK_HEAD
 src/ui/design_system/u_buttons.py | Unified UButton, UIconButton, USegmented, UBadge, and UHelpIcon controls guaranteeing zero text truncation. | UButton, UIconButton, USegmented, UBadge, UHelpIcon
@@ -142,12 +142,12 @@ src/ui/design_system/u_inputs.py | Numeric, timecode, dropdown, and search input
 src/ui/design_system/u_message_dialog.py | Dark-themed frameless Chinese modal message, confirmation, text-input, and item-select dialogs. | UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 src/ui/design_system/u_panels.py | Structural containers UPanel, UCollapsibleGroup (.group-card), UTable, and UEmpty for desktop v3 panels. | UPanel, UCollapsibleGroup, UTable, UEmpty
 src/ui/design_system/ugc_v3_qss.py | Complete desktop QSS stylesheet eliminating colorful clutter and enforcing hairline borders. | build_ugc_v3_stylesheet
-src/ui/formation/__init__.py | Public exports for Swarm Formation Design and Potential-Field Planning page. | FormationControlDock, FormationGroupDock, FormationPlannerCanvas, FormationPlanningPage
+src/ui/formation/__init__.py | Public exports for Swarm Formation Design and Potential-Field Planning page. | -
 src/ui/formation/formation_control_dock.py | Right 310px stage controls.html-inspired formation parameter & potential-field solver control dock. | FormationControlDock
 src/ui/formation/formation_group_dock.py | Left 250px robot swarm source/target table & quick scatter dock inside FormationPlanningPage. | FormationGroupDock
 src/ui/formation/formation_planner_canvas.py | Interactive 2D swarm formation visualizer displaying sources, draggable target slots, and collision-free paths. | FormationPlannerCanvas
 src/ui/formation/formation_planning_page.py | Complete stage Page 2 Swarm Formation Design & Multi-Robot Action Planning workspace. | FormationPlanningPage
-src/ui/home/__init__.py | Public exports for the pure-Python PySide6 Home, Deployment Wizard, and Ops Center UI. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset, BlockingProgressOverlay, ToastManager, HelpBubbleIcon, load_ops_console_expanded, save_ops_console_expanded, ConsoleCopyOverlay, ExpandableConsoleStrip, HomeNavbar, SettingsLicensePopover, HomeMainWindow, FleetStateModel, MOTION_STATE_LABELS, format_motion_state_cn, FleetRobotCard, FleetTargetBanner, FixStreamModal, HomeAddRobotModal, PassiveConfirmModal, PostureControlCard, MotionDpadCard, HomeTeleopBinder, format_dance_label, DanceLibraryCard, LOG_LEVEL_COLORS, CommandLogMonitor, WIZARD_STEPS, DeploymentWizardModal, WizardStep1Connect, WizardStep1ConnectPrecheck, WizardStep2Precheck
+src/ui/home/__init__.py | Public exports for the pure-Python PySide6 Home, Deployment Wizard, and Ops Center UI. | -
 src/ui/home/command_log_monitor.py | 200-line four-color command & receipt terminal monitor with hover copy overlay and clear action. | LOG_LEVEL_COLORS, CommandLogMonitor
 src/ui/home/dance_library_card.py | Dance library panel with 200ms selection debounce, multi-robot common intersection, compatibility badges, and stale-response drop. | format_dance_label, DanceLibraryCard
 src/ui/home/fleet_robot_card.py | Individual robot card widget displaying selection state, hover remove button, status pills, identity rebind, and E-Stop reset. | MOTION_STATE_LABELS, format_motion_state_cn, FleetRobotCard
@@ -187,7 +187,7 @@ src/ui/home/wizard_step2_precheck.py | Deployment Wizard environment precheck gr
 src/ui/home/wizard_step3_image.py | Deployment Wizard Step 3 container self-heal, SFTP upload, 5-stage docker load, and Robot ID autostart. | WizardStep3Image
 src/ui/home/wizard_step4_license.py | Deployment Wizard Step 4 Machine ID fetch, .json License auto-verify & auto-deploy, and 1000ms auto-advance. | WizardStep4License
 src/ui/home/wizard_step5_ready.py | Deployment Wizard Step 5 centered completion pane with Enter Console action. | WizardStep5Ready
-src/ui/mapping/__init__.py | Public exports for PCD Map Library, Teleop SLAM Dock, live SSE worker, and NavigationMapPage. | NavigationMapPage, PcdMapLibraryDock, TeleopMappingDock, NavLiveStreamWorker
+src/ui/mapping/__init__.py | Public exports for PCD Map Library, Teleop SLAM Dock, live SSE worker, and NavigationMapPage. | -
 src/ui/mapping/map_fleet_ops_panel.py | Multi-select CAS-HMD map distribution, AB->AC self-healing map switch, and formation relocalization panel. | MapFleetOpsPanel
 src/ui/mapping/map_rotation_bar.py | Merged single-row stage map calibration toolbar (toggle + click-leave angle input/stepper + reset/save) & SE(2) preview helper. | MapRotationBar, MapRotationPreviewHelper
 src/ui/mapping/nav_live_poller.py | Persistent HTTP/1.1 SSE client with non-blocking cloud fetch, generation-guarded non-blocking stop, and UI frame coalescing. | NavLiveStreamWorker
@@ -199,7 +199,7 @@ src/ui/mapping/pcd_remote_sync.py | Wi-Fi HTTP PCD helpers: discovery, download/
 src/ui/mapping/receipt_console_widget.py | Bottom-right live CommandReceipt console with 2,000-entry ring buffer, filters, pause, collapse, and export. | ReceiptConsoleWidget
 src/ui/mapping/teleop_dock_helper.py | Thin SLAM teleop bridge delegating to UnifiedQtTeleopController, off-GUI cloud frame builder, and PCD persistence. | TeleopQtBridge, MappingKeyEventFilter, AsyncCloudFrameBuilder, persist_slam_pcd_map, record_saved_map_cas_async, bind_fleet_targets_refresh, validate_mapping_start_prereqs, build_mapping_target_entries, sync_mapping_target_combo, pick_sole_online_tid
 src/ui/mapping/teleop_mapping_dock.py | Right 296px Teleop SLAM panel sharing homepage 5Hz G1 keyboard/pad teleop, ClickFocus-safe inputs, and cancel/save actions. | TeleopMappingDock
-src/ui/modals/__init__.py | Public exports for all active choreography, track, stage, safety, calibration, and map modals. | AddTrackDialog, CoordTransformModal, CustomMapModal, DeviceOverviewModal, FragmentSaveDialog, InitPointModal, PreDanceCheckModal, StageSizeModal, SwitchTaskModal, TaskJsonViewerModal, TrajectoryDrawCanvas, TrajectoryEditorModal
+src/ui/modals/__init__.py | Public exports for all active choreography, track, stage, safety, calibration, and map modals. | -
 src/ui/modals/add_track_dialog.py | Modal dialog for adding or editing a real robot timeline track with LRMP uniqueness validation. | AddTrackDialog
 src/ui/modals/coord_transform_modal.py | 2D SVD Kabsch coordinate calibration dialog aligning stage frame with scanned PCD map frame. | CoordTransformModal
 src/ui/modals/custom_map_modal.py | Quick modal to import a local .pcd file with configurable occupancy grid slicing parameters. | CustomMapModal
@@ -213,11 +213,11 @@ src/ui/modals/task_json_viewer_modal.py | Live JSON inspector and clipboard/file
 src/ui/modals/teleop_waypoint_helper.py | Modal teleop-waypoint helper delegating WASD/QE 5Hz teleop & Space E-stop to UnifiedQtTeleopController. | TeleopWaypointPanel
 src/ui/modals/trajectory_draw_canvas.py | Interactive 2D spline & freehand sketch canvas inside TrajectoryEditorModal with per-waypoint heading arrows & handles. | TrajectoryDrawCanvas
 src/ui/modals/trajectory_editor_modal.py | Clean ROS-aligned waypoint editor dialog with per-waypoint heading control, 2D map drawing, and HTTP upload. | TrajectoryEditorModal
-src/ui/monitoring/__init__.py | Public exports for Live Show Monitor page, background show-control mixin, and live nav ops mixin. | PerformanceMonitorPage, ShowControlMixin, LiveNavOpsMixin
+src/ui/monitoring/__init__.py | Public exports for Live Show Monitor page, background show-control mixin, and live nav ops mixin. | -
 src/ui/monitoring/live_nav_ops_mixin.py | Streamlined field navigation ops (auto/manual relocalization, click-to-go toggle, and SSE telemetry sync) for PerformanceMonitorPage. | LiveNavOpsMixin
 src/ui/monitoring/performance_monitor_page.py | Streamlined single-bar Live Show Monitor & Field Operations workspace synced strictly to real robot poses. | PerformanceMonitorPage
 src/ui/monitoring/show_control_mixin.py | Streamlined 3-button show control (Start/Stop, Pause/Resume, Emergency, Health) mixed into PerformanceMonitorPage. | ShowControlMixin
-src/ui/shell/__init__.py | Exports shell navigation titlebar, statusbar, shortcut manager, and main shell window. | PAGE_DEFS, UTitlebar, UStatusBar, ShortcutManager, StudioAppShell
+src/ui/shell/__init__.py | Exports shell navigation titlebar, statusbar, shortcut manager, and main shell window. | -
 src/ui/shell/add_robot_dialog.py | Modal dialog accepting only robot IP/port, checking HTTP connectivity & onboard ID with automatic IP replacement. | suggest_next_robot_id, AddRobotDialog
 src/ui/shell/app_shell_window.py | Master main window shell with 32px UTitlebar, 4-page QStackedWidget, 28px UStatusBar, and GUI-thread event bus bridge. | StudioAppShell
 src/ui/shell/fleet_live_pose_coordinator.py | App-wide multi-robot SSE live pose coordinator streaming real robot positions to all studio maps & modals. | FleetLivePoseCoordinator
@@ -228,12 +228,12 @@ src/ui/shell/studio_fleet_bar.py | Compact 38px outer-shell robot bar synced wit
 src/ui/shell/studio_fleet_card.py | Compact 36px outer-bar robot card showing ID, IP underneath, & checkbox with click-to-toggle selection. | StudioFleetCard
 src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar
 src/ui/shell/u_titlebar.py | 32px top navigation header housing the 4 core workspace tabs and global Device/Scene/Help actions. | PAGE_DEFS, UTitlebar
-src/ui/theme/__init__.py | Theme package exporting apply_studio_theme and apply_fusion_dark_theme. | apply_studio_theme, apply_fusion_dark_theme
+src/ui/theme/__init__.py | Theme package exporting apply_studio_theme and apply_fusion_dark_theme. | -
 src/ui/theme/fusion_dark_theme.py | Compatibility theme entry forwarding to the studio dark theme engine. | apply_fusion_dark_theme
 src/ui/theme/studio_dark_theme.py | Applies complete desktop design-system QSS and dark Fusion palette to QApplication. | apply_studio_theme
-src/ui/windows/__init__.py | Window facades package exposing MainStudioWindow for main.py launcher. | MainStudioWindow
+src/ui/windows/__init__.py | Window facades package exposing MainStudioWindow for main.py launcher. | -
 src/ui/windows/main_studio_window.py | Studio entrypoint window composing the desktop shell and assembling all 4 authentic workspace pages. | MainStudioWindow
-src/viewport3d/__init__.py | Public exports for G1 29-DOF kinematics, STL/VBO cache, studio shader, live motion & 3D viewport. | DanceMotionClip, DanceMotionPlayer, G1KinematicsChain, G1StudioShader, LiveMotionController, OrbitCamera, StageViewport3D, StlGpuVboPool, StlVboCache, get_g1_kinematics, procedural_gait_angles
+src/viewport3d/__init__.py | Public exports for G1 29-DOF kinematics, STL/VBO cache, studio shader, live motion & 3D viewport. | -
 src/viewport3d/dance_motion_player.py | Loads 21-joint/29-DOF NPZ dances, 36-col G1_dance.csv mocap, and grounded g1.py walking gaits. | DanceMotionClip, DanceMotionPlayer, procedural_gait_angles
 src/viewport3d/g1_config_parser.py | URDF math primitives, joint/visual dataclasses, and AST-based g1.py init_state parser (no isaaclab dependency). | UrdfJoint, UrdfVisualLink, rpy_matrix, quat_xyzw_to_mat3, rodrigues_4x4, origin_to_mat, parse_g1_py_cfg
 src/viewport3d/g1_kinematics_chain.py | Vectorized 29-DOF URDF Forward Kinematics, joint limits, foot contact geometry, and g1.py init_state grounding. | UrdfJoint, UrdfVisualLink, G1KinematicsChain, get_g1_kinematics
@@ -244,3 +244,30 @@ src/viewport3d/robot_render_style.py | Official G1 URDF+rubber_hand materials, g
 src/viewport3d/stage_scene_layers.py | Static environment layers for StageViewport3D: calibrated PCD loading, spline trajectories, live/choreo robot collection, and nav overlay. | load_calibrated_map_cloud, draw_trajectories, draw_trajectory_3d_labels, draw_live_nav_3d, collect_viewport_robots
 src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport rendering G1 robots with VBOs, GLSL shader, ground halo rings & IDs. | StageViewport3D
 src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
+backend/__init__.py | VSISLAB 机器人助手 后端模块 | -
+backend/dance_updater.py | - | DanceUpdater
+backend/deployment_core.py | - | validate_robot_id, DeploymentCore
+backend/drivers/__init__.py | VSISLAB 机器人助手 - 驱动与下位机注入包 (backend.drivers) | -
+backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
+backend/drivers/ch341_manager.py | VSISLAB 机器人助手 - CH341 驱动管理与下位机注入服务 | CH341Manager
+backend/drivers/commands.py | VSISLAB 机器人助手 - 下位机与硬件驱动注入命令及配置常量规范库 | -
+backend/drivers/lora_link.py | Reliable CH32 LoRa LRMP byte-stream link driver (9600bps E22/CH340) | FrameType, Frame, SerialTransport, LoraLink, LinkError, OpenError, LinkStats, resolve_serial_port
+backend/drivers/templates.py | Templates and source patches for robot drivers and daemon configurations. | -
+backend/g1_wifi_parser.py | 适配 docs/g1_wifi_setup(1).py 的 G1 Wi-Fi nmcli 解析、IPv4 网段冲突校验与远端命令构建器 | IPv4Config, WifiRecord, PROBE_SCRIPT, parse_static_ipv4, validate_acquired_wifi_ipv4, split_nmcli_terse, parse_wifi_record, wifi_network_rows, parse_scan_output, parse_device_state, build_scan_cmd, build_connect_cmd, build_ipv4_cmd
+backend/g1_wifi_service.py | 无感三通道 G1 无线 Wi-Fi 配置服务（有线宽带 HTTP 192.168.123.x:8090 > LoRa 模拟串口 > 无线局域网 HTTP） | G1WifiService, g1_wifi_service
+backend/http_lower_bridge.py | Upper-computer Flask backend adapter routing all non-Wi-Fi-provisioning operations to lower computers over Wi-Fi LAN HTTP. | HttpLowerBridge, http_lower_bridge
+backend/license_service.py | - | LicenseService
+backend/log_diagnostics.py | - | LogDiagnostics
+backend/lora_wifi_tunnel.py | Dedicated LoRa wireless provisioning tunnel implementing docs/g1_wifi_setup(1).py ProxyCommand & LoRa serial Wi-Fi frames. | LORA_SSH_ALGORITHMS, LoraWifiTunnel, lora_wifi_tunnel
+backend/models/g1_29dof_rubber_hand/__init__.py | - | -
+backend/models/g1_29dof_rubber_hand/g1.py | - | UnitreeArticulationCfg, compute_action_scale, get_robot_cfg
+backend/models/g1_29dof_rubber_hand/g1_common.py | - | UnitreeArticulationCfg
+backend/models/g1_29dof_rubber_hand/g1_mode_15.py | - | -
+backend/models/g1_29dof_rubber_hand/unitree_actuators.py | - | UnitreeActuator, UnitreeActuatorCfg, UnitreeActuatorCfg_M107_15, UnitreeActuatorCfg_M107_24, UnitreeActuatorCfg_Go2HV, UnitreeActuatorCfg_N7520_14p3, UnitreeActuatorCfg_N7520_22p5, UnitreeActuatorCfg_N5010_16, UnitreeActuatorCfg_N5020_16, UnitreeActuatorCfg_W4010_25
+backend/network_manager.py | 局域网主机发现、自动回连守护与网段扫描管理 | NetworkManager, network_manager
+backend/npz_service.py | - | NPZService
+backend/preview_manager.py | - | PreviewManager
+backend/serial_dance_parser.py | - | parse_dance_map_yaml, parse_robot_blocks, parse_multi_robot_dance_map, intersect_dance_groups
+backend/serial_manager.py | USB LoRa/串口通信管理、舞蹈动作列表异步解析与指令收发队列 | parse_dance_map_yaml, merge_dance_groups, SerialManager, serial_manager
+backend/ssh_client.py | SSH 与 SFTP 机器人通信、命令流式执行与大文件进度上传管理 | SSHManager, ssh_manager
+backend/ssh_wifi_ops.py | Wizard-only soft Wi-Fi provisioning over active SSH (wired or CH32 LoRa) | ssh_probe_wifi, ssh_scan_wifi, ssh_connect_wifi, ssh_set_wifi_ipv4

@@ -1,6 +1,6 @@
 # @file: src/ui/choreography/timeline_block_painter.py
 # @brief: High-contrast QPainter renderers for task-chain flow bar, robot lanes, chained blocks, and drag-reorder cues.
-# @exports: RULER_H, LANE_H, compute_chain_block_width, paint_ruler, paint_track_sidebar, paint_lane_blocks, paint_empty_timeline_hint
+# @exports: RULER_H, LANE_H, paint_ruler, paint_track_sidebar, paint_lane_blocks, paint_empty_timeline_hint
 
 from __future__ import annotations
 

@@ -1,0 +1,135 @@
+# @file: ai_execution_plan/tests/test_core_protocols.py
+# @brief: Deterministic tests for LoraLink half-duplex protocol, CH32 HTTP parser, SSH mode switch, and IPv4 guards.
+
+from __future__ import annotations
+
+import pathlib
+import queue
+import sys
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+UPPER_DIR = str(REPO_ROOT / "upper_computer")
+if UPPER_DIR not in sys.path:
+    sys.path.insert(0, UPPER_DIR)
+
+from backend.drivers.ch32_lora_bridge import _http_response_complete, _parse_chunked_complete
+from backend.drivers.lora_link import (
+    FAST_HELLO,
+    FAST_TURNAROUND,
+    Frame,
+    FrameDecoder,
+    FrameType,
+    LoraLink,
+    cobs_decode,
+    cobs_encode,
+    crc16_ccitt_false,
+    encode_wire,
+)
+from backend.g1_wifi_parser import parse_static_ipv4
+from backend.ssh_client import SSHManager
+
+
+class _MemoryHalfPipe:
+    """In-memory byte pipe matching LoraLink's Transport interface (no mocks)."""
+
+    def __init__(self, rx_q: "queue.Queue[bytes]", tx_q: "queue.Queue[bytes]") -> None:
+        self._rx = rx_q
+        self._tx = tx_q
+        self._closed = False
+
+    def read(self, size: int, timeout: float = 0.05) -> bytes:
+        if self._closed:
+            return b""
+        try:
+            return self._rx.get(timeout=max(0.01, min(0.05, timeout)))
+        except queue.Empty:
+            return b""
+
+    def write(self, data: bytes) -> None:
+        if not self._closed:
+            self._tx.put(bytes(data))
+
+    def close(self) -> None:
+        self._closed = True
+
+
+class TestCoreProtocolsAndGuards(unittest.TestCase):
+    def test_cobs_crc_and_fragmented_resync(self) -> None:
+        self.assertEqual(crc16_ccitt_false(b"123456789"), 0x29B1)
+        raw = b"\x00hello\x00world\x00"
+        self.assertEqual(cobs_decode(cobs_encode(raw)), raw)
+
+        f1 = Frame(FrameType.DATA, session=7, seq=0, ack=0, payload=b"abc")
+        f2 = Frame(FrameType.ACK, session=7, seq=0, ack=3)
+        corrupted = bytearray(encode_wire(f1))
+        corrupted[5] ^= 0xFF
+        stream = bytes(corrupted) + encode_wire(f1) + encode_wire(f2)
+
+        errs: list[str] = []
+        dec = FrameDecoder(on_error=errs.append)
+        frames = []
+        for idx in range(0, len(stream), 3):
+            frames.extend(dec.feed(stream[idx : idx + 3]))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0].payload, b"abc")
+        self.assertEqual(frames[1].ack, 3)
+        self.assertTrue(any(e in ("crc", "cobs", "protocol") for e in errs))
+
+    def test_lora_open_ack_enforces_fast_turnaround_for_first_data(self) -> None:
+        q_pc_to_mcu: "queue.Queue[bytes]" = queue.Queue()
+        q_mcu_to_pc: "queue.Queue[bytes]" = queue.Queue()
+        transport = _MemoryHalfPipe(q_mcu_to_pc, q_pc_to_mcu)
+        now = [100.0]
+        link = LoraLink(transport, rto=0.5, max_retries=2, fast_link=True, clock=lambda: now[0])
+        try:
+            with link._condition:
+                link._establish(42)
+                link._fast_mode = True
+                link._pending = type("_P", (), {"operation": "OPEN", "done": False, "error": None, "result": None})()
+            link._handle_frame(Frame(FrameType.OPEN_ACK, session=42, payload=b"\x00"))
+            self.assertTrue(link._stream_open)
+            self.assertGreaterEqual(link._poll_not_before, 100.0 + FAST_TURNAROUND)
+            self.assertGreaterEqual(link._data_not_before, 100.0 + FAST_TURNAROUND)
+        finally:
+            link.close(send_close=False)
+
+    def test_ch32_http_chunked_and_truncation_guards(self) -> None:
+        chunked_raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"ok\"\r\n6\r\n:true}\r\n0\r\n\r\n"
+        res = _http_response_complete(chunked_raw)
+        self.assertEqual(res, (200, b'{"ok":true}'))
+        self.assertIsNone(_http_response_complete(chunked_raw[:-5]))
+        self.assertIsNone(_parse_chunked_complete(b"5\r\nabc"))
+
+        cl_raw = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
+        self.assertEqual(_http_response_complete(cl_raw), (200, b'{"ok":true}'))
+        self.assertIsNone(_http_response_complete(cl_raw[:-2]))
+
+    def test_ssh_set_credentials_preserves_lora_mode_on_switch(self) -> None:
+        mgr = SSHManager()
+        mgr._is_connected = True
+        mgr.set_credentials(
+            host="192.168.123.164",
+            port=22,
+            username="unitree",
+            password="123",
+            transport_mode="lora_serial",
+            serial_port="COM5",
+        )
+        self.assertEqual(mgr.transport_mode, "lora_serial")
+        self.assertEqual(mgr.serial_port, "COM5")
+        self.assertFalse(mgr._is_connected)
+
+    def test_parse_static_ipv4_canonicalization_and_wired_subnet_block(self) -> None:
+        cfg = parse_static_ipv4("192.168.31.50/24", gateway="192.168.31.1", dns=["192.168.31.1"])
+        self.assertEqual(cfg.address, "192.168.31.50/24")
+        self.assertEqual(cfg.gateway, "192.168.31.1")
+
+        with self.assertRaises(ValueError):
+            parse_static_ipv4("192.168.123.50/24")
+        with self.assertRaises(ValueError):
+            parse_static_ipv4("192.168.31.0/24")
+
+
+if __name__ == "__main__":
+    unittest.main()

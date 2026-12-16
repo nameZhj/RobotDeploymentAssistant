@@ -57,11 +57,13 @@ class _Runnable(QRunnable):
 
     def run(self) -> None:  # noqa: D401 - QRunnable API
         try:
-            result = self._fn()
+            ok, payload = True, self._fn()
         except Exception as ex:  # noqa: BLE001 - propagate every worker failure to the GUI thread
-            self._completed.emit(self._task_id, False, f"{ex}\n{traceback.format_exc()}")
-        else:
-            self._completed.emit(self._task_id, True, result)
+            ok, payload = False, f"{ex}\n{traceback.format_exc()}"
+        try:
+            self._completed.emit(self._task_id, ok, payload)
+        except RuntimeError:
+            pass
 
 
 class BackgroundTaskRunner(QObject):

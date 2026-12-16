@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 from src.network.fleet_selection_store import get_fleet_selection_store
 from src.protocol.receipt_bus import get_receipt_bus
