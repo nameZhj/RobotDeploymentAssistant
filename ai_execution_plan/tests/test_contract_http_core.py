@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import pathlib
+import socket
 import sys
+import threading
 import unittest
+
+from backend.network_manager import network_manager
 
 TESTS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if TESTS_DIR not in sys.path:
@@ -39,6 +44,53 @@ class TestHttpCoreContracts(unittest.TestCase):
         tc = client.get_task_chain_status("127.0.0.1", port=port)
         self.assertTrue(tc.ok, tc.message)
         self.assertIn("state", tc.data)
+
+    def test_scan_probe_rejects_tun_and_non_robot_http_and_accepts_real_robot(self) -> None:
+        hit = network_manager._check_ip_port("127.0.0.1", port=self._harness.port, timeout=0.6, check_ssh=False)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertTrue(hit["has_http"])
+        self.assertEqual(hit["robot_id"], "T1")
+
+        # 1. Bare TCP listener accepting SYN without HTTP health response (simulates Clash/TUN false positive)
+        silent_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        silent_srv.bind(("127.0.0.1", 0))
+        silent_srv.listen(4)
+        silent_port = silent_srv.getsockname()[1]
+
+        def _accept_and_hold() -> None:
+            try:
+                conn, _ = silent_srv.accept()
+                conn.close()
+            except OSError:
+                pass
+
+        t1 = threading.Thread(target=_accept_and_hold, daemon=True)
+        t1.start()
+        try:
+            self.assertIsNone(network_manager._check_ip_port("127.0.0.1", port=silent_port, timeout=0.25, check_ssh=False))
+        finally:
+            silent_srv.close()
+
+        # 2. Non-robot HTTP 200 JSON service must also be rejected
+        class _DummyHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+            def do_GET(self) -> None:
+                body = b'{"hello":"world"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        httpd = HTTPServer(("127.0.0.1", 0), _DummyHandler)
+        t2 = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t2.start()
+        try:
+            self.assertIsNone(network_manager._check_ip_port("127.0.0.1", port=httpd.server_address[1], timeout=0.4, check_ssh=False))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

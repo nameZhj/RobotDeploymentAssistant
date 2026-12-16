@@ -43,11 +43,20 @@ class WizardStep2Precheck(QWidget):
     prevRequested = Signal()
     nextRequested = Signal()
     advanceToStepRequested = Signal(int, bool)
+    precheckCompleted = Signal(bool)
 
-    def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, embedded: bool = False, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        toast_mgr: Optional[Any] = None,
+        target_ip_getter: Optional[Callable[[], str]] = None,
+        embedded: bool = False,
+        allow_auto_advance: Optional[bool] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
         self._embedded = embedded
+        self._allow_auto_advance = (not embedded) if allow_auto_advance is None else bool(allow_auto_advance)
         self._precheck_gen = 0
         self._fix_modal: Optional[FixStreamModal] = None
         self._emitter = QtTaskStreamEmitter(self)
@@ -61,7 +70,7 @@ class WizardStep2Precheck(QWidget):
         hdr = QHBoxLayout()
         title = QLabel("环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
         self.btn_recheck = QPushButton("重新检测", card); self.btn_recheck.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_recheck.clicked.connect(lambda: self.run_precheck(True))
+        self.btn_recheck.clicked.connect(lambda: self.run_precheck(self._allow_auto_advance))
         hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_recheck)
         cl.addLayout(hdr)
 
@@ -89,7 +98,7 @@ class WizardStep2Precheck(QWidget):
     def show_lora_only_hint(self, lora_port: str = "") -> None:
         self._precheck_gen += 1; _clear_grid(self._grid)
         port_s = f" ({lora_port})" if lora_port else ""
-        lbl = QLabel(f"当前仅通过物理 LoRa 串口{port_s} 检测到机器人，LoRa 通道仅用于「运维中心 -> 网络管理」配网。\n请插入有线网线或先配置 Wi-Fi 后重新探测，即可继续部署与环境预检。", self._grid_host)
+        lbl = QLabel(f"当前为 LoRa 串口连接{port_s}，请先在第一步配置 Wi-Fi 或接入网线后再执行预检。", self._grid_host)
         lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
@@ -97,7 +106,7 @@ class WizardStep2Precheck(QWidget):
     def reset_idle_hint(self) -> None:
         self._precheck_gen += 1
         _clear_grid(self._grid)
-        hint = "连接机器人后将自动执行环境预检" if self._embedded else "正在检测环境指标..."
+        hint = "进入本页后自动检测，或点击「重新检测」" if self._embedded else "正在检测环境指标..."
         lbl = QLabel(hint, self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
@@ -143,6 +152,7 @@ class WizardStep2Precheck(QWidget):
         _clear_grid(self._grid)
         lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
+        self.precheckCompleted.emit(False)
 
     def render_precheck_result(self, res: Any, net_connected: bool, auto_advance: bool = False) -> None:
         if self._closing:
@@ -160,12 +170,16 @@ class WizardStep2Precheck(QWidget):
             card = self._build_item_card(key, item)
             self._grid.addWidget(card, col_idx // 2, col_idx % 2)
             col_idx += 1
-        if data.get("all_passed"):
-            if auto_advance:
+        passed = bool(data.get("all_passed"))
+        if passed:
+            if auto_advance and self._allow_auto_advance:
                 self._toast("运行环境预检通过，自动进入镜像与自启配置...", "success")
                 QTimer.singleShot(800, lambda: (None if self._closing else self.advanceToStepRequested.emit(2, True)))
+            else:
+                self._toast("运行环境预检通过", "success")
         else:
             self._toast("检测到部分环境指标异常，请处理后继续", "warning")
+        self.precheckCompleted.emit(passed)
 
     def _build_item_card(self, key: str, item: Dict[str, Any]) -> QFrame:
         box = QFrame(self._grid_host)
@@ -216,7 +230,7 @@ class WizardStep2Precheck(QWidget):
         if self._closing or tid != self._active_task_id:
             return
         self._active_task_id = None
-        self.run_precheck(auto_advance=bool(ok))
+        self.run_precheck(auto_advance=bool(ok and self._allow_auto_advance))
 
     def cleanup(self) -> None:
         self._closing = True

@@ -100,9 +100,7 @@ class OpsTabLicense(QWidget):
 
         # Card 2: Dropzone & manual Deploy button
         c2 = QFrame(self); c2.setProperty("homeCard", True); l2 = QVBoxLayout(c2); l2.setContentsMargins(16, 12, 16, 12); l2.setSpacing(8)
-        h2 = QHBoxLayout(); h2.addWidget(self._title("导入 License", c2)); h2.addStretch(1)
-        b2 = QLabel("license.json", c2); b2.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 10px; padding: 2px 8px; font-size: 11px;")
-        h2.addWidget(b2); l2.addLayout(h2)
+        l2.addWidget(self._title("导入 License", c2))
         self.drop_zone = _OpsLicenseDropZone(c2)
         if embedded:
             self.drop_zone.setMinimumHeight(76)

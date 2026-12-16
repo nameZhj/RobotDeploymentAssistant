@@ -22,8 +22,8 @@ from src.ui.home.wizard_step4_license import WizardStep4License
 from src.ui.home.wizard_step5_ready import WizardStep5Ready
 
 WIZARD_STEPS: Tuple[Tuple[int, str], ...] = (
-    (1, "连接与环境预检"),
-    (2, "镜像与自启配置"),
+    (1, "连接与配网"),
+    (2, "预检与镜像"),
     (3, "机器码与License"),
     (4, "部署就绪"),
 )
@@ -93,7 +93,7 @@ class DeploymentWizardModal(QDialog):
             btn = QPushButton(f"{num}  {label}", self)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, s=num: self.go_to_step(s, s in (2, 3)))
+            btn.clicked.connect(lambda _=False, s=num: self.go_to_step(s, s in (2, 3, 4)))
             self._step_buttons.append((num, btn))
             steps_row.addWidget(btn, 1)
         root.addLayout(steps_row)
@@ -106,7 +106,7 @@ class DeploymentWizardModal(QDialog):
         )
         self.step3_page = WizardStep3Image(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
         self.step4_page = WizardStep4License(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
-        self.step5_page = WizardStep5Ready(parent=self.stack)
+        self.step5_page = WizardStep5Ready(toast_mgr=toast_mgr, target_ip_getter=self.current_target_host, parent=self.stack)
         self._step_pages: Dict[int, QWidget] = {
             1: self.step1_page,
             2: self.step3_page,
@@ -129,6 +129,7 @@ class DeploymentWizardModal(QDialog):
         self.step4_page.advanceToStepRequested.connect(self.go_to_step)
         self.step4_page.licenseDeployed.connect(self.licenseDeployed.emit)
         self.step5_page.prevRequested.connect(self.prev_step)
+        self.step5_page.goToStepRequested.connect(self.go_to_step)
         self.step5_page.enterConsoleRequested.connect(self._on_enter_console)
 
         self._update_step_styles()

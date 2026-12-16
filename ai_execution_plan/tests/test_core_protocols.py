@@ -15,7 +15,6 @@ if UPPER_DIR not in sys.path:
 
 from backend.drivers.ch32_lora_bridge import _http_response_complete, _parse_chunked_complete
 from backend.drivers.lora_link import (
-    FAST_HELLO,
     FAST_TURNAROUND,
     Frame,
     FrameDecoder,
@@ -27,7 +26,9 @@ from backend.drivers.lora_link import (
     encode_wire,
 )
 from backend.g1_wifi_parser import parse_static_ipv4
+from backend.network_manager import NetworkManager
 from backend.ssh_client import SSHManager
+from src.services.deployment_ready_check import evaluate_deployment_readiness
 
 
 class _MemoryHalfPipe:
@@ -129,6 +130,38 @@ class TestCoreProtocolsAndGuards(unittest.TestCase):
             parse_static_ipv4("192.168.123.50/24")
         with self.assertRaises(ValueError):
             parse_static_ipv4("192.168.31.0/24")
+
+    def test_win_subprocess_handles_non_gbk_bytes_without_readerthread_crash(self) -> None:
+        self.assertEqual(NetworkManager._decode_win_output("请求管理员权限".encode("utf-8")), "请求管理员权限")
+        self.assertEqual(NetworkManager._decode_win_output("请求管理员权限".encode("gbk")), "请求管理员权限")
+        rc, out, _ = NetworkManager._run_win_cmd(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok:\\x87\\xff\\n')"],
+            timeout_s=5.0,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("ok:", out)
+
+    def test_evaluate_deployment_readiness_strict_gates(self) -> None:
+        r0 = evaluate_deployment_readiness({"host": "", "http_online": False})
+        self.assertFalse(r0["ready"])
+        self.assertEqual((r0["passed_count"], r0["first_fix_step"]), (0, 1))
+
+        base = {"host": "192.168.31.10", "http_online": True, "is_container_running": True, "robot_id": "A", "autostart_configured": False, "has_license": True, "license_valid": True, "is_ctrl_running": True}
+        r1 = evaluate_deployment_readiness(base)
+        self.assertFalse(r1["ready"])
+        self.assertEqual((r1["passed_count"], r1["first_fix_step"]), (4, 2))
+
+        r2 = evaluate_deployment_readiness({**base, "autostart_configured": True, "license_valid": False})
+        self.assertFalse(r2["ready"])
+        self.assertEqual((r2["passed_count"], r2["first_fix_step"]), (4, 3))
+
+        r3 = evaluate_deployment_readiness({**base, "autostart_configured": True, "is_ctrl_running": False})
+        self.assertFalse(r3["ready"])
+        self.assertEqual(r3["first_fix_step"], 3)
+
+        r_ok = evaluate_deployment_readiness({**base, "autostart_configured": True})
+        self.assertTrue(r_ok["ready"])
+        self.assertEqual((r_ok["passed_count"], r_ok["first_fix_step"]), (5, 0))
 
 
 if __name__ == "__main__":

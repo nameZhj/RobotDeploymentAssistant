@@ -4,13 +4,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
 from backend.ssh_client import ssh_manager
 from src.services.base_image_pipeline import run_base_image_pipeline_stream_op, start_sftp_image_upload
@@ -23,52 +20,22 @@ from src.services.home_task_stream import QtTaskStreamEmitter
 from src.services.studio_launcher import notify_studio_fleet_updated
 from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import copy_text_to_clipboard, validate_robot_id
-
-_DEFAULT_REMOTE_TAR = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
-_ROBOT_ID_CHIPS = ("A", "B", "C", "D", "R1", "G1_02")
-_LOAD_STAGES = (("[STEP 1/", 12.0, "正在检查板载镜像压缩包..."), ("[STEP 2/", 30.0, "正在解压镜像归档 (预计 30~60 秒)..."), ("[STEP 3/", 55.0, "正在向 Docker 加载镜像层..."), ("固化启动容器", 75.0, "正在启动容器 vsis_g1 并同步配置..."), ("[5/6]", 90.0, "正在自动部署下位机 :8090 与桥接..."))
-
-
-def _btn(text: str, parent: QWidget, variant: str = "", on_click: Optional[Callable[[], Any]] = None) -> QPushButton:
-    b = QPushButton(text, parent); b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    if variant: b.setProperty("homeBtn", variant)
-    if on_click is not None: b.clicked.connect(on_click)
-    return b
-
-
-def _lbl(text: str, parent: QWidget, css: str = "color: #9ca3af; font-size: 11px;") -> QLabel:
-    w = QLabel(text, parent); w.setStyleSheet(css); return w
-
-
-def _card(parent: QWidget, title: str, badge_text: str, badge_css: str) -> Tuple[QFrame, QVBoxLayout, QLabel]:
-    f = QFrame(parent); f.setProperty("homeCard", True); vl = QVBoxLayout(f); vl.setContentsMargins(14, 12, 14, 12); vl.setSpacing(8)
-    hdr = QHBoxLayout(); hdr.addWidget(_lbl(title, f, "font-size: 13px; font-weight: 700; color: #f9fafb;")); hdr.addStretch(1)
-    badge = _lbl(badge_text, f, badge_css); hdr.addWidget(badge); vl.addLayout(hdr)
-    return f, vl, badge
-
-
-def _progress_box(parent: QWidget, init_text: str, pct_color: str) -> Tuple[QFrame, QLabel, QLabel, QProgressBar]:
-    wrap = QFrame(parent); wrap.hide()
-    wrap.setStyleSheet("background: rgba(15,23,42,160); border: 1px solid #334155; border-radius: 6px;")
-    vl = QVBoxLayout(wrap); vl.setContentsMargins(10, 8, 10, 8); vl.setSpacing(4)
-    top = QHBoxLayout()
-    lbl = _lbl(init_text, wrap, "color: #cbd5e1; font-size: 11px;")
-    pct = _lbl("0%", wrap, f"color: {pct_color}; font-weight: 700; font-size: 11px;")
-    top.addWidget(lbl); top.addStretch(1); top.addWidget(pct)
-    bar = QProgressBar(wrap); bar.setRange(0, 100); bar.setTextVisible(False); bar.setFixedHeight(6)
-    vl.addLayout(top); vl.addWidget(bar)
-    return wrap, lbl, pct, bar
+from src.ui.home.wizard_step2_precheck import WizardStep2Precheck
+from src.ui.home.wizard_step3_widgets import (
+    DEFAULT_REMOTE_TAR as _DEFAULT_REMOTE_TAR, LOAD_STAGES as _LOAD_STAGES, ROBOT_ID_CHIPS as _ROBOT_ID_CHIPS,
+    mk_progress_box as _progress_box, mk_wiz_btn as _btn, mk_wiz_card as _card, mk_wiz_lbl as _lbl,
+)
 
 
 class WizardStep3Image(QWidget):
-    """Step 3 pane mirroring #wizard-step-3 image load and Robot ID autostart."""
+    """Step 2 pane mirroring #wizard-step-3 image load, Robot ID autostart, and embedded environment precheck."""
 
     prevRequested, nextRequested, statusChanged = Signal(), Signal(), Signal()
 
     def __init__(self, toast_mgr: Optional[Any] = None, target_ip_getter: Optional[Callable[[], str]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._toast_mgr, self._target_ip_getter, self._closing = toast_mgr, target_ip_getter, False
-        self._selected_local_path, self._active_load_task = "", None
+        self._toast_mgr, self._target_ip_getter, self.__closing = toast_mgr, target_ip_getter, False
+        self._selected_local_path, self._active_load_task, self._pending_step3_after_precheck = "", None, False
         self._upload_poll_inflight, self._load_triggered_on_done, self._load_pct = False, False, 0.0
 
         self._emitter = QtTaskStreamEmitter(self)
@@ -130,7 +97,22 @@ class WizardStep3Image(QWidget):
             chip = _btn(val, cb, on_click=lambda _c=False, v=val: self.robot_id_input.setText(v))
             chip.setStyleSheet("padding: 3px 9px; font-size: 11px; border-radius: 10px;")
             self._id_chips.append(chip); cr.addWidget(chip)
-        cr.addStretch(1); lb.addLayout(cr); col.addWidget(cb); col.addStretch(1); scroll.setWidget(host); return scroll
+        cr.addStretch(1); lb.addLayout(cr); col.addWidget(cb)
+        self.precheck_panel = WizardStep2Precheck(self._toast_mgr, self._target_ip_getter, embedded=True, allow_auto_advance=False, parent=host)
+        self.precheck_panel.precheckCompleted.connect(self._on_precheck_completed)
+        self.precheck_panel.setMinimumHeight(210); col.addWidget(self.precheck_panel, 1)
+        scroll.setWidget(host); return scroll
+
+    @property
+    def _closing(self) -> bool:
+        return self.__closing
+
+    @_closing.setter
+    def _closing(self, value: bool) -> None:
+        flag = bool(value)
+        self.__closing = flag
+        if hasattr(self, "precheck_panel"):
+            self.precheck_panel._closing = flag
 
     def _build_console_panel(self) -> QFrame:
         box = QFrame(self); box.setProperty("homeCard", True); box.setFixedWidth(320)
@@ -149,10 +131,24 @@ class WizardStep3Image(QWidget):
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
     def _append_log(self, text: str) -> None:
         if not self._closing: self.console.appendPlainText(text)
-    def on_enter(self, auto_trigger: bool = True) -> None: self.auto_check_step3()
+    def on_enter(self, auto_trigger: bool = True) -> None:
+        if not auto_trigger:
+            return
+        if ssh_manager.is_connected() and not ssh_manager.is_high_speed:
+            self._pending_step3_after_precheck = False
+            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "当前为 LoRa 串口连接，禁止上传镜像；请先配置 Wi-Fi 或接入网线。")
+            self.btn_start_upload.setEnabled(False); self.precheck_panel.show_lora_only_hint(); return
+        self._pending_step3_after_precheck = True
+        self.btn_start_upload.setEnabled(bool(self._selected_local_path))
+        self._set_banner("#38bdf8", "rgba(56,189,248,25)", "#bae6fd", "正在执行环境预检，完成后自动检查镜像与容器状态...")
+        self.precheck_panel.run_precheck(auto_advance=False, robot_ip=self._target_ip())
+    def _on_precheck_completed(self, _passed: bool) -> None:
+        if not self._closing and self._pending_step3_after_precheck:
+            self._pending_step3_after_precheck = False; self.auto_check_step3()
     def stop_timers(self) -> None: self._upload_timer.stop(); self._load_ticker.stop()
     def cleanup(self) -> None:
         was_up = self._upload_timer.isActive(); self._closing = True; self.stop_timers()
+        self.precheck_panel.cleanup()
         if was_up: run_in_background(cancel_upload_op)
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 

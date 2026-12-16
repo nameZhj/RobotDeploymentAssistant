@@ -8,22 +8,12 @@ import html
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit,
-    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget
 
 from backend.ssh_client import ssh_manager
 from src.services.home_conn_ops import connect_wizard_ssh_op, probe_wizard_ch340_op
 from src.services.home_wifi_ops import auto_connect_op, configure_nic_static_op, list_interfaces_op, restore_nic_dhcp_op, scan_multi_subnet_op
 from src.ui.common.async_task import run_in_background
-
-
-def _clear_layout(lay: QLayout) -> None:
-    while lay.count() > 0:
-        item = lay.takeAt(0)
-        if (w := item.widget()) is not None:
-            w.setParent(None); w.deleteLater()
 
 
 def _mk_btn(parent: QWidget, text: str, slot: Any, tip: str = "", home_btn: str = "", css: str = "", min_h: int = 0) -> QPushButton:
@@ -59,8 +49,7 @@ class WizardStep1Connect(QWidget):
 
         left = QFrame(self); left.setProperty("homeCard", True); left.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         ll = QVBoxLayout(left); ll.setContentsMargins(16, 14, 16, 14); ll.setSpacing(8)
-        lh = QHBoxLayout(); lh.addWidget(QLabel("SSH 连接", left)); lh.addStretch(1)
-        b_seg = QLabel("有线 / Wi-Fi / LoRa", left); b_seg.setProperty("homeBadge", True); lh.addWidget(b_seg); ll.addLayout(lh)
+        ll.addWidget(QLabel("SSH 连接", left))
 
         ll.addWidget(QLabel("机器人 IP", left))
         self.host_input = _mk_edit(left, "192.168.123.164"); ll.addWidget(self.host_input)
@@ -92,9 +81,7 @@ class WizardStep1Connect(QWidget):
 
         right = QFrame(self); right.setProperty("homeCard", True); right.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         rl = QVBoxLayout(right); rl.setContentsMargins(16, 14, 16, 14); rl.setSpacing(8)
-        rh = QHBoxLayout(); rh.addWidget(QLabel("本机网卡", right)); rh.addStretch(1)
-        b_gd = QLabel("已就绪", right); b_gd.setStyleSheet("background: rgba(16,185,129,51); color: #10b981; border-radius: 10px; padding: 2px 8px; font-size: 12px;")
-        rh.addWidget(b_gd); rl.addLayout(rh)
+        rl.addWidget(QLabel("本机网卡", right))
 
         nic_box = QFrame(right); nic_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         nic_box.setStyleSheet("QFrame { background: rgba(15,23,42,140); border: 1px solid rgba(56,189,248,51); border-radius: 8px; }")
@@ -122,16 +109,17 @@ class WizardStep1Connect(QWidget):
         nb.addWidget(self._btn_static, 1); nb.addWidget(self._btn_auto, 1); nl.addLayout(nb); rl.addWidget(nic_box)
 
         sh = QHBoxLayout(); sh.addWidget(QLabel("设备扫描", right)); sh.addStretch(1)
+        self._lbl_scan_status = QLabel("未扫描", right); self._lbl_scan_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
         self._btn_scan = _mk_btn(right, "扫描", self.run_network_scan, home_btn="primary", css="padding: 4px 12px; font-size: 12px;", min_h=28)
-        sh.addWidget(self._btn_scan); rl.addLayout(sh)
+        sh.addWidget(self._lbl_scan_status); sh.addWidget(self._btn_scan); rl.addLayout(sh)
 
-        scroll = QScrollArea(right); scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(78 if embedded else 96); scroll.setMaximumHeight(112 if embedded else 135)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        self._scan_host = QWidget(scroll)
-        self._scan_lay = QVBoxLayout(self._scan_host); self._scan_lay.setContentsMargins(0, 0, 0, 0); self._scan_lay.setSpacing(6)
-        self._scan_lay.addWidget(QLabel("点击扫描同网段设备", self._scan_host))
-        scroll.setWidget(self._scan_host); rl.addWidget(scroll, 1)
+        sr = QHBoxLayout(); sr.setSpacing(8)
+        self.scan_combo = QComboBox(right); self.scan_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.scan_combo.setMinimumHeight(34)
+        self.scan_combo.addItem("点击「扫描」发现同网段设备", "")
+        self.scan_combo.currentIndexChanged.connect(lambda: self._btn_scan_connect.setEnabled(bool(self.scan_combo.currentData())))
+        self._btn_scan_connect = _mk_btn(right, "SSH 连接", self.connect_selected_scan_device, home_btn="primary", css="padding: 5px 14px; font-size: 12px;", min_h=34)
+        self._btn_scan_connect.setEnabled(False)
+        sr.addWidget(self.scan_combo, 1); sr.addWidget(self._btn_scan_connect, 0); rl.addLayout(sr); rl.addStretch(1)
         root.addWidget(left, 1); root.addWidget(right, 1)
 
     def _toast(self, msg: str, kind: str = "info") -> None:
@@ -186,7 +174,7 @@ class WizardStep1Connect(QWidget):
         ok = bool(r.get("success"))
         if ok:
             self.targetConnected.emit(str(r.get("host") or host), int(r.get("port") or 22))
-        self._toast(r.get("msg") or ("SSH 连接成功，正在自动执行环境预检..." if ok else "SSH 连接失败"), "success" if ok else "error")
+        self._toast(r.get("msg") or ("SSH 连接成功，可配置 Wi-Fi 或进入下一步" if ok else "SSH 连接失败"), "success" if ok else "error")
         self.statusChanged.emit()
 
     def refresh_interfaces(self) -> None:
@@ -264,34 +252,45 @@ class WizardStep1Connect(QWidget):
             if res.get("ssh_connected"):
                 self.port_spin.setValue(int(res.get("port") or 22))
             self.targetConnected.emit(tip, int(res.get("port") or (22 if res.get("ssh_connected") else 8090)))
-            self._toast(res.get("msg") or "成功连接至机器人，正在自动执行环境预检...", "success"); self.statusChanged.emit()
+            self._toast(res.get("msg") or "连接成功，可配置 Wi-Fi 或进入下一步", "success"); self.statusChanged.emit()
         else:
             msg = str(res.get("msg") or "") if isinstance(res, dict) else ""
             self._toast(msg or "未能探测到在线机器人，请检查网线或改用 LoRa 串口无线连接", "error" if ("管理员" in msg or "权限" in msg) else "warning")
 
+    def _set_scan_combo(self, items: List[tuple], status: str, color: str, enabled: bool) -> None:
+        self._lbl_scan_status.setText(status); self._lbl_scan_status.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self._btn_scan_connect.setEnabled(enabled)
+        self.scan_combo.blockSignals(True); self.scan_combo.clear()
+        for label, data in items:
+            self.scan_combo.addItem(label, data)
+        if items:
+            self.scan_combo.setCurrentIndex(0)
+        self.scan_combo.blockSignals(False)
+
     def run_network_scan(self) -> None:
-        _clear_layout(self._scan_lay); lbl = QLabel("正在扫描当前局域网 SSH(:22) 与服务(:8090) ...", self._scan_host); lbl.setStyleSheet("color: #00f0ff; font-size: 12px;")
-        self._scan_lay.addWidget(lbl)
-        ips = [self.host_input.text().strip()] + [str(n.get("ip") or "") for n in self._cached_nics]
+        self._set_scan_combo([("正在扫描同网段设备...", "")], "扫描中...", "#00f0ff", False)
+        ips = [self.host_input.text().strip()] + [str(n.get("ip") or "") for n in self._cached_nics if n.get("is_up")]
         run_in_background(lambda: scan_multi_subnet_op(ips, include_ssh=True), busy_widgets=[self._btn_scan], on_done=lambda r: self.render_scan_results((r or {}).get("devices") if isinstance(r, dict) else []), on_error=lambda e: self.render_scan_results(None, error_msg=f"扫描失败: {e}"))
 
     def render_scan_results(self, devices: Optional[List[Dict[str, Any]]], error_msg: str = "") -> None:
         if self._closing: return
-        _clear_layout(self._scan_lay)
         if error_msg or not devices:
-            txt = error_msg or "未发现活跃设备。请确认网线已连接、电脑网卡已配置为 192.168.123.x 网段且机器人已开机。"
-            lbl = QLabel(txt, self._scan_host); lbl.setWordWrap(True)
-            lbl.setStyleSheet(f"color: {'#f87171' if error_msg else '#fbbf24'}; font-size: 12px;")
-            return self._scan_lay.addWidget(lbl)
-        for dev in devices:
-            ip, port = str(dev.get("ip") or ""), int(dev.get("port") or 8090)
-            row = QFrame(self._scan_host); row.setProperty("homeCard", True); rl = QHBoxLayout(row); rl.setContentsMargins(10, 8, 10, 8)
-            info = QVBoxLayout(); info.setSpacing(2)
-            t = QLabel(f"{ip}:{port}", row); t.setStyleSheet("font-family: Consolas, monospace; font-weight: 700; color: #ffffff;")
-            d = QLabel(f"{dev.get('device_type', '')} - {dev.get('default_hint', '')}", row); d.setStyleSheet("font-size: 11px; color: #9ca3af;")
-            info.addWidget(t); info.addWidget(d); rl.addLayout(info, 1)
-            rl.addWidget(_mk_btn(row, "SSH 连接", lambda _=False, h=ip: (self.host_input.setText(h), self.port_spin.setValue(22), self.connect_manual()), home_btn="primary", css="padding: 4px 10px; font-size: 12px;"))
-            self._scan_lay.addWidget(row)
+            self._set_scan_combo([(error_msg or "未发现活跃设备", "")], "扫描失败" if error_msg else "未发现设备", "#f87171" if error_msg else "#fbbf24", False)
+            return self._toast(error_msg or "未发现活跃设备，请检查网线或网段", "error" if error_msg else "warning")
+        items = []
+        for d in devices:
+            ip, port = str(d.get("ip") or ""), int(d.get("port") or 8090)
+            parts = [f"{ip}:{port}"]
+            for val in (str(d.get("default_hint") or "").strip(), str(d.get("device_type") or "").strip()):
+                if val and val not in parts:
+                    parts.append(val)
+            items.append((" · ".join(parts), ip))
+        self._set_scan_combo(items, f"发现 {len(devices)} 台", "#34d399", bool(items[0][1]))
+
+    def connect_selected_scan_device(self) -> None:
+        if not (ip := str(self.scan_combo.currentData() or "").strip()):
+            return self._toast("请先扫描并选择目标设备", "warning")
+        self.host_input.setText(ip); self.port_spin.setValue(22); self.connect_manual()
 
     def cleanup(self) -> None:
         self._closing = True

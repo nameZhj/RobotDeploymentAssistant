@@ -14,6 +14,7 @@ from src.network.network_constants import (
     WIRED_MGMT_PREFIX,
     WIRED_PC_GATEWAY,
     WIRED_PC_STATIC_IP,
+    is_usable_wifi_lan_ip,
     is_wired_mgmt_ip,
 )
 from src.services.studio_launcher import notify_studio_fleet_updated
@@ -107,11 +108,11 @@ def scan_network_op(subnet: str = WIRED_MGMT_PREFIX, include_ssh: bool = False) 
 
 
 def scan_multi_subnet_op(extra_ips: Optional[list] = None, include_ssh: bool = True) -> Dict[str, Any]:
-    """Scan 192.168.123.x plus active local LAN /24 prefixes and merge deduplicated robot nodes."""
+    """Scan 192.168.123.x plus valid non-virtual LAN /24 prefixes and merge deduplicated robot nodes."""
     prefixes = [WIRED_MGMT_PREFIX]
     for raw_ip in (extra_ips or []):
         ip_s = str(raw_ip or "").strip()
-        if ip_s.count(".") == 3 and not ip_s.startswith(("127.", "169.254.")):
+        if ip_s.count(".") == 3 and (is_wired_mgmt_ip(ip_s) or is_usable_wifi_lan_ip(ip_s)):
             pref = ip_s.rsplit(".", 1)[0] + "."
             if pref not in prefixes:
                 prefixes.append(pref)

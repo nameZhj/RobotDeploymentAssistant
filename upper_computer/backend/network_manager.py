@@ -2,6 +2,7 @@
 # @brief: 局域网主机发现、自动回连守护与网段扫描管理
 # @exports: NetworkManager, network_manager
 
+import json
 import sys
 import socket
 import subprocess
@@ -9,7 +10,7 @@ import threading
 import concurrent.futures
 import time
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 from src.network.local_lan import list_local_interfaces
 from src.network.network_constants import (
@@ -49,6 +50,25 @@ class NetworkManager:
         """获取 Windows 本地网卡列表与当前 IP"""
         return list_local_interfaces()
 
+    @staticmethod
+    def _decode_win_output(raw: bytes) -> str:
+        """安全解码 Windows 命令行字节输出（兼容 UTF-8 与 GBK，绝不抛出 UnicodeDecodeError）。"""
+        if not raw:
+            return ""
+        for enc in ("utf-8", "gbk"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                pass
+        return raw.decode("utf-8", errors="replace")
+
+    @classmethod
+    def _run_win_cmd(cls, argv: List[str], timeout_s: float = 10.0) -> Tuple[int, str, str]:
+        """以二进制管道执行 Windows 命令并安全解码，避免 subprocess._readerthread gbk 崩溃。"""
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run(argv, capture_output=True, timeout=timeout_s, check=False, creationflags=creationflags)
+        return res.returncode, cls._decode_win_output(res.stdout or b""), cls._decode_win_output(res.stderr or b"")
+
     def configure_nic_static(
         self,
         nic_name: str,
@@ -63,10 +83,11 @@ class NetworkManager:
             return {"success": False, "msg": "网卡配置功能仅支持 Windows 系统"}
 
         try:
-            cmd = f'netsh interface ip set address name="{nic_name}" static {ip} {netmask} {gateway}'
+            argv = ["netsh", "interface", "ip", "set", "address", f"name={nic_name}", "static", ip, netmask, gateway]
+            cmd = subprocess.list2cmdline(argv)
             logger.info(f"正在配置网卡静态IP: {cmd}")
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
-            if res.returncode == 0:
+            rc, out, err = self._run_win_cmd(argv, timeout_s=10.0)
+            if rc == 0:
                 return {
                     "success": True,
                     "msg": f"网卡 [{nic_name}] 已成功配置为静态 IP: {ip} (子网掩码: {netmask})",
@@ -75,7 +96,7 @@ class NetworkManager:
             else:
                 return {
                     "success": False,
-                    "msg": f"配置网卡需要管理员权限或网卡名称不正确: {(res.stderr or res.stdout).strip()}",
+                    "msg": f"配置网卡需要管理员权限或网卡名称不正确: {(err or out).strip()}",
                     "cmd": cmd
                 }
         except Exception as e:
@@ -89,13 +110,13 @@ class NetworkManager:
             return {"success": False, "msg": "网卡配置功能仅支持 Windows 系统"}
 
         try:
-            cmd1 = f'netsh interface ip set address name="{nic_name}" dhcp'
-            cmd2 = f'netsh interface ip set dns name="{nic_name}" dhcp'
-            logger.info(f"正在恢复网卡为DHCP: {cmd1}")
-            res1 = subprocess.run(cmd1, shell=True, capture_output=True, text=True, timeout=10)
-            res2 = subprocess.run(cmd2, shell=True, capture_output=True, text=True, timeout=10)
-            if res1.returncode != 0:
-                return {"success": False, "msg": f"恢复 DHCP 失败（可能需要管理员权限）: {(res1.stderr or res1.stdout).strip()}"}
+            argv1 = ["netsh", "interface", "ip", "set", "address", f"name={nic_name}", "dhcp"]
+            argv2 = ["netsh", "interface", "ip", "set", "dns", f"name={nic_name}", "dhcp"]
+            logger.info(f"正在恢复网卡为DHCP: {subprocess.list2cmdline(argv1)}")
+            rc1, out1, err1 = self._run_win_cmd(argv1, timeout_s=10.0)
+            self._run_win_cmd(argv2, timeout_s=10.0)
+            if rc1 != 0:
+                return {"success": False, "msg": f"恢复 DHCP 失败（可能需要管理员权限）: {(err1 or out1).strip()}"}
             return {
                 "success": True,
                 "msg": f"网卡 [{nic_name}] 已恢复为自动获取 IP (DHCP)"
@@ -181,45 +202,85 @@ class NetworkManager:
                 except Exception:
                     pass
 
-    def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35, check_ssh: bool = False) -> Optional[Dict[str, Any]]:
-        """探测单个 IP 的下位机 HTTP(:8090) 及可选 SSH(:22) 真实横幅连通性。"""
-        has_http = False
-        has_ssh = False
+    @staticmethod
+    def probe_robot_http(ip: str, port: int = 8090, timeout_s: float = 0.6) -> Optional[Dict[str, Any]]:
+        """真实探测目标 IP:port 的 /api/v1/health，仅当返回有效下位机 JSON 时才判定在线（拦截 TUN/代理假阳性）。"""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            has_http = (sock.connect_ex((ip, port)) == 0)
-        except Exception as e:
-            logger.debug(f"探测端口 {ip}:{port} 异常: {e}")
+            sock.settimeout(timeout_s)
+            if sock.connect_ex((ip, int(port))) != 0:
+                return None
+            req = f"GET /api/v1/health HTTP/1.1\r\nHost: {ip}:{int(port)}\r\nConnection: close\r\n\r\n"
+            sock.sendall(req.encode("ascii"))
+            raw = bytearray()
+            content_len: Optional[int] = None
+            header_end = -1
+            while len(raw) < 8192:
+                chunk = sock.recv(2048)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+                if header_end < 0:
+                    header_end = raw.find(b"\r\n\r\n")
+                    if header_end >= 0:
+                        hdr_txt = raw[:header_end].decode("latin-1", errors="ignore")
+                        first_line = hdr_txt.splitlines()[0] if hdr_txt else ""
+                        if " 200 " not in first_line:
+                            return None
+                        for ln in hdr_txt.splitlines()[1:]:
+                            if ln.lower().startswith("content-length:"):
+                                try:
+                                    content_len = int(ln.split(":", 1)[1].strip())
+                                except ValueError:
+                                    content_len = None
+                if header_end >= 0 and content_len is not None and len(raw) - (header_end + 4) >= content_len:
+                    break
+            if header_end < 0:
+                return None
+            body = bytes(raw[header_end + 4 :])
+            if content_len is not None:
+                body = body[:content_len]
+            data = json.loads(body.decode("utf-8"))
+            if isinstance(data, dict) and data.get("ok") is True and ("robot_id" in data or "robot_uuid" in data):
+                return data
+            return None
+        except Exception:
+            return None
         finally:
             if sock:
                 try:
                     sock.close()
-                except Exception as e:
-                    logger.debug(f"关闭探测 socket 失败: {e}")
+                except Exception:
+                    pass
 
-        if check_ssh:
-            has_ssh = self.probe_ssh_banner(ip, 22, timeout_s=max(timeout, 0.7))
+    def _check_ip_port(self, ip: str, port: int = 8090, timeout: float = 0.35, check_ssh: bool = False) -> Optional[Dict[str, Any]]:
+        """探测单个 IP 的下位机 HTTP(:8090) 真实健康接口及可选 SSH(:22) 横幅连通性。"""
+        health = self.probe_robot_http(ip, port, timeout_s=max(timeout, 0.55))
+        has_http = health is not None
+        has_ssh = self.probe_ssh_banner(ip, 22, timeout_s=max(timeout, 0.7)) if check_ssh else False
 
         if has_http or has_ssh:
             is_robot_default = ip in WIRED_ROBOT_CANDIDATES
+            rid = str((health or {}).get("robot_id") or "").strip()
             if has_http and has_ssh:
                 dtype = "G1 已部署节点 (:8090 + SSH)"
             elif has_http:
-                dtype = "G1/Go2 Robot" if is_robot_default else "HTTP Robot Node"
+                dtype = "G1 HTTP 节点 (:8090)"
             else:
                 dtype = "G1 裸机节点 (仅 SSH :22)"
+            hint = f"Robot {rid}" if rid else ("机器人默认IP (G1/Go2)" if is_robot_default else "")
             return {
                 "ip": ip,
                 "port": port if has_http else 22,
                 "has_http": has_http,
                 "has_ssh": has_ssh,
+                "robot_id": rid,
                 "status": "online",
                 "banner": "SSH" if has_ssh else "",
                 "is_robot_default": is_robot_default,
                 "device_type": dtype,
-                "default_hint": "机器人默认IP (G1/Go2)" if is_robot_default else dtype,
+                "default_hint": hint,
             }
         return None
 
@@ -329,10 +390,11 @@ class NetworkManager:
             f"{target_subnet}1",
         ]
 
-        all_ips = list(priority_ips)
+        local_ips = {str(n.get("ip") or "").strip() for n in self.get_local_interfaces() if n.get("ip")}
+        all_ips = [ip for ip in priority_ips if ip not in local_ips]
         for i in range(1, 255):
             ip = f"{target_subnet}{i}"
-            if ip not in all_ips:
+            if ip not in all_ips and ip not in local_ips:
                 all_ips.append(ip)
 
         found_devices = []
@@ -353,7 +415,15 @@ class NetworkManager:
                     except Exception as e:
                         logger.debug(f"网段扫描单节点任务异常: {e}")
 
-            found_devices.sort(key=lambda x: (not x.get("is_robot_default", False), x.get("ip") != WIRED_DEFAULT_ROBOT_IP, x.get("ip")))
+            found_devices.sort(
+                key=lambda x: (
+                    not x.get("is_robot_default", False),
+                    not (x.get("has_http") and x.get("has_ssh")),
+                    not x.get("has_http", False),
+                    x.get("ip") != WIRED_DEFAULT_ROBOT_IP,
+                    tuple(int(p) for p in str(x.get("ip") or "0.0.0.0").split(".") if p.isdigit()),
+                )
+            )
             with self._state_lock:
                 self.scan_results = found_devices
                 self.scan_progress = 100

@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any, Callable, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Qt, Signal
@@ -19,7 +18,7 @@ from src.services.home_deploy_ops import (
 )
 from src.services.home_task_stream import QtTaskStreamEmitter
 from src.ui.common.async_task import run_in_background
-from src.ui.home.ops_docker_container_card import OpsContainerIdCard
+from src.ui.home.ops_docker_container_card import OpsContainerIdCard as OpsContainerIdCard
 from src.ui.home.ops_ssh_prompt import prompt_temp_ssh_credentials
 
 _DEFAULT_TAR = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
@@ -148,8 +147,7 @@ class OpsDockerImageCard(QFrame):
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(6)
         hdr = QHBoxLayout(); t = QLabel("基础 Docker 镜像", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
-        b = QLabel("临时 SSH", self); b.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 9px; padding: 1px 7px; font-size: 10px;")
-        hdr.addWidget(t); hdr.addWidget(b); hdr.addStretch(1); hdr.addWidget(_btn("刷新列表", self, slot=self.refreshRequested.emit)); vl.addLayout(hdr)
+        hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(_btn("刷新列表", self, slot=self.refreshRequested.emit)); vl.addLayout(hdr)
 
         self.lbl_file = QLabel("未选择文件", self); self.lbl_file.setStyleSheet("color: #38bdf8; font-size: 11px;"); vl.addWidget(self.lbl_file)
         pr = QHBoxLayout()

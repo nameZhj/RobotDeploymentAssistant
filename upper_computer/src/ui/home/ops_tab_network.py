@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from backend.http_lower_bridge import http_lower_bridge
@@ -101,10 +101,10 @@ class OpsTabNetwork(QWidget):
 
     def _build_wired_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(6)
-        hdr = QHBoxLayout(); t = QLabel("有线网口", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
-        b = QLabel("只读", c); b.setStyleSheet("background: rgba(245,158,11,35); color: #fbbf24; border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 700;")
-        hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(b); vl.addLayout(hdr)
-        w = QWidget(c); self._wired_lay = QHBoxLayout(w); self._wired_lay.setContentsMargins(0, 0, 0, 0); self._wired_lay.setSpacing(6)
+        t = QLabel("有线网口", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        vl.addWidget(t)
+        w = QWidget(c); w.setObjectName("OpsWiredWrap"); w.setStyleSheet("QWidget#OpsWiredWrap { background: transparent; border: none; }")
+        self._wired_lay = QHBoxLayout(w); self._wired_lay.setContentsMargins(0, 0, 0, 0); self._wired_lay.setSpacing(6)
         vl.addWidget(w); self._render_wired_readonly([]); return c
 
     def _toast(self, msg: str, kind: str = "info") -> None:

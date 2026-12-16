@@ -80,6 +80,7 @@ src/services/ai_log_reporter.py | Fleet-aware deduplicated log collector, discon
 src/services/base_image_pipeline.py | Shared base Docker image upload, load, container startup, and lower_computer auto-injection pipeline. | ensure_high_speed_ssh_target, start_sftp_image_upload, run_base_image_pipeline_stream_op
 src/services/cas_hmd_dispatcher.py | Pure star Host-Hub CAS map distribution with weak-network adaptive chunk/concurrency & codec negotiation. | CasHmdDispatcher, get_cas_hmd_dispatcher
 src/services/common_action_pool.py | Multi-robot common action intersection engine with version/duration compatibility warnings and offline snapshot cache. | CommonActionPoolEngine, get_common_action_pool
+src/services/deployment_ready_check.py | Single-target end-to-end deployment readiness evaluator and live HTTP/SSH verifier for Wizard Step 4. | evaluate_deployment_readiness, verify_deployment_ready_op
 src/services/fleet_ip_sync.py | Bidirectional fleet-to-studio track & IP sync facade backed by canonical RobotFleetRegistry. | load_http_fleet_ip_map, sync_studio_tracks_from_fleet, sync_db_path_from_fleet_map, sync_fleet_from_studio_track, upsert_missing_fleet_tracks, sync_fleet_track_deletion, delete_studio_tracks_for_robot
 src/services/git_http_pusher.py | Pure-Python stdlib Git Smart HTTP (upload-pack/receive-pack) file pusher for Gogs/Gitea servers. | push_file_via_git_http
 src/services/github_log_client.py | Stdlib Gitea/GitHub REST Contents uploader for upper-computer automated log reporting. | GithubLogConfig, load_github_log_config, save_github_log_config, GithubLogUploader
@@ -180,13 +181,14 @@ src/ui/home/ops_target_bar.py | Isolated single-robot target selector & probe ba
 src/ui/home/ops_wifi_ap_list.py | 5G-priority nearby Wi-Fi AP card list, keyword filter, tag renderer, and shared network tab helpers. | build_ap_tags, format_transport_badge, OpsWifiApList
 src/ui/home/posture_motion_cards.py | Left-column PostureControlCard (2x2 posture grid) and MotionDpadCard (3x3 D-Pad, Q/E turn, custom command bar). | PostureControlCard, MotionDpadCard
 src/ui/home/wizard_modal.py | 4-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..4 stack. | WIZARD_STEPS, DeploymentWizardModal
-src/ui/home/wizard_ssh_wifi_card.py | Collapsible SSH soft Wi-Fi provisioning card for Deployment Wizard Step 1 with LoRa->Wi-Fi SSH auto-upgrade. | WizardSshWifiCard
+src/ui/home/wizard_ssh_wifi_card.py | Two-column Step 1 SSH soft Wi-Fi pane with scrollable AP card list and LoRa->Wi-Fi SSH auto-upgrade. | WizardSshWifiCard
 src/ui/home/wizard_step1_connect.py | Deployment Wizard Step 1 page for robot connection params, PC Ethernet NIC direct config, and LAN device scan. | WizardStep1Connect
-src/ui/home/wizard_step1_merged.py | Merged Deployment Wizard Step 1 combining robot connection/discovery and automatic environment precheck. | WizardStep1ConnectPrecheck
+src/ui/home/wizard_step1_merged.py | Deployment Wizard Step 1 combining SSH connection, local NIC setup, and two-column Wi-Fi provisioning. | WizardStep1ConnectPrecheck
 src/ui/home/wizard_step2_precheck.py | Deployment Wizard environment precheck grid with auto-advance to Step 2 and FixStreamModal repair hook. | WizardStep2Precheck
 src/ui/home/wizard_step3_image.py | Deployment Wizard Step 3 container self-heal, SFTP upload, 5-stage docker load, and Robot ID autostart. | WizardStep3Image
+src/ui/home/wizard_step3_widgets.py | Shared constants and compact UI widget factories for Deployment Wizard Step 2 image & autostart card. | DEFAULT_REMOTE_TAR, ROBOT_ID_CHIPS, LOAD_STAGES, mk_wiz_btn, mk_wiz_lbl, mk_wiz_card, mk_progress_box
 src/ui/home/wizard_step4_license.py | Deployment Wizard Step 4 Machine ID fetch, .json License auto-verify & auto-deploy, and 1000ms auto-advance. | WizardStep4License
-src/ui/home/wizard_step5_ready.py | Deployment Wizard Step 5 centered completion pane with Enter Console action. | WizardStep5Ready
+src/ui/home/wizard_step5_ready.py | Deployment Wizard Step 4 real 5-item readiness verification pane gating Console entry. | WizardStep5Ready
 src/ui/mapping/__init__.py | Public exports for PCD Map Library, Teleop SLAM Dock, live SSE worker, and NavigationMapPage. | -
 src/ui/mapping/map_fleet_ops_panel.py | Multi-select CAS-HMD map distribution, AB->AC self-healing map switch, and formation relocalization panel. | MapFleetOpsPanel
 src/ui/mapping/map_rotation_bar.py | Merged single-row stage map calibration toolbar (toggle + click-leave angle input/stepper + reset/save) & SE(2) preview helper. | MapRotationBar, MapRotationPreviewHelper

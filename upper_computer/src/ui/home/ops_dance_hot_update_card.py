@@ -11,7 +11,7 @@ from typing import Any, Callable, List, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from src.services.home_conn_ops import pick_local_file_qt, pick_local_folder_qt
@@ -72,8 +72,7 @@ class OpsDanceHotUpdateCard(QFrame):
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
         hdr = QHBoxLayout(); hdr.setSpacing(6)
         t = QLabel("动作导入与热更新", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
-        badge = QLabel("热生效", self); badge.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 9px; padding: 2px 7px; font-size: 11px;")
-        hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(badge)
+        hdr.addWidget(t); hdr.addStretch(1)
         hdr.addWidget(HelpBubbleIcon("动作包导入说明\n选择动作文件夹或 .zip 包上传后，将自动解压并重启运控程序。", align_right=True, parent=self))
         vl.addLayout(hdr)
 
