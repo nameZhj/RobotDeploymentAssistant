@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QTextOption
@@ -46,7 +46,7 @@ def _chk(text: str, parent: QWidget, slot: Optional[Callable[[], Any]] = None) -
 
 def _clear_lay(lay: QLayout) -> None:
     while lay.count() > 0:
-        if (w := lay.takeAt(0).widget()) is not None: w.setParent(None); w.deleteLater()
+        if (w := lay.takeAt(0).widget()) is not None: w.hide(); w.deleteLater()
 
 
 class OpsTabLogs(QWidget):

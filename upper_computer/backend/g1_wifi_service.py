@@ -17,7 +17,7 @@ from backend.g1_wifi_parser import (
     parse_scan_output,
     parse_static_ipv4,
 )
-from backend.lora_wifi_tunnel import LoraWifiTunnel, encode_b64_param, lora_wifi_tunnel
+from backend.lora_wifi_tunnel import LoraWifiTunnel, lora_wifi_tunnel
 from src.network.local_lan import inspect_wired_ethernet_status
 from src.network.network_constants import (
     WIRED_DEFAULT_ROBOT_IP,
@@ -813,9 +813,10 @@ class G1WifiService:
                 "message": d.get("message") or f"通过{ch_label}扫描到 {len(nets)} 个 Wi-Fi 网络",
             }
         if pick["mode"] == "lora_serial":
+            scan_mode = rescan if rescan in ("auto", "no", "yes") else "auto"
             ok_sc, _, ad, err_sc = request_lora_http_json(
                 "GET",
-                f"/api/v1/wifi/scan?ifname={quote(ifname or 'wlan0')}&rescan=auto&limit=12&compact=1",
+                f"/api/v1/wifi/scan?ifname={quote(ifname or 'wlan0')}&rescan={scan_mode}&limit=12&compact=1",
                 serial_port=pick["port"],
                 target_ip=WIRED_DEFAULT_ROBOT_IP,
                 target_port=self.http_port,

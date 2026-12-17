@@ -185,14 +185,16 @@ class LoraWifiAgent:
         mode = rescan if rescan in ("auto", "no", "yes") else "yes"
         cols = "--mode tabular --colors no --terse --escape yes --fields IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY"
         env_prefix = "export LC_ALL=C TERM=dumb PAGER= && (nmcli radio wifi on >/dev/null 2>&1 || true) && "
-        if mode == "yes":
-            # Avoid NetworkManager scan-cooldown exit errors on rapid manual refresh clicks.
-            cmd = f"{env_prefix}(nmcli device wifi rescan ifname {q_if} >/dev/null 2>&1 || true) && sleep 1.5 && nmcli {cols} device wifi list ifname {q_if} --rescan no"
-        else:
-            cmd = f"{env_prefix}nmcli {cols} device wifi list ifname {q_if} --rescan {mode}"
+        rescan_cmd = f"{env_prefix}(nmcli device wifi rescan ifname {q_if} >/dev/null 2>&1 || true) && sleep 1.8 && nmcli {cols} device wifi list ifname {q_if} --rescan no"
+        cmd = rescan_cmd if mode == "yes" else f"{env_prefix}nmcli {cols} device wifi list ifname {q_if} --rescan {mode}"
         rc, out, err_s = self._shell(cmd, 25.0)
-        if mode == "yes" and rc == 0 and not (out or "").strip():
-            rc, out, err_s = self._shell(f"{env_prefix}nmcli {cols} device wifi list ifname {q_if} --rescan auto", 25.0)
+        lines1 = [ln for ln in (out or "").splitlines() if ln.strip()]
+        if mode in ("yes", "auto") and rc == 0 and len(lines1) <= 1:
+            retry_cmd = f"{env_prefix}sleep 1.5 && nmcli {cols} device wifi list ifname {q_if} --rescan auto" if mode == "yes" else rescan_cmd
+            rc2, out2, err2 = self._shell(retry_cmd, 25.0)
+            lines2 = [ln for ln in (out2 or "").splitlines() if ln.strip()]
+            if rc2 == 0 and len(lines2) > len(lines1):
+                out, err_s = out2, err2
         if rc != 0:
             return {"ok": False, "ifname": ifname, "networks": [], "ap_count": 0, "raw_scan": out, "message": err_s or f"Wi-Fi 扫描失败 (code={rc})"}
         parsed = parse_scan_networks(out, ifname=ifname, saved_profiles=self._read_saved_profiles(), max_items=max_items)

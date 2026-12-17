@@ -33,7 +33,7 @@ def _clear_grid(grid: QLayout) -> None:
     while grid.count() > 0:
         item = grid.takeAt(0)
         if (w := item.widget()) is not None:
-            w.setParent(None)
+            w.hide()
             w.deleteLater()
 
 

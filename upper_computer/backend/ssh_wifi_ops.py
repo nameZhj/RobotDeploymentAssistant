@@ -110,18 +110,42 @@ def ssh_probe_wifi(ifname: str = DEFAULT_WIFI_IFNAME) -> Dict[str, Any]:
     }
 
 
+_SCAN_IFACE_CACHE: Dict[Tuple[str, str, int, str, str], str] = {}
+
+
 def ssh_scan_wifi(ifname: str = DEFAULT_WIFI_IFNAME, rescan: str = "yes") -> Dict[str, Any]:
     if not ssh_manager.is_connected():
         return {"ok": False, "networks": [], "message": "向导 SSH 未连接"}
-    iface, err = _resolve_wifi_ifname_ssh(ifname)
-    if err:
-        return {"ok": False, "networks": [], "message": err}
+    req_if = (ifname or DEFAULT_WIFI_IFNAME).strip()
+    cache_key = (
+        str(getattr(ssh_manager, "transport_mode", "") or ""),
+        str(getattr(ssh_manager, "host", "") or ""),
+        int(getattr(ssh_manager, "port", 22) or 22),
+        str(getattr(ssh_manager, "serial_port", "") or ""),
+        req_if,
+    )
+    iface = _SCAN_IFACE_CACHE.get(cache_key, "")
+    if not iface:
+        iface, err = _resolve_wifi_ifname_ssh(req_if)
+        if err:
+            return {"ok": False, "networks": [], "message": err}
+        _SCAN_IFACE_CACHE[cache_key] = iface
     cmd = build_scan_cmd(iface, rescan=rescan)
-    rc, out, err_s = ssh_manager.execute_command(cmd, sudo=False, timeout=28.0)
-    if rc != 0:
-        return {"ok": False, "ifname": iface, "networks": [], "message": err_s or f"Wi-Fi 扫描失败 (code={rc})"}
-    parsed = parse_scan_output(out, ifname=iface)
+    timeout = 32.0 if ssh_manager.is_high_speed else 55.0
+    rc, out, err_s = ssh_manager.execute_command(cmd, sudo=False, timeout=timeout)
+    parsed = parse_scan_output(out, ifname=iface) if rc == 0 else {"networks": [], "ap_count": 0}
     nets = parsed.get("networks", [])
+    # Unprivileged nmcli over PolicyKit can return <=1 cached AP or permission failure; retry once with sudo.
+    if getattr(ssh_manager, "password", "") and (rc != 0 or (rescan == "yes" and len(nets) <= 1)):
+        rc2, out2, err2 = ssh_manager.execute_command(cmd, sudo=True, timeout=timeout)
+        if rc2 == 0:
+            parsed2 = parse_scan_output(out2, ifname=iface)
+            nets2 = parsed2.get("networks", [])
+            if rc != 0 or len(nets2) > len(nets):
+                rc, out, err_s, parsed, nets = rc2, out2, err2, parsed2, nets2
+    if rc != 0:
+        _SCAN_IFACE_CACHE.pop(cache_key, None)
+        return {"ok": False, "ifname": iface, "networks": [], "message": err_s or f"Wi-Fi 扫描失败 (code={rc})"}
     return {
         "ok": True,
         "ifname": iface,

@@ -133,7 +133,7 @@ class DanceLibraryCard(QWidget):
         while self._lay.count() > 0:
             item = self._lay.takeAt(0)
             if (w := item.widget()) is not None:
-                w.setParent(None); w.deleteLater()
+                w.hide(); w.deleteLater()
 
     def _set_status_card(self, title_txt: str, desc_txt: str = "") -> None:
         self._clear_cards()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import pathlib
 import queue
 import sys
+from types import SimpleNamespace
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -13,7 +14,7 @@ UPPER_DIR = str(REPO_ROOT / "upper_computer")
 if UPPER_DIR not in sys.path:
     sys.path.insert(0, UPPER_DIR)
 
-from backend.drivers.ch32_lora_bridge import _http_response_complete, _parse_chunked_complete
+from backend.drivers.ch32_lora_bridge import _http_response_complete, _parse_chunked_complete, filter_valid_lora_ports
 from backend.drivers.lora_link import (
     FAST_TURNAROUND,
     Frame,
@@ -162,6 +163,17 @@ class TestCoreProtocolsAndGuards(unittest.TestCase):
         r_ok = evaluate_deployment_readiness({**base, "autostart_configured": True})
         self.assertTrue(r_ok["ready"])
         self.assertEqual((r_ok["passed_count"], r_ok["first_fix_step"]), (5, 0))
+
+    def test_filter_valid_lora_ports_excludes_legacy_and_virtual_ports(self) -> None:
+        raw = [
+            SimpleNamespace(device="COM1", description="通信端口 (COM1)", hwid="ACPI\\PNP0501\\0", vid=None, pid=None),
+            SimpleNamespace(device="COM2", description="ELTIMA Virtual Serial Port", hwid="VSBC\\DEVICES\\0000", vid=None, pid=None),
+            SimpleNamespace(device="COM9", description="Bluetooth Link", hwid="BTHENUM\\DEV", vid=None, pid=None),
+            SimpleNamespace(device="COM10", description="Intel(R) Active Management Technology - SOL", hwid="PCI\\VEN_8086", vid=0x8086, pid=0x51E0),
+            SimpleNamespace(device="COM7", description="Silicon Labs CP210x", hwid="USB VID:PID=10C4:EA60", vid=0x10C4, pid=0xEA60),
+            SimpleNamespace(device="COM6", description="USB-SERIAL CH340", hwid="USB VID:PID=1A86:7523", vid=0x1A86, pid=0x7523),
+        ]
+        self.assertEqual([p["port"] for p in filter_valid_lora_ports(raw)], ["COM6", "COM7"])
 
 
 if __name__ == "__main__":

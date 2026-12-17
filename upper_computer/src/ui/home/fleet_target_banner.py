@@ -37,7 +37,7 @@ def _clear_layout(lay: QLayout) -> None:
     while lay.count() > 0:
         item = lay.takeAt(0)
         if (w := item.widget()) is not None:
-            w.setParent(None)
+            w.hide()
             w.deleteLater()
 
 

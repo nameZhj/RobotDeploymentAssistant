@@ -31,7 +31,7 @@ def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[
 
 def _clear_lay(lay: QLayout) -> None:
     while lay.count() > 0:
-        if (w := lay.takeAt(0).widget()) is not None: w.setParent(None); w.deleteLater()
+        if (w := lay.takeAt(0).widget()) is not None: w.hide(); w.deleteLater()
 
 
 def _img_full_name(img: Dict[str, Any]) -> str:

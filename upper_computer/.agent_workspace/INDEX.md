@@ -106,6 +106,7 @@ src/services/studio_state_service.py | Central decoupled application state facad
 src/services/task_chain_normalizer.py | Pure task-chain sequence ordering, formatting ("A - B - C"), and lower-computer payload compiler. | ordered_track_chain, sequence_track_chain, format_track_chain_summary, active_chain_node_label, compile_track_chain_payload
 src/services/task_chain_pruner.py | Dynamic task-chain invalid action pruning with sequential compaction, receipt logging, and one-click undo snapshot restore. | normalize_block_action_id, prune_invalid_chain_actions, restore_prune_snapshot
 src/services/timeline_reorder_ops.py | Atomic batch Undo/Redo transaction helper for non-overlapping timeline chain reordering, insertion, and deletion. | commit_track_layout_change_op
+src/services/wizard_auto_connect.py | Smart single-button Wizard SSH auto-connect prioritizing wired Ethernet > CH32 LoRa serial > Wi-Fi. | connect_wizard_auto_op
 src/ui/__init__.py | UI package root for desktop v3 Stage Choreography & Swarm Control desktop shell. | -
 src/ui/choreography/__init__.py | Exports for Stage Choreography page, viewport, playback scrubber, timeline editor, and right libraries. | -
 src/ui/choreography/action_lib_panel.py | Right-Bottom Action Library listing grouped LRMP dances & custom NPZ motion bindings. | ActionLibPanel, format_action_display_name
@@ -182,7 +183,7 @@ src/ui/home/ops_wifi_ap_list.py | 5G-priority nearby Wi-Fi AP card list, keyword
 src/ui/home/posture_motion_cards.py | Left-column PostureControlCard (2x2 posture grid) and MotionDpadCard (3x3 D-Pad, Q/E turn, custom command bar). | PostureControlCard, MotionDpadCard
 src/ui/home/wizard_modal.py | 4-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..4 stack. | WIZARD_STEPS, DeploymentWizardModal
 src/ui/home/wizard_ssh_wifi_card.py | Two-column Step 1 SSH soft Wi-Fi pane with scrollable AP card list and LoRa->Wi-Fi SSH auto-upgrade. | WizardSshWifiCard
-src/ui/home/wizard_step1_connect.py | Deployment Wizard Step 1 page for robot connection params, PC Ethernet NIC direct config, and LAN device scan. | WizardStep1Connect
+src/ui/home/wizard_step1_connect.py | Deployment Wizard Step 1 page with single smart Connect action, NIC setup, and LAN scan auto-fill. | WizardStep1Connect
 src/ui/home/wizard_step1_merged.py | Deployment Wizard Step 1 combining SSH connection, local NIC setup, and two-column Wi-Fi provisioning. | WizardStep1ConnectPrecheck
 src/ui/home/wizard_step2_precheck.py | Deployment Wizard environment precheck grid with auto-advance to Step 2 and FixStreamModal repair hook. | WizardStep2Precheck
 src/ui/home/wizard_step3_image.py | Deployment Wizard Step 3 container self-heal, SFTP upload, 5-stage docker load, and Robot ID autostart. | WizardStep3Image
@@ -250,7 +251,7 @@ backend/__init__.py | VSISLAB 机器人助手 后端模块 | -
 backend/dance_updater.py | - | DanceUpdater
 backend/deployment_core.py | - | validate_robot_id, DeploymentCore
 backend/drivers/__init__.py | VSISLAB 机器人助手 - 驱动与下位机注入包 (backend.drivers) | -
-backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
+backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | filter_valid_lora_ports, probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
 backend/drivers/ch341_manager.py | VSISLAB 机器人助手 - CH341 驱动管理与下位机注入服务 | CH341Manager
 backend/drivers/commands.py | VSISLAB 机器人助手 - 下位机与硬件驱动注入命令及配置常量规范库 | -
 backend/drivers/lora_link.py | Reliable CH32 LoRa LRMP byte-stream link driver (9600bps E22/CH340) | FrameType, Frame, SerialTransport, LoraLink, LinkError, OpenError, LinkStats, resolve_serial_port

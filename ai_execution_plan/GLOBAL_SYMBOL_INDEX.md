@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (AST-Verified Fast Lookup)
 
-## upper_computer (271 modules)
+## upper_computer (272 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | -
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | -
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | Point2D, transform_points, generate_line_formation, generate_circle_formation, generate_grid_formation, generate_wedge_formation, generate_staggered_formation, generate_polygon_formation, generate_formation
@@ -105,6 +105,7 @@ upper_computer/src/services/studio_state_service.py | Central decoupled applicat
 upper_computer/src/services/task_chain_normalizer.py | Pure task-chain sequence ordering, formatting ("A - B - C"), and lower-computer payload compiler. | ordered_track_chain, sequence_track_chain, format_track_chain_summary, active_chain_node_label, compile_track_chain_payload
 upper_computer/src/services/task_chain_pruner.py | Dynamic task-chain invalid action pruning with sequential compaction, receipt logging, and one-click undo snapshot restore. | normalize_block_action_id, prune_invalid_chain_actions, restore_prune_snapshot
 upper_computer/src/services/timeline_reorder_ops.py | Atomic batch Undo/Redo transaction helper for non-overlapping timeline chain reordering, insertion, and deletion. | commit_track_layout_change_op
+upper_computer/src/services/wizard_auto_connect.py | Smart single-button Wizard SSH auto-connect prioritizing wired Ethernet > CH32 LoRa serial > Wi-Fi. | connect_wizard_auto_op
 upper_computer/src/ui/__init__.py | UI package root for desktop v3 Stage Choreography & Swarm Control desktop shell. | -
 upper_computer/src/ui/choreography/__init__.py | Exports for Stage Choreography page, viewport, playback scrubber, timeline editor, and right libraries. | -
 upper_computer/src/ui/choreography/action_lib_panel.py | Right-Bottom Action Library listing grouped LRMP dances & custom NPZ motion bindings. | ActionLibPanel, format_action_display_name
@@ -181,7 +182,7 @@ upper_computer/src/ui/home/ops_wifi_ap_list.py | 5G-priority nearby Wi-Fi AP car
 upper_computer/src/ui/home/posture_motion_cards.py | Left-column PostureControlCard (2x2 posture grid) and MotionDpadCard (3x3 D-Pad, Q/E turn, custom command bar). | PostureControlCard, MotionDpadCard
 upper_computer/src/ui/home/wizard_modal.py | 4-step DeploymentWizardModal dialog hosting clickable progress bar, already-ready banner, and Step 1..4 stack. | WIZARD_STEPS, DeploymentWizardModal
 upper_computer/src/ui/home/wizard_ssh_wifi_card.py | Two-column Step 1 SSH soft Wi-Fi pane with scrollable AP card list and LoRa->Wi-Fi SSH auto-upgrade. | WizardSshWifiCard
-upper_computer/src/ui/home/wizard_step1_connect.py | Deployment Wizard Step 1 page for robot connection params, PC Ethernet NIC direct config, and LAN device scan. | WizardStep1Connect
+upper_computer/src/ui/home/wizard_step1_connect.py | Deployment Wizard Step 1 page with single smart Connect action, NIC setup, and LAN scan auto-fill. | WizardStep1Connect
 upper_computer/src/ui/home/wizard_step1_merged.py | Deployment Wizard Step 1 combining SSH connection, local NIC setup, and two-column Wi-Fi provisioning. | WizardStep1ConnectPrecheck
 upper_computer/src/ui/home/wizard_step2_precheck.py | Deployment Wizard environment precheck grid with auto-advance to Step 2 and FixStreamModal repair hook. | WizardStep2Precheck
 upper_computer/src/ui/home/wizard_step3_image.py | Deployment Wizard Step 3 container self-heal, SFTP upload, 5-stage docker load, and Robot ID autostart. | WizardStep3Image
@@ -249,7 +250,7 @@ upper_computer/backend/__init__.py | VSISLAB 机器人助手 后端模块 | -
 upper_computer/backend/dance_updater.py | - | DanceUpdater
 upper_computer/backend/deployment_core.py | - | validate_robot_id, DeploymentCore
 upper_computer/backend/drivers/__init__.py | VSISLAB 机器人助手 - 驱动与下位机注入包 (backend.drivers) | -
-upper_computer/backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
+upper_computer/backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | filter_valid_lora_ports, probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
 upper_computer/backend/drivers/ch341_manager.py | VSISLAB 机器人助手 - CH341 驱动管理与下位机注入服务 | CH341Manager
 upper_computer/backend/drivers/commands.py | VSISLAB 机器人助手 - 下位机与硬件驱动注入命令及配置常量规范库 | -
 upper_computer/backend/drivers/lora_link.py | Reliable CH32 LoRa LRMP byte-stream link driver (9600bps E22/CH340) | FrameType, Frame, SerialTransport, LoraLink, LinkError, OpenError, LinkStats, resolve_serial_port

@@ -173,7 +173,7 @@ class FleetRobotCard(QFrame):
             item = self._state_lay.takeAt(0)
             if item.widget() is not None:
                 w = item.widget()
-                w.setParent(None)
+                w.hide()
                 w.deleteLater()
         h = self._health
         if not h or not h.get("online"):

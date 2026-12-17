@@ -16,6 +16,7 @@ UPPER_DIR = str(REPO_ROOT / "upper_computer")
 if UPPER_DIR not in sys.path:
     sys.path.insert(0, UPPER_DIR)
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from src.ui.home.ops_center_modal import OpsCenterModal
 from src.ui.home.wizard_modal import DeploymentWizardModal
@@ -44,13 +45,20 @@ class TestUiOffscreenSmoke(unittest.TestCase):
             self.assertEqual(c.port_spin.height(), c.user_input.height())
             self.assertGreaterEqual(c.nic_badge.height(), 26)
             self.assertGreaterEqual(c._btn_static.height(), 30)
-            self.assertGreaterEqual(c._btn_auto.height(), 30)
+            self.assertGreaterEqual(c._btn_connect.height(), 30)
+            self.assertEqual(c._btn_connect.text(), "连接")
+            self.assertFalse(hasattr(c, "_btn_lora_connect"))
+            self.assertFalse(hasattr(c, "_btn_auto"))
+            self.assertFalse(hasattr(c, "_btn_scan_connect"))
             self.assertGreaterEqual(c.scan_combo.height(), 30)
-            self.assertGreaterEqual(c._btn_scan_connect.height(), 30)
-            self.assertFalse(c._btn_scan_connect.isEnabled())
-            c.render_scan_results([{"ip": "192.168.123.164", "port": 22, "device_type": "SSH"}])
-            self.assertEqual(c.scan_combo.currentData(), "192.168.123.164")
-            self.assertTrue(c._btn_scan_connect.isEnabled())
+            c.render_scan_results([{"ip": "192.168.31.62", "port": 8090, "device_type": "机器人节点"}])
+            self.assertEqual(c.scan_combo.currentData(), "192.168.31.62")
+            self.assertEqual(c.host_input.text(), "192.168.31.62")
+            self.assertEqual(c.port_spin.value(), 22)
+            c._on_lora_ports_loaded([])
+            self.assertEqual(c.lora_combo.currentData(), "")
+            c._on_lora_ports_loaded([{"port": "COM6", "is_ch340": True}])
+            self.assertEqual(c.lora_combo.currentData(), "COM6")
             self.assertGreaterEqual(modal.step1_page.wifi_card._btn_connect.height(), 28)
             self.assertFalse(hasattr(modal.step1_page, "precheck_panel"))
             self.assertFalse(any(lbl.property("homeBadge") for lbl in modal.step1_page.findChildren(type(c.nic_badge))))
@@ -111,6 +119,25 @@ class TestUiOffscreenSmoke(unittest.TestCase):
             worker.shutdown()
         runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
         self.assertEqual(runtime_warns, [])
+
+    def test_wifi_ap_list_clearing_spawns_no_orphan_top_level_windows(self) -> None:
+        modal = DeploymentWizardModal()
+        try:
+            modal.show()
+            ap_list = modal.step1_page.wifi_card.ap_list
+            ap_list.set_scan_data([{"ssid": "NetA", "signal": 80, "band": "5GHz", "security": "WPA2", "is_5ghz": True}])
+            ap_list.set_scanning(True)
+            ap_list.set_scan_data([])
+            ap_list.set_scanning(True)
+            orphans = [
+                type(w).__name__
+                for w in self._app.topLevelWidgets()
+                if w.windowType() == Qt.WindowType.Window and w.windowTitle() == ""
+            ]
+            self.assertEqual(orphans, [])
+        finally:
+            modal.close()
+            self._app.processEvents()
 
 
 if __name__ == "__main__":

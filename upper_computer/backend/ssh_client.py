@@ -35,6 +35,7 @@ class SSHManager:
         self._lora_stream: Any = None
         self._is_connected = False
         self._lock = threading.Lock()
+        self._cmd_lock = threading.RLock()
         self._connect_gen = 0
         self.cancel_upload_flag = False
 
@@ -147,7 +148,7 @@ class SSHManager:
 
         if mode == "lora_serial":
             try:
-                from backend.drivers.ch32_lora_bridge import close_lora_ssh_session, open_lora_ssh_client
+                from backend.drivers.ch32_lora_bridge import open_lora_ssh_client
                 client, link, stream, used_port = open_lora_ssh_client(
                     serial_port=serial_port, target_ip=host, target_port=port, username=user, password=pw,
                 )
@@ -316,11 +317,12 @@ class SSHManager:
                 escaped_pw = self.password.replace("'", "'\\''")
                 cmd = f"echo '{escaped_pw}' | sudo -S -p '' bash -c '{escaped_command}'"
 
-            stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-            out_str = stdout.read().decode("utf-8", errors="replace")
-            err_str = stderr.read().decode("utf-8", errors="replace")
-            exit_code = stdout.channel.recv_exit_status()
-            return exit_code, out_str, err_str
+            with self._cmd_lock:
+                stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+                out_str = stdout.read().decode("utf-8", errors="replace")
+                err_str = stderr.read().decode("utf-8", errors="replace")
+                exit_code = stdout.channel.recv_exit_status()
+                return exit_code, out_str, err_str
         except Exception as e:
             logger.error(f"执行命令 '{command}' 异常: {e}")
             return -1, "", str(e)

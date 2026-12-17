@@ -141,7 +141,7 @@ class DeploymentWizardModal(QDialog):
         old = self._step_pages[step_num]
         idx = self.stack.indexOf(old)
         self.stack.removeWidget(old)
-        old.setParent(None); old.deleteLater()
+        old.hide(); old.deleteLater()
         self._step_pages[step_num] = widget
         self.stack.insertWidget(idx, widget)
         if self.current_step == step_num:

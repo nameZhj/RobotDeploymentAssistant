@@ -168,7 +168,7 @@ class OpsCenterModal(QDialog):
             return
         idx = self.stack.indexOf(old) if old is not None else -1
         if old is not None:
-            self.stack.removeWidget(old); old.setParent(None); old.deleteLater()
+            self.stack.removeWidget(old); old.hide(); old.deleteLater()
         self._tab_widgets[key] = widget
         if idx >= 0: self.stack.insertWidget(idx, widget)
         else: self.stack.addWidget(widget)

@@ -164,7 +164,7 @@ class HomeMainWindow(QMainWindow):
             return
         if self._workspace_widget is not None:
             self.content_lay.removeWidget(self._workspace_widget)
-            self._workspace_widget.setParent(None)
+            self._workspace_widget.hide(); self._workspace_widget.deleteLater()
         self._workspace_widget = widget
         self.content_lay.addWidget(widget, 1)
 

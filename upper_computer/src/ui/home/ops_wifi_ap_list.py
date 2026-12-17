@@ -63,7 +63,7 @@ def format_transport_badge(transport: str, meta: Optional[Dict[str, Any]] = None
 def _clear_layout(lay: QLayout) -> None:
     while lay.count() > 0:
         if (w := lay.takeAt(0).widget()) is not None:
-            w.setParent(None); w.deleteLater()
+            w.hide(); w.deleteLater()
 
 
 def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[[], Any]] = None) -> QPushButton:

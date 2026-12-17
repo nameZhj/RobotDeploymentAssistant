@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from src.services.home_deploy_ops import run_precheck_op
@@ -35,7 +35,7 @@ def _clear_grid(lay: QGridLayout) -> None:
         lay.setRowStretch(r, 0)
     while lay.count() > 0:
         if (w := lay.takeAt(0).widget()) is not None:
-            w.setParent(None); w.deleteLater()
+            w.hide(); w.deleteLater()
 
 
 class OpsTabPrecheck(QWidget):

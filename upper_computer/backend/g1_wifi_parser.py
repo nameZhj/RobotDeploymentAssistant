@@ -300,12 +300,30 @@ def parse_device_state(stdout: str) -> Dict[str, Any]:
 def build_scan_cmd(ifname: str = DEFAULT_WIFI_IFNAME, rescan: str = "auto") -> str:
     mode = rescan if rescan in ("auto", "no", "yes") else "auto"
     q_if = shlex.quote(ifname or DEFAULT_WIFI_IFNAME)
+    cols = (
+        "--mode tabular --colors no --terse --escape yes "
+        "--fields IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY"
+    )
+    prefix = "export LC_ALL=C TERM=dumb PAGER= && (nmcli radio wifi on >/dev/null 2>&1 || true) && "
+    if mode != "yes":
+        return f"{prefix}nmcli {cols} device wifi list ifname {q_if} --rescan {mode}"
     return (
-        "export LC_ALL=C TERM=dumb PAGER= && "
-        "(nmcli radio wifi on >/dev/null 2>&1 || true) && "
-        f"nmcli --mode tabular --colors no --terse --escape yes "
-        f"--fields IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY "
-        f"device wifi list ifname {q_if} --rescan {mode}"
+        f"{prefix}"
+        f"CACHED=$(nmcli {cols} device wifi list ifname {q_if} --rescan no 2>/dev/null || true); "
+        f"(nmcli device wifi rescan ifname {q_if} >/dev/null 2>&1 || true); "
+        "sleep 2; "
+        f"OUT=$(nmcli {cols} device wifi list ifname {q_if} --rescan no 2>/dev/null || true); "
+        "CNT=$(printf '%s\\n' \"$OUT\" | awk 'NF{c++} END{print c+0}'); "
+        "if [ \"$CNT\" -le 1 ]; then "
+        "sleep 1.5; "
+        f"OUT2=$(nmcli {cols} device wifi list ifname {q_if} --rescan auto 2>/dev/null || true); "
+        "CNT2=$(printf '%s\\n' \"$OUT2\" | awk 'NF{c++} END{print c+0}'); "
+        "if [ \"$CNT2\" -gt \"$CNT\" ]; then OUT=\"$OUT2\"; CNT=\"$CNT2\"; fi; "
+        "fi; "
+        "CCNT=$(printf '%s\\n' \"$CACHED\" | awk 'NF{c++} END{print c+0}'); "
+        "if [ \"$CNT\" -le 1 ] && [ \"$CCNT\" -gt \"$CNT\" ]; then OUT=\"$CACHED\"; fi; "
+        "if [ -n \"$OUT\" ]; then printf '%s\\n' \"$OUT\"; "
+        f"else nmcli {cols} device wifi list ifname {q_if} --rescan auto; fi"
     )
 
 

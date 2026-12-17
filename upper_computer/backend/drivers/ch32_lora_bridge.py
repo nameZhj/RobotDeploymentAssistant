@@ -1,6 +1,6 @@
 # @file: backend/drivers/ch32_lora_bridge.py
 # @brief: CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge
-# @exports: probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
+# @exports: filter_valid_lora_ports, probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
 """
 CH32 LoRa USB 无线桥接模块：
 通过 E22-900T22U + CH340 (9600bps 8N1) 与机器人端 CH32 (192.168.123.60) 建立 LRMP 流通道：
@@ -59,38 +59,51 @@ def _set_active_ssh_port(port: str) -> None:
         _ACTIVE_SSH_PORT = str(port or "").strip()
 
 
+_CH34X_PIDS = {0x7523, 0x5523, 0x7522, 0x55D4}
+_USB_UART_VIDS = {0x1A86, 0x10C4, 0x0403, 0x067B}
+_IGNORED_PORT_KEYWORDS = (
+    "bluetooth", "bthenum", "virtual", "eltima", "vsbc",
+    "com0com", "vspd", "acpi\\", "pnp0501", "intel(r) active management", "amt", "modem",
+)
+
+
+def filter_valid_lora_ports(raw_ports: Any) -> List[Dict[str, Any]]:
+    """Filter raw pyserial port descriptors to valid physical USB-UART/CH340 adapters (CH340 first)."""
+    items: List[Dict[str, Any]] = []
+    for p in (raw_ports or []):
+        dev = str(getattr(p, "device", "") or "").strip()
+        desc = str(getattr(p, "description", "") or "").strip()
+        hwid = str(getattr(p, "hwid", "") or "").strip()
+        vid = getattr(p, "vid", None)
+        pid = getattr(p, "pid", None)
+        text = f"{desc} {hwid}".lower()
+        if not dev or any(k in text for k in _IGNORED_PORT_KEYWORDS):
+            continue
+        is_ch340 = bool(vid == 0x1A86 and pid in _CH34X_PIDS)
+        has_usb_id = (vid is not None and pid is not None) or ("usb vid:pid=" in text)
+        is_usb_uart = is_ch340 or (vid in _USB_UART_VIDS) or (
+            has_usb_id and any(k in text for k in ("ch34", "usb-serial", "cp210", "ftdi", "pl2303", "uart", "serial"))
+        )
+        if not is_usb_uart:
+            continue
+        items.append({"port": dev, "description": desc, "hwid": hwid, "is_ch340": is_ch340, "is_usb_uart": True})
+
+    def _port_sort_key(item: Dict[str, Any]) -> Tuple[bool, bool, int, str]:
+        m = re.search(r"(\d+)$", item["port"])
+        return (not item["is_ch340"], not item["is_usb_uart"], int(m.group(1)) if m else 9999, item["port"])
+
+    items.sort(key=_port_sort_key)
+    return items
+
+
 def probe_ch340_ports() -> List[Dict[str, Any]]:
-    """枚举本机 USB 串口，优先返回 CH340 (VID=1A86, PID=7523)，跳过蓝牙虚拟串口。"""
+    """枚举本机有效 USB-UART 串口，优先返回 CH340 (VID=1A86)，过滤主板 COM1 与虚拟/蓝牙串口。"""
     try:
         from serial.tools import list_ports
-    except Exception:
-        return []
-
-    items: List[Dict[str, Any]] = []
-    try:
-        for p in list_ports.comports():
-            dev = str(p.device or "").strip()
-            desc = str(p.description or "").strip()
-            hwid = str(p.hwid or "").strip()
-            text = f"{desc} {hwid}".lower()
-            if not dev or "bluetooth" in text or "bthenum" in text:
-                continue
-            is_ch340 = bool(getattr(p, "vid", None) == 0x1A86 and getattr(p, "pid", None) == 0x7523)
-            is_usb_uart = is_ch340 or any(k in text for k in ("ch34", "usb-serial", "cp210", "ftdi", "uart"))
-            items.append({
-                "port": dev,
-                "description": desc,
-                "hwid": hwid,
-                "is_ch340": is_ch340,
-                "is_usb_uart": is_usb_uart,
-            })
-        def _port_sort_key(item: Dict[str, Any]) -> Tuple[bool, bool, int, str]:
-            m = re.search(r"(\d+)$", item["port"])
-            return (not item["is_ch340"], not item["is_usb_uart"], int(m.group(1)) if m else 9999, item["port"])
-        items.sort(key=_port_sort_key)
+        return filter_valid_lora_ports(list_ports.comports())
     except Exception as e:
         logger.debug("枚举串口设备异常: %s", e)
-    return items
+        return []
 
 
 def _pick_serial_port(requested: str = "") -> str:

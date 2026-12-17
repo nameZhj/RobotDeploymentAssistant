@@ -24,7 +24,7 @@ _IDLE_CHECKS: List[Dict[str, Any]] = [
 def _clear_layout(lay: QLayout) -> None:
     while lay.count() > 0:
         if (w := lay.takeAt(0).widget()) is not None:
-            w.setParent(None)
+            w.hide()
             w.deleteLater()
 
 
