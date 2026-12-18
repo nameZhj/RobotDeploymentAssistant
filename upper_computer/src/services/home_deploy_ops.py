@@ -5,11 +5,9 @@
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from backend.deployment_core import deployment_core
+from backend.deployment_core import DEFAULT_DOCKER_IMAGE, deployment_core
 from backend.http_lower_bridge import http_lower_bridge
 from backend.ssh_client import ssh_manager
 from src.services.home_conn_ops import should_return_http_result
@@ -141,7 +139,7 @@ def get_container_status_op(robot_ip: str = "", strict_target: bool = True, allo
     return {"success": True, "data": deployment_core.check_container_and_autostart_status()}
 
 
-def run_start_container_stream_op(emitter: QtTaskStreamEmitter, image_name: str = "rl_cu118:2.0", robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> str:
+def run_start_container_stream_op(emitter: QtTaskStreamEmitter, image_name: str = DEFAULT_DOCKER_IMAGE, robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> str:
     """Start/restart vsis_g1 container over HTTP (or Wizard SSH)."""
     clean_ip = _clean_ip(robot_ip, strict_target)
 

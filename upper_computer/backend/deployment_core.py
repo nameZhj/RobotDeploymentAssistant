@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 import time
 import logging
 import threading
@@ -9,9 +10,6 @@ from backend.drivers import ch341_manager
 from backend.drivers.commands import (
     CH341_MODPROBE_CMD,
     START_LORA_DAEMON_CONTAINER_CMD,
-    CH341_ALL_SERIAL_DEVS_CMD,
-    CH341_LSMOD_CMD,
-    CH341_MODINFO_CMD
 )
 
 logger = logging.getLogger("DeploymentCore")
@@ -45,6 +43,59 @@ def validate_robot_id(robot_id: str) -> Tuple[bool, str, str]:
     if not ROBOT_ID_REGEX.match(clean_id):
         return False, "", "Robot ID 格式不合法！仅支持 1~20 位英文字母、数字、下划线(_)或短横线(-)，严禁包含空格或特殊字符以防注入漏洞。"
     return True, clean_id, ""
+
+
+DEFAULT_DOCKER_IMAGE = "vsis_dancer_cpu:2.7r"
+DEFAULT_REMOTE_IMAGE_TAR = "/home/ubuntu/vsis_g1_flat.tar"
+DEFAULT_RESTART_POLICY = "on-failure"
+DOCKER_IMPORT_CHANGES: Tuple[str, ...] = (
+    'ENTRYPOINT ["/docker_config/entrypoint.sh"]',
+    'CMD ["/usr/sbin/sshd","-D"]',
+    "ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "ENV DEBIAN_FRONTEND=noninteractive",
+    "ENV USER=ubuntu",
+    "ENV PASSWORD=ubuntu",
+    "ENV UID=1000",
+    "ENV GID=1000",
+    "ENV NVIDIA_VISIBLE_DEVICES=all",
+    "ENV NVIDIA_DRIVER_CAPABILITIES=all",
+    "ENV HTTPS_CERT=/etc/ssl/certs/ssl-cert-snakeoil.pem",
+    "ENV HTTPS_CERT_KEY=/etc/ssl/private/ssl-cert-snakeoil.key",
+    "ENV VGL_DISPLAY=egl",
+    "ENV REMOTE_DESKTOP=nomachine",
+    "ENV VNC_THREADS=2",
+    "ENV SSH_PORT=300",
+    "ENV DBUS_SYSTEM_BUS_ADDRESS=unix:path=/host/run/dbus/system_bus_socket",
+)
+
+
+def build_docker_import_cmd(target_image: str = DEFAULT_DOCKER_IMAGE) -> str:
+    """Build the `docker import --change ... - <image>` command for flat rootfs tars."""
+    clean_img = (target_image or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+    changes = " ".join(f"--change {shlex.quote(ch)}" for ch in DOCKER_IMPORT_CHANGES)
+    return f"docker import {changes} - {shlex.quote(clean_img)}"
+
+
+def build_docker_run_cmd(image_name: str = DEFAULT_DOCKER_IMAGE, container_name: str = "vsis_g1") -> str:
+    """Build the fixed `docker run` command for the vsis_g1 runtime container."""
+    clean_img = (image_name or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+    clean_name = (container_name or "vsis_g1").strip() or "vsis_g1"
+    return (
+        f"docker run -d --restart={DEFAULT_RESTART_POLICY} "
+        f"--name {shlex.quote(clean_name)} "
+        "--network=host "
+        "--shm-size=8192m "
+        "--privileged "
+        "--cap-add=SYS_PTRACE "
+        "--cap-add=NET_ADMIN "
+        "--device /dev/:/dev/ "
+        "-v /tmp/.X11-unix:/tmp/.X11-unix:rw "
+        "-v /tmp:/tmp/ "
+        "-v /run/udev/:/run/udev/ "
+        "-v /etc/localtime:/etc/localtime:ro "
+        "-v /etc/timezone:/etc/timezone:ro "
+        f"{shlex.quote(clean_img)}"
+    )
 
 
 class DeploymentCore:
@@ -410,81 +461,103 @@ class DeploymentCore:
             "running_containers": containers
         }
 
-    def load_docker_image(self, remote_tar_path: str, stream_callback) -> Tuple[bool, str]:
+    def load_docker_image(
+        self, remote_tar_path: str, stream_callback, target_image: str = DEFAULT_DOCKER_IMAGE
+    ) -> Tuple[bool, str]:
         """
-        执行 docker load 导入镜像。
-        智能适配:
-        1. 标准 Docker Save (.tar / .tar.gz)
-        2. Containerd / OCI Image Layout (manifest/index 位于末尾，需物理解压支持 seek 或使用 ctr/skopeo)
+        导入 Docker 镜像：
+        1. Flat Rootfs 镜像归档 (.tar / .tar.gz) -> 使用 `docker import`（含 ENTRYPOINT/CMD/ENV --change 参数）
+        2. Docker Save / OCI 归档 (含 manifest.json / oci-layout) -> 回退 `docker load -i` / ctr / skopeo
         """
         if not ssh_manager.is_connected():
             stream_callback("[ERROR] 未连接至机器人！请先连接机器人。\n", True)
             return False, "未连接至机器人"
 
         # 检查远端镜像包文件是否存在
-        code_chk, out_chk, _ = ssh_manager.execute_command(f"ls -lh '{remote_tar_path}' 2>/dev/null", sudo=True)
+        code_chk, out_chk, _ = ssh_manager.execute_command(f"ls -lh {shlex.quote(remote_tar_path)} 2>/dev/null", sudo=True)
         if code_chk != 0 or not out_chk.strip():
             stream_callback(f"[ERROR] 远端镜像包不存在: {remote_tar_path}\n请先在上方执行【开始上传】将镜像传输至机器人！\n", True)
             return False, f"远端文件不存在: {remote_tar_path}"
 
+        target_img = (target_image or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+        import_cmd = build_docker_import_cmd(target_img)
         stream_callback(f"[INFO] 确认远端镜像文件: {out_chk.strip()}\n", False)
-        stream_callback("[INFO] 准备执行 Docker 镜像加载导入 (解压导入通常需要 1~3 分钟，请稍候)...\n", False)
+        stream_callback(f"[INFO] 准备导入 Docker 镜像 -> {target_img} (通常需要 1~3 分钟，请稍候)...\n", False)
 
-        # 构造高可靠多策略导入脚本:
-        # 策略 1: 若为 .gz/.tgz 且包含尾置元数据，先物理落盘解压为 .tar (支持 Docker 随机 seek 读取 manifest)，再 docker load -i
-        # 策略 2: 若 docker load 报 tar header 错，自动尝试 containerd 原生 ctr images import
-        # 策略 3: 完成后自动清理中间生成的临时 .tar 文件，保持 NVMe 空间整洁
         remote_dir = os.path.dirname(remote_tar_path).replace("\\", "/")
         base_name = os.path.basename(remote_tar_path)
         tar_uncompressed = os.path.join(remote_dir, base_name.replace(".tar.gz", ".tar").replace(".tgz", ".tar")).replace("\\", "/")
 
         import_script = f"""
 set -e
-SRC="{remote_tar_path}"
-TMP_TAR="{tar_uncompressed}"
+SRC={shlex.quote(remote_tar_path)}
+TMP_TAR={shlex.quote(tar_uncompressed)}
+TARGET_IMAGE={shlex.quote(target_img)}
 
-echo "[STEP 1/3] 检查镜像包压缩状态与磁盘空间..."
+echo "[STEP 1/3] 检查镜像包格式、压缩状态与磁盘空间..."
 IS_GZIP=0
 if [[ "$SRC" == *.gz ]] || [[ "$SRC" == *.tgz ]] || (file "$SRC" 2>/dev/null | grep -qi 'gzip'); then
     IS_GZIP=1
 fi
 
-if [ $IS_GZIP -eq 1 ]; then
-    echo "[STEP 2/3] 正在将 GZIP 镜像包物理完整解压为 TAR 归档 (预计需 30~60 秒)..."
-    if command -v pigz &>/dev/null; then
-        pigz -dc "$SRC" > "$TMP_TAR"
-    else
-        gzip -dc "$SRC" > "$TMP_TAR"
-    fi
-    LOAD_TARGET="$TMP_TAR"
-    echo "[INFO] 解压完成: $(ls -lh "$TMP_TAR" | awk '{{print $5}}')"
-else
-    LOAD_TARGET="$SRC"
+IS_FLAT=1
+if echo "$SRC" | grep -qi 'flat'; then
+    IS_FLAT=1
+elif tar -tf "$SRC" 2>/dev/null | head -n 32 | grep -Eq '^(\\./)?(manifest\\.json|oci-layout)$'; then
+    IS_FLAT=0
 fi
 
-echo "[STEP 3/3] 正在执行 Docker 镜像加载引擎解析导入..."
 SUCCESS=0
-if docker load -i "$LOAD_TARGET"; then
-    echo "[INFO] ✅ docker load -i 解析导入成功！"
-    SUCCESS=1
-elif command -v ctr &>/dev/null && ctr -n moby images import "$LOAD_TARGET" 2>/dev/null; then
-    echo "[INFO] ✅ containerd ctr 引擎解析导入成功！"
-    SUCCESS=1
-elif command -v skopeo &>/dev/null && skopeo copy "docker-archive:$LOAD_TARGET" "docker-daemon:imported:latest" 2>/dev/null; then
-    echo "[INFO] ✅ skopeo 引擎解析导入成功！"
-    SUCCESS=1
-fi
+LOAD_TARGET="$SRC"
+if [ $IS_FLAT -eq 1 ]; then
+    echo "[STEP 3/3] 正在通过 docker import 导入镜像: $TARGET_IMAGE ..."
+    if [ $IS_GZIP -eq 1 ]; then
+        if (set -o pipefail; if command -v pigz &>/dev/null; then pigz -dc "$SRC"; else gzip -dc "$SRC"; fi | {import_cmd}); then
+            echo "Loaded image: $TARGET_IMAGE"
+            echo "[INFO] docker import 镜像导入成功: $TARGET_IMAGE"
+            SUCCESS=1
+        fi
+    else
+        if (set -o pipefail; cat "$SRC" | {import_cmd}); then
+            echo "Loaded image: $TARGET_IMAGE"
+            echo "[INFO] docker import 镜像导入成功: $TARGET_IMAGE"
+            SUCCESS=1
+        fi
+    fi
+else
+    if [ $IS_GZIP -eq 1 ]; then
+        echo "[STEP 2/3] 正在将 GZIP 镜像包物理完整解压为 TAR 归档 (预计需 30~60 秒)..."
+        if command -v pigz &>/dev/null; then
+            pigz -dc "$SRC" > "$TMP_TAR"
+        else
+            gzip -dc "$SRC" > "$TMP_TAR"
+        fi
+        LOAD_TARGET="$TMP_TAR"
+        echo "[INFO] 解压完成: $(ls -lh "$TMP_TAR" | awk '{{print $5}}')"
+    fi
 
-# 清理中间解压的临时 .tar 文件，防止占满磁盘
-if [ "$LOAD_TARGET" == "$TMP_TAR" ] && [ -f "$TMP_TAR" ]; then
-    echo "[CLEANUP] 清理临时解压文件: $TMP_TAR"
-    rm -f "$TMP_TAR"
+    echo "[STEP 3/3] 正在执行 Docker 镜像加载引擎解析导入..."
+    if docker load -i "$LOAD_TARGET"; then
+        echo "[INFO] docker load -i 解析导入成功！"
+        SUCCESS=1
+    elif command -v ctr &>/dev/null && ctr -n moby images import "$LOAD_TARGET" 2>/dev/null; then
+        echo "[INFO] containerd ctr 引擎解析导入成功！"
+        SUCCESS=1
+    elif command -v skopeo &>/dev/null && skopeo copy "docker-archive:$LOAD_TARGET" "docker-daemon:imported:latest" 2>/dev/null; then
+        echo "[INFO] skopeo 引擎解析导入成功！"
+        SUCCESS=1
+    fi
+
+    if [ "$LOAD_TARGET" == "$TMP_TAR" ] && [ -f "$TMP_TAR" ]; then
+        echo "[CLEANUP] 清理临时解压文件: $TMP_TAR"
+        rm -f "$TMP_TAR"
+    fi
 fi
 
 if [ $SUCCESS -eq 1 ]; then
     exit 0
 else
-    echo "[ERROR] 所有镜像加载引擎均未能识别该镜像包"
+    echo "[ERROR] 镜像导入失败"
     exit 1
 fi
 """
@@ -500,8 +573,7 @@ fi
 
         code = ssh_manager.execute_command_stream(import_script, _capture_cb, sudo=True, timeout=1200.0)
         if code == 0:
-            if loaded_images:
-                self.last_loaded_image = loaded_images[-1]
+            self.last_loaded_image = loaded_images[-1] if loaded_images else target_img
             code_img, img_out, _ = ssh_manager.execute_command(
                 "docker images --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedAt}}' | head -n 5", sudo=True)
             stream_callback("\n[INFO] Docker 镜像层已导入完成。\n", False)
@@ -524,7 +596,7 @@ fi
             return False, "未连接至机器人"
 
         with self._container_lock:
-            image_name = image_name.strip() if image_name else "rl_cu118:2.0"
+            image_name = image_name.strip() if image_name else DEFAULT_DOCKER_IMAGE
             stream_callback(f"[INFO] 准备固化启动容器 [{container_name}]，选定镜像: {image_name} ...\n", False)
 
             # 1. 检查是否存在占用 400 端口的其他冲突容器 (若存在，先停止以释放 400 端口)
@@ -541,23 +613,8 @@ fi
             ssh_manager.execute_command(f"docker rm -f {container_name} 2>/dev/null || true", sudo=True)
             time.sleep(0.5)
 
-            # 3. 固化启动参数（按用户指定参数：--network=host, --shm-size=8192m, 挂载 /etc/localtime 与 /etc/timezone）
-            run_cmd = (
-                f"docker run -d --restart=unless-stopped "
-                f"--name {container_name} "
-                f"--network=host "
-                f"--shm-size=8192m "
-                f"--privileged "
-                f"--cap-add=SYS_PTRACE "
-                f"--cap-add=NET_ADMIN "
-                f"-v /dev:/dev "
-                f"-v /tmp/.X11-unix:/tmp/.X11-unix:rw "
-                f"-v /tmp:/tmp/ "
-                f"-v /run/udev/:/run/udev/ "
-                f"-v /etc/localtime:/etc/localtime:ro "
-                f"-v /etc/timezone:/etc/timezone:ro "
-                f"{image_name}"
-            )
+            # 3. 固化启动参数（--restart=on-failure, --network=host, --shm-size=8192m, --device /dev/:/dev/ 等）
+            run_cmd = build_docker_run_cmd(image_name, container_name)
 
             stream_callback(f"[INFO] 正在以固化参数启动容器 [{container_name}] (镜像: {image_name}) ...\n", False)
             code = ssh_manager.execute_command_stream(run_cmd, stream_callback, sudo=True, timeout=90.0)
@@ -755,7 +812,7 @@ fi
                 start_cmd = "docker exec -d vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && ./run_bg.sh'"
             else:
                 _cb("[INFO] 容器 vsis_g1 尚未创建，正在自动固化启动容器...\n", False)
-                ok_start, _ = self.start_container("rl_cu118:2.0", _cb)
+                ok_start, _ = self.start_container(DEFAULT_DOCKER_IMAGE, _cb)
                 time.sleep(1.5)
                 start_cmd = "docker exec -d vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && ./run_bg.sh'"
 
@@ -767,7 +824,6 @@ fi
         seen_lora_lines = set()
         max_wait_seconds = 45
         start_time = time.time()
-        ready_detected = False
 
         while (time.time() - start_time) < max_wait_seconds:
             time.sleep(0.8)
@@ -822,7 +878,6 @@ fi
             # 校验进程状态：运控与 LoRa 均处于运行状态
             status = self.get_robot_process_status()
             if status.get("g1_ctrl_running") and status.get("lora_recv_running"):
-                ready_detected = True
                 _cb("[PROGRESS 100%] [STEP 4/4] [SUCCESS] 🎉 运控主程序 (g1_ctrl_vsis) 与 LoRa 接收程序均已完全拉起并处于正常就绪状态！\n", False)
                 return True, "机载程序已成功启动并就绪"
 
@@ -917,7 +972,7 @@ fi
 
     def configure_autostart_and_robot_id(self, robot_id: str = "A") -> Dict[str, Any]:
         """
-        1. 写入联合自启动钩子 /docker_config/custom_startup.sh 并确保容器 RestartPolicy=unless-stopped
+        1. 写入联合自启动钩子 /docker_config/custom_startup.sh 并确保容器 RestartPolicy=on-failure
         2. 写入 robot_id 到 /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt
         """
         ok, clean_id, err_msg = validate_robot_id(robot_id)
@@ -937,7 +992,7 @@ fi
             ssh_manager.execute_command("docker exec vsis_g1 mkdir -p /docker_config 2>/dev/null || true", sudo=True)
             ssh_manager.execute_command("docker cp /docker_config/custom_startup.sh vsis_g1:/docker_config/custom_startup.sh 2>/dev/null || true", sudo=True)
             ssh_manager.execute_command("docker exec vsis_g1 chmod +x /docker_config/custom_startup.sh /opt/vsis_lower_computer/start_in_container.sh 2>/dev/null || true", sudo=True)
-            ssh_manager.execute_command("docker update --restart=unless-stopped vsis_g1 2>/dev/null || true", sudo=True)
+            ssh_manager.execute_command(f"docker update --restart={DEFAULT_RESTART_POLICY} vsis_g1 2>/dev/null || true", sudo=True)
 
         # 2. 写入 robot_id
         robot_id_file = "/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt"
@@ -1027,7 +1082,7 @@ fi
             "lower_http_running": lower_http_running,
             "g1_ctrl_running": bool(proc_st.get("g1_ctrl_running")),
             "robot_id": robot_id,
-            "msg": f"容器 vsis_g1 运行中" if is_vsis_g1_running else "容器 vsis_g1 未运行"
+            "msg": "容器 vsis_g1 运行中" if is_vsis_g1_running else "容器 vsis_g1 未运行"
         }
 
     def ensure_autostart_and_services(self) -> Dict[str, Any]:
@@ -1052,9 +1107,9 @@ fi
         if not status.get("running"):
             return {"success": False, "actions": actions, "status": status, "msg": "容器 vsis_g1 尚未创建或未运行"}
 
-        if status.get("restart_policy") != "unless-stopped":
-            ssh_manager.execute_command("docker update --restart=unless-stopped vsis_g1 2>/dev/null || true", sudo=True)
-            actions.append("设置容器 RestartPolicy=unless-stopped")
+        if status.get("restart_policy") != DEFAULT_RESTART_POLICY:
+            ssh_manager.execute_command(f"docker update --restart={DEFAULT_RESTART_POLICY} vsis_g1 2>/dev/null || true", sudo=True)
+            actions.append(f"设置容器 RestartPolicy={DEFAULT_RESTART_POLICY}")
 
         if not status.get("autostart_configured") or not status.get("lower_autostart_configured"):
             startup_script = self._render_unified_custom_startup()

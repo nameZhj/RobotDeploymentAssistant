@@ -9,12 +9,15 @@ from typing import Any, Callable, Optional, Tuple
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
-DEFAULT_REMOTE_TAR = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
+from backend.deployment_core import DEFAULT_REMOTE_IMAGE_TAR
+
+DEFAULT_REMOTE_TAR = DEFAULT_REMOTE_IMAGE_TAR
+
 ROBOT_ID_CHIPS: Tuple[str, ...] = ("A", "B", "C", "D", "R1", "G1_02")
 LOAD_STAGES = (
-    ("[STEP 1/", 12.0, "正在检查板载镜像压缩包..."),
+    ("[STEP 1/", 12.0, "正在检查板载镜像归档..."),
     ("[STEP 2/", 30.0, "正在解压镜像归档 (预计 30~60 秒)..."),
-    ("[STEP 3/", 55.0, "正在向 Docker 加载镜像层..."),
+    ("[STEP 3/", 55.0, "正在导入 Docker 镜像..."),
     ("固化启动容器", 75.0, "正在启动容器 vsis_g1 并同步配置..."),
     ("[5/6]", 90.0, "正在自动部署下位机 :8090 与桥接..."),
 )

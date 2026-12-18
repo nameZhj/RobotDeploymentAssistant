@@ -192,6 +192,9 @@ class WizardStep3Image(QWidget):
         res = pick_local_file_qt(self, "选择机器人 Docker 镜像文件 (.tar / .tar.gz)", "Docker Image (*.tar.gz *.tar *.gz *.tgz);;All (*.*)")
         if res.get("success"):
             self._selected_local_path = str(res.get("file_path") or "")
+            if fn := str(res.get("filename") or "").strip():
+                cur = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
+                self.remote_path_input.setText(f"{(cur.rsplit('/', 1)[0] or '/home/ubuntu') if '/' in cur else '/home/ubuntu'}/{fn}")
             self.lbl_picked_file.setText(f"{res.get('filename') or self._selected_local_path} ({res.get('size_gb') or 0} GB)")
             self.btn_start_upload.setEnabled(bool(self._selected_local_path) and not (ssh_manager.is_connected() and not ssh_manager.is_high_speed))
 
@@ -217,7 +220,7 @@ class WizardStep3Image(QWidget):
         if rp := str(res.get("remote_path") or "").strip(): self.remote_path_input.setText(rp)
         if res.get("skipped"):
             self._finish_upload_ui("板载文件校验一致，跳过重传", pct=100)
-            self._append_log("板载文件完整，正在自动触发 Docker Load 导入流程...")
+            self._append_log("板载文件完整，正在自动触发镜像导入流程...")
             if not self._load_triggered_on_done: self._load_triggered_on_done = True; self.start_docker_load()
             return
         self._upload_timer.start()
@@ -242,7 +245,7 @@ class WizardStep3Image(QWidget):
         st = str(p.get("status") or "")
         if st == "uploading": self.lbl_upload_status.setText(f"正在上传 {p.get('filename') or ''}...")
         elif st == "completed":
-            self._finish_upload_ui("上传完成", pct=100); self._append_log("SFTP 传输完成，正在自动触发 Docker Load 与容器启动流程...")
+            self._finish_upload_ui("上传完成", pct=100); self._append_log("SFTP 传输完成，正在自动触发镜像导入与容器启动流程...")
             if not self._load_triggered_on_done: self._load_triggered_on_done = True; self.start_docker_load()
         elif st in ("error", "canceled"):
             self._finish_upload_ui(str(p.get("error_msg") or ("上传已取消" if st == "canceled" else "SFTP 上传失败")), "warning" if st == "canceled" else "error")

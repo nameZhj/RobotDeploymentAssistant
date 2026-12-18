@@ -8,9 +8,9 @@ import logging
 import os
 import shlex
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
-from backend.deployment_core import deployment_core
+from backend.deployment_core import DEFAULT_DOCKER_IMAGE, DEFAULT_REMOTE_IMAGE_TAR, deployment_core
 from backend.ssh_client import ssh_manager
 from src.services.home_task_stream import QtTaskStreamEmitter, run_streaming_task
 
@@ -149,6 +149,8 @@ def _resolve_target_image(preferred_image: str) -> str:
                 ref = str(item).strip()
             if ref and "<none>" not in ref:
                 parsed_tags.append(ref)
+        if DEFAULT_DOCKER_IMAGE in parsed_tags:
+            return DEFAULT_DOCKER_IMAGE
         for ref in parsed_tags:
             if "vsis" in ref.lower() or "dancer" in ref.lower() or "rl_cu" in ref.lower():
                 return ref
@@ -156,12 +158,12 @@ def _resolve_target_image(preferred_image: str) -> str:
             return parsed_tags[0]
     except Exception:
         pass
-    return "rl_cu118:2.0"
+    return DEFAULT_DOCKER_IMAGE
 
 
 def run_base_image_pipeline_stream_op(
     emitter: QtTaskStreamEmitter,
-    remote_tar_path: str = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz",
+    remote_tar_path: str = DEFAULT_REMOTE_IMAGE_TAR,
     image_name: str = "",
     robot_ip: str = "",
     ssh_port: int = 22,
@@ -197,7 +199,9 @@ def run_base_image_pipeline_stream_op(
                         return False
                     cb(f"[SUCCESS] {up_msg}\n", False)
 
-                load_ok, load_msg = deployment_core.load_docker_image(remote_tar_path, cb)
+                load_ok, load_msg = deployment_core.load_docker_image(
+                    remote_tar_path, cb, target_image=image_name or DEFAULT_DOCKER_IMAGE
+                )
                 if not load_ok:
                     cb(f"[ERROR] {load_msg}\n", True)
                     return False

@@ -12,6 +12,7 @@ UPPER_DIR = str(REPO_ROOT / "upper_computer")
 if UPPER_DIR not in sys.path:
     sys.path.insert(0, UPPER_DIR)
 
+from backend import deployment_core as dc_mod
 from src.services.wizard_auto_connect import connect_wizard_auto_op
 
 
@@ -90,6 +91,67 @@ class TestWizardAutoConnectPriority(unittest.TestCase):
         )
         self.assertFalse(res["connected"])
         self.assertIn("未检测到可用 LoRa 串口", res["msg"])
+
+
+class _StubDockerSsh:
+    def __init__(self) -> None:
+        self.stream_cmds: list[str] = []
+
+    def is_connected(self) -> bool:
+        return True
+
+    def execute_command(self, cmd: str, sudo: bool = False, timeout: float = 30.0):
+        if "ls -lh" in cmd:
+            return 0, "-rw-r--r-- 1 ubuntu ubuntu 3.2G vsis_g1_flat.tar\n", ""
+        if "docker images" in cmd:
+            return 0, "vsis_dancer_cpu:2.7r\t3.2GB\tJust now\n", ""
+        return 0, "", ""
+
+    def execute_command_stream(self, cmd: str, callback, sudo: bool = False, timeout: float = 600.0) -> int:
+        self.stream_cmds.append(cmd)
+        callback("Loaded image: vsis_dancer_cpu:2.7r\n", False)
+        return 0
+
+
+class TestDockerDeployCommands(unittest.TestCase):
+    def test_docker_import_and_run_commands_match_new_spec(self) -> None:
+        imp_cmd = dc_mod.build_docker_import_cmd()
+        self.assertTrue(imp_cmd.startswith("docker import "))
+        self.assertTrue(imp_cmd.endswith("- vsis_dancer_cpu:2.7r"))
+        self.assertEqual(len(dc_mod.DOCKER_IMPORT_CHANGES), 17)
+        for ch in dc_mod.DOCKER_IMPORT_CHANGES:
+            self.assertIn(ch, imp_cmd)
+        self.assertIn('ENTRYPOINT ["/docker_config/entrypoint.sh"]', imp_cmd)
+        self.assertIn('CMD ["/usr/sbin/sshd","-D"]', imp_cmd)
+        self.assertIn("ENV SSH_PORT=300", imp_cmd)
+        self.assertIn("ENV DBUS_SYSTEM_BUS_ADDRESS=unix:path=/host/run/dbus/system_bus_socket", imp_cmd)
+
+        run_cmd = dc_mod.build_docker_run_cmd()
+        for token in (
+            "--restart=on-failure", "--name vsis_g1", "--network=host", "--shm-size=8192m",
+            "--privileged", "--cap-add=SYS_PTRACE", "--cap-add=NET_ADMIN", "--device /dev/:/dev/",
+            "-v /tmp/.X11-unix:/tmp/.X11-unix:rw", "-v /tmp:/tmp/", "-v /run/udev/:/run/udev/",
+            "-v /etc/localtime:/etc/localtime:ro", "-v /etc/timezone:/etc/timezone:ro", "vsis_dancer_cpu:2.7r",
+        ):
+            self.assertIn(token, run_cmd)
+        self.assertNotIn("--restart=unless-stopped", run_cmd)
+        self.assertNotIn("-v /dev:/dev", run_cmd)
+
+    def test_load_docker_image_uses_docker_import_for_flat_tar(self) -> None:
+        orig_mgr = dc_mod.ssh_manager
+        stub = _StubDockerSsh()
+        dc_mod.ssh_manager = stub
+        logs: list[str] = []
+        try:
+            core = dc_mod.DeploymentCore()
+            ok, msg = core.load_docker_image("/home/ubuntu/vsis_g1_flat.tar", lambda ln, _e=False: logs.append(ln))
+            self.assertTrue(ok, msg)
+            self.assertEqual(core.last_loaded_image, "vsis_dancer_cpu:2.7r")
+            self.assertEqual(len(stub.stream_cmds), 1)
+            self.assertIn('cat "$SRC" | docker import', stub.stream_cmds[0])
+            self.assertIn("- vsis_dancer_cpu:2.7r", stub.stream_cmds[0])
+        finally:
+            dc_mod.ssh_manager = orig_mgr
 
 
 if __name__ == "__main__":

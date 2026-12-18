@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional, Tuple
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
+from backend.deployment_core import DEFAULT_REMOTE_IMAGE_TAR as _DEFAULT_TAR
 from backend.ssh_client import ssh_manager
 from src.services.base_image_pipeline import run_base_image_pipeline_stream_op, start_sftp_image_upload
 from src.services.home_conn_ops import pick_local_file_qt
@@ -20,8 +21,6 @@ from src.services.home_task_stream import QtTaskStreamEmitter
 from src.ui.common.async_task import run_in_background
 from src.ui.home.ops_docker_container_card import OpsContainerIdCard as OpsContainerIdCard
 from src.ui.home.ops_ssh_prompt import prompt_temp_ssh_credentials
-
-_DEFAULT_TAR = "/home/ubuntu/vsis_dancer_cpu_1.0.tar.gz"
 
 
 def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[[], Any]] = None) -> QPushButton:
@@ -36,8 +35,8 @@ def parse_docker_load_stage(line: str) -> Optional[Tuple[float, str, str]]:
     t = str(line or "")
     if "[STEP 1/" in t: return (15.0, "步骤 1/5: 检查镜像包格式与磁盘...", "检测 GZIP / TAR 压缩状态与 NVMe 剩余空间")
     if "[STEP 2/" in t or any(k in t for k in ("解压", "pigz", "gzip")): return (35.0, "步骤 2/5: 正在解压镜像 TAR 归档...", "利用多核 pigz/gzip 解压缩 (预计 30~60 秒)")
-    if "解压完成" in t: return (50.0, "TAR 归档解压完成，准备导入 Docker...", "已落盘，正在调用 docker load")
-    if "[STEP 3/" in t or "docker load" in t: return (65.0, "步骤 3/5: 正在向 Docker 引擎加载镜像层...", "写入 Layer 分层数据与元数据")
+    if "解压完成" in t: return (50.0, "TAR 归档解压完成，准备导入 Docker...", "已落盘，正在导入镜像")
+    if "[STEP 3/" in t or "docker import" in t or "docker load" in t: return (65.0, "步骤 3/5: 正在向 Docker 导入镜像...", "写入镜像元数据与文件层")
     if "[STEP 4/" in t or "固化" in t: return (80.0, "步骤 4/5: 镜像导入成功，正在启动容器 vsis_g1...", "配置宿主网络、共享内存与硬件直通")
     if "[STEP 5/" in t or "自动编译" in t or "编译" in t: return (90.0, "步骤 5/5: 容器已启动，正在自动编译运控与通信程序...", "执行 make.sh / cmake 编译")
     if "[READY]" in t: return (98.0, "基础镜像重刷与下位机 (:8090) 注入就绪！", "vsis_g1 容器已启动并健康")
@@ -157,7 +156,7 @@ class OpsDockerImageCard(QFrame):
 
         self.upload_box, self.upload_bar, self.lbl_upload = self._mk_prog_box("#38bdf8", "等待上传..."); vl.addWidget(self.upload_box)
         self.load_box, self.load_bar, self.lbl_load = self._mk_prog_box("#10b981", "准备解压与导入..."); vl.addWidget(self.load_box)
-        self.btn_load = _btn("执行 docker load", self, slot=self.docker_load); vl.addWidget(self.btn_load)
+        self.btn_load = _btn("导入镜像", self, slot=self.docker_load); vl.addWidget(self.btn_load)
 
     def _mk_prog_box(self, color: str, text: str) -> Tuple[QFrame, QProgressBar, QLabel]:
         f = QFrame(self); f.hide(); f.setStyleSheet("background: rgba(0,0,0,76); border: 1px solid rgba(56,189,248,60); border-radius: 6px;")
@@ -233,7 +232,7 @@ class OpsDockerImageCard(QFrame):
         self.upload_bar.setValue(pct); self.lbl_upload.setText(f"{pct}% · {float(p.get('speed_mbps') or 0):.1f} MB/s")
         st = p.get("status")
         if st == "completed":
-            self._upload_timer.stop(); self._reset_upload_btns(); self._toast("镜像上传成功，自动执行 docker load...", "success"); self._chain_timer.start(600)
+            self._upload_timer.stop(); self._reset_upload_btns(); self._toast("镜像上传成功，自动导入镜像...", "success"); self._chain_timer.start(600)
         elif st in ("error", "canceled"):
             self._upload_timer.stop(); self._reset_upload_btns(); self._release_temp_ssh(); self.logMessage.emit(str(p.get("error_msg") or "上传终止"), True)
 
@@ -245,7 +244,7 @@ class OpsDockerImageCard(QFrame):
         if not tip: self._release_temp_ssh(); self._toast("严禁通过 LoRa 串口重刷基础镜像！请先选择高速 IP 目标（有线/Wi-Fi）", "warning"); return
         ctx = getattr(self, "_pending_ssh_ctx", None)
         if ctx is None:
-            ctx = prompt_temp_ssh_credentials(self, default_ip=tip, action_label="执行 docker load 与镜像重刷")
+            ctx = prompt_temp_ssh_credentials(self, default_ip=tip, action_label="镜像导入与重刷")
             if ctx is None: return
         ssh_ip, ssh_port, ssh_user, ssh_pw, auto_restart = ctx
         self._pending_ssh_ctx = None; self._last_auto_restart = auto_restart
@@ -271,7 +270,7 @@ class OpsDockerImageCard(QFrame):
 
     def _on_load_finished(self, tid: str, ok: bool, _summary: str) -> None:
         if self._closing or tid != self._active_load_task: return
-        self._active_load_task = None; self._pending_ssh_ctx = None; self._load_ticker.stop(); self.btn_load.setEnabled(True); self.btn_load.setText("执行 docker load")
+        self._active_load_task = None; self._pending_ssh_ctx = None; self._load_ticker.stop(); self.btn_load.setEnabled(True); self.btn_load.setText("导入镜像")
         if ok:
             self._load_pct = 100.0; self.load_bar.setValue(100)
             done_msg = "100% · 镜像重刷、容器启动与下位机注入完成 (临时 SSH 已断开)" if getattr(self, "_last_auto_restart", True) else "100% · 镜像加载完成 (未重启容器，临时 SSH 已断开)"

@@ -249,7 +249,7 @@ src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage viewport renderi
 src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 backend/__init__.py | VSISLAB 机器人助手 后端模块 | -
 backend/dance_updater.py | - | DanceUpdater
-backend/deployment_core.py | - | validate_robot_id, DeploymentCore
+backend/deployment_core.py | - | validate_robot_id, build_docker_import_cmd, build_docker_run_cmd, DeploymentCore
 backend/drivers/__init__.py | VSISLAB 机器人助手 - 驱动与下位机注入包 (backend.drivers) | -
 backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | filter_valid_lora_ports, probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
 backend/drivers/ch341_manager.py | VSISLAB 机器人助手 - CH341 驱动管理与下位机注入服务 | CH341Manager

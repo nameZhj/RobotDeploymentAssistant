@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
+from backend.deployment_core import DEFAULT_DOCKER_IMAGE
 from src.services.home_deploy_ops import (
     config_autostart_op, get_container_status_op, restart_container_op, run_start_container_stream_op, stop_container_op,
 )
@@ -92,7 +93,7 @@ class OpsContainerIdCard(QFrame):
         ir.addWidget(self.robot_id_input, 1); ir.addWidget(self.btn_write_id); vl.addLayout(ir)
         self.err_lbl = QLabel("", self); self.err_lbl.setStyleSheet("color: #f87171; font-size: 11px;"); self.err_lbl.hide(); vl.addWidget(self.err_lbl)
 
-        sr = QHBoxLayout(); self.image_combo = QComboBox(self); self.image_combo.addItem("rl_cu118:2.0", "rl_cu118:2.0")
+        sr = QHBoxLayout(); self.image_combo = QComboBox(self); self.image_combo.addItem(DEFAULT_DOCKER_IMAGE, DEFAULT_DOCKER_IMAGE)
         self.btn_start_container = _btn("启动容器", self, "primary", self.start_container)
         sr.addWidget(self.image_combo, 1); sr.addWidget(self.btn_start_container); vl.addLayout(sr)
         self.set_images_and_containers([], []); self.update_write_id_button()
@@ -184,7 +185,7 @@ class OpsContainerIdCard(QFrame):
     def start_container(self) -> None:
         ok, rid, err = self.validate_input_id(True)
         if not ok: self._toast(err, "error"); self.robot_id_input.setFocus(); return
-        img = str(self.image_combo.currentData() or "rl_cu118:2.0")
+        img = str(self.image_combo.currentData() or DEFAULT_DOCKER_IMAGE)
         self.robot_id_input.setText(rid); self.btn_start_container.setEnabled(False); self.btn_start_container.setText("正在启动容器..."); tip = self._target_ip()
         run_in_background(lambda: self._exec_start(rid, img, tip), on_done=self._on_start_dispatched, on_error=lambda e: self._on_start_dispatched({"success": False, "msg": str(e)}))
 
