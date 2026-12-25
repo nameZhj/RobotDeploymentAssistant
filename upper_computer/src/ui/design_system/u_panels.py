@@ -1,5 +1,5 @@
 # @file: src/ui/design_system/u_panels.py
-# @brief: Structural containers UPanel, UCollapsibleGroup (.group-card), UTable, and UEmpty for desktop v3 panels.
+# @brief: Structural containers UPanel (dark or ash-paper), UCollapsibleGroup, UTable, and UEmpty.
 # @exports: UPanel, UCollapsibleGroup, UTable, UEmpty
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ from PySide6.QtWidgets import (
 from src.ui.design_system.tokens import (
     C_CARD,
     C_PANEL,
+    C_SHEET,
+    C_SHEET_DIVIDER,
+    C_SHEET_EMPHASIS,
+    C_SHEET_TEXT,
+    C_SHEET_TEXT_2,
     C_TEXT_1,
     C_TEXT_2,
     C_TEXT_3,
@@ -31,7 +36,7 @@ from src.ui.design_system.u_buttons import UBadge, UHelpIcon, UIconButton
 
 
 class UPanel(QFrame):
-    """Standard #101114 bordered panel with optional compact 34px header toolbar."""
+    """Standard workspace panel supporting dark pine-green or ash-paper sheet mode."""
 
     def __init__(
         self,
@@ -39,27 +44,42 @@ class UPanel(QFrame):
         header_widgets: Sequence[QWidget] = (),
         parent: Optional[QWidget] = None,
         help_text: str = "",
+        paper: bool = False,
     ) -> None:
         super().__init__(parent)
+        self._paper = bool(paper)
         self._help_icon: Optional[UHelpIcon] = None
         self.setProperty("uniPanel", True)
+        if self._paper:
+            self.setProperty("paperSheet", True)
         self.root_layout = QVBoxLayout(self)
         self.root_layout.setContentsMargins(0, 0, 0, 0)
         self.root_layout.setSpacing(0)
 
+        head_bg = C_SHEET if self._paper else C_CARD
+        head_bd = C_SHEET_DIVIDER if self._paper else LINE
+        title_fg = C_SHEET_TEXT if self._paper else C_TEXT_1
+        body_bg = C_SHEET if self._paper else C_PANEL
+
         self.header_bar: Optional[QWidget] = None
         if title or header_widgets or help_text:
             self.header_bar = QFrame(self)
+            self.header_bar.setObjectName("uPanelHeader")
             self.header_bar.setFixedHeight(34)
             self.header_bar.setStyleSheet(
-                f"background: {C_CARD}; border: none; border-bottom: 1px solid {LINE}; "
-                f"border-top-left-radius: {R_CARD}px; border-top-right-radius: {R_CARD}px;"
+                f"QFrame#uPanelHeader {{ background: {head_bg}; border: none; border-bottom: 1px solid {head_bd}; "
+                f"border-top-left-radius: {R_CARD}px; border-top-right-radius: {R_CARD}px; }}"
             )
             hl = QHBoxLayout(self.header_bar)
             hl.setContentsMargins(10, 0, 8, 0)
-            hl.setSpacing(4)
+            hl.setSpacing(5)
+            if self._paper:
+                bar = QFrame(self.header_bar)
+                bar.setFixedSize(3, 12)
+                bar.setStyleSheet(f"background: {C_SHEET_EMPHASIS}; border: none;")
+                hl.addWidget(bar)
             self.title_label = QLabel(title, self.header_bar)
-            self.title_label.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1};")
+            self.title_label.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {title_fg}; border: none;")
             hl.addWidget(self.title_label)
             hl.addStretch(1)
             for w in header_widgets:
@@ -70,7 +90,7 @@ class UPanel(QFrame):
 
         self.body_widget = QWidget(self)
         self.body_widget.setObjectName("uPanelBody")
-        self.body_widget.setStyleSheet(f"#uPanelBody {{ background: {C_PANEL}; border: none; }}")
+        self.body_widget.setStyleSheet(f"#uPanelBody {{ background: {body_bg}; border: none; }}")
         self.body_layout = QVBoxLayout(self.body_widget)
         self.body_layout.setContentsMargins(8, 8, 8, 8)
         self.body_layout.setSpacing(6)
@@ -96,7 +116,7 @@ class UPanel(QFrame):
 
 
 class UCollapsibleGroup(QFrame):
-    """Collapsible .group-card for Trajectory Library with category rename and delete controls."""
+    """Collapsible category group for Trajectory Library (dark card or flat ash-paper directory)."""
 
     renameClicked = Signal(int)
     deleteClicked = Signal(int)
@@ -108,44 +128,62 @@ class UCollapsibleGroup(QFrame):
         item_count: int,
         expanded: bool = True,
         parent: Optional[QWidget] = None,
+        paper: bool = False,
     ) -> None:
         super().__init__(parent)
         self.group_id = group_id
         self._expanded = expanded
-        self.setStyleSheet(
-            f"UCollapsibleGroup {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px; }}"
-        )
+        self._paper = bool(paper)
+        if self._paper:
+            self.setStyleSheet(
+                f"UCollapsibleGroup {{ background: {C_SHEET}; border: none; border-bottom: 1px solid {C_SHEET_DIVIDER}; border-radius: 0px; }}"
+            )
+            head_css = f"background: {C_SHEET}; border: none; border-radius: 0px;"
+            title_fg, ico_fg = C_SHEET_TEXT, C_SHEET_TEXT_2
+        else:
+            self.setStyleSheet(
+                f"UCollapsibleGroup {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: {R_CARD}px; }}"
+            )
+            head_css = f"background: {C_CARD}; border: none; border-radius: {R_CARD}px;"
+            title_fg, ico_fg = C_TEXT_1, C_TEXT_2
+
         main_l = QVBoxLayout(self)
         main_l.setContentsMargins(0, 0, 0, 0)
         main_l.setSpacing(0)
 
         head = QFrame(self)
-        head.setFixedHeight(32)
-        head.setStyleSheet(f"background: {C_CARD}; border: none; border-radius: 6px;")
+        head.setObjectName("uGroupHeader")
+        head.setFixedHeight(30)
+        head.setStyleSheet(f"QFrame#uGroupHeader {{ {head_css} }}")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(6, 0, 6, 0)
+        hl.setContentsMargins(4, 0, 4, 0)
         hl.setSpacing(4)
 
         self.toggle_btn = UIconButton(
             "chevron_down" if expanded else "chevron_right",
             tooltip="展开 / 折叠分组",
             size=H_BTN_XS,
-            color=C_TEXT_2,
+            color=ico_fg,
         )
         self.toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.toggle_btn.clicked.connect(self.toggle)
         hl.addWidget(self.toggle_btn)
 
         self.name_label = QLabel(name, head)
-        self.name_label.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1};")
+        self.name_label.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {title_fg}; border: none;")
         hl.addWidget(self.name_label, 1)
 
-        hl.addWidget(UBadge(f"{item_count}条", tone="accent", parent=head))
+        if self._paper:
+            cnt = QLabel(f"{item_count}条", head)
+            cnt.setStyleSheet(f"color: {C_SHEET_EMPHASIS}; font-size: 11px; font-weight: 700; padding: 0 4px; border: none;")
+            hl.addWidget(cnt)
+        else:
+            hl.addWidget(UBadge(f"{item_count}条", tone="accent", parent=head))
 
-        self.del_btn = UIconButton("trash", tooltip="删除分组", size=H_BTN_XS, color=C_TEXT_3)
+        self.del_btn = UIconButton("trash", tooltip="删除分组", size=H_BTN_XS, color=ico_fg)
         self.del_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.del_btn.clicked.connect(lambda: self.deleteClicked.emit(self.group_id))
-        self.ren_btn = UIconButton("edit", tooltip="重命名分组", size=H_BTN_XS, color=C_TEXT_3)
+        self.ren_btn = UIconButton("edit", tooltip="重命名分组", size=H_BTN_XS, color=ico_fg)
         self.ren_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.ren_btn.clicked.connect(lambda: self.renameClicked.emit(self.group_id))
         hl.addWidget(self.ren_btn)
@@ -153,9 +191,10 @@ class UCollapsibleGroup(QFrame):
         main_l.addWidget(head)
 
         self.content_holder = QWidget(self)
+        self.content_holder.setStyleSheet(f"background: {C_SHEET if self._paper else 'transparent'}; border: none;")
         self.content_layout = QVBoxLayout(self.content_holder)
-        self.content_layout.setContentsMargins(4, 2, 4, 6)
-        self.content_layout.setSpacing(4)
+        self.content_layout.setContentsMargins(2 if self._paper else 4, 2, 2 if self._paper else 4, 4)
+        self.content_layout.setSpacing(0 if self._paper else 4)
         self.content_holder.setVisible(expanded)
         main_l.addWidget(self.content_holder)
 
@@ -163,8 +202,9 @@ class UCollapsibleGroup(QFrame):
         self._expanded = not self._expanded
         self.content_holder.setVisible(self._expanded)
         from src.ui.design_system.svg_icons import render_svg_icon
+        ico_fg = C_SHEET_TEXT_2 if self._paper else C_TEXT_2
         self.toggle_btn.setIcon(
-            render_svg_icon("chevron_down" if self._expanded else "chevron_right", color=C_TEXT_2, size=12)
+            render_svg_icon("chevron_down" if self._expanded else "chevron_right", color=ico_fg, size=12)
         )
 
 

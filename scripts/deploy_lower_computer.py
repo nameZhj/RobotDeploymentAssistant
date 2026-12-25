@@ -22,6 +22,82 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LOWER_DIR = REPO_ROOT / "lower_computer"
 TEXT_SUFFIXES = {".py", ".sh", ".txt", ".md", ".yaml", ".yml", ".json", ".service"}
 EXCLUDE_PARTS = {"__pycache__", ".pytest_cache", ".agent_workspace", "runtime_cache", "tests"}
+_LEGACY_CONTAINER_DIRS = (
+    "/opt/vsis_lower_computer",
+    "/opt/lower_computer",
+    "/home/ubuntu/lower_computer",
+    "/root/lower_computer",
+    "/tmp/vsis_lower_computer",
+)
+_LEGACY_HOST_DIRS = (
+    "/opt/vsis_lower_host_bridge",
+    "/opt/vsis_lower_computer",
+    "/opt/lower_computer",
+    "/home/ubuntu/lower_computer",
+    "/root/lower_computer",
+    "/tmp/vsis_lower_computer",
+)
+_FORBIDDEN_PREFIXES = ("/home/ubuntu/vsis_mimic_deploy", "/opt/vsis_nav")
+_UNSAFE_ROOT_DIRS = {"", "/", "/opt", "/home", "/home/ubuntu", "/root", "/tmp"}
+
+
+def _is_safe_cleanup_dir(path_str: str) -> bool:
+    norm = os.path.normpath((path_str or "").strip()).replace("\\", "/")
+    if norm in _UNSAFE_ROOT_DIRS or not norm.startswith("/"):
+        return False
+    return not any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_PREFIXES)
+
+
+def _cleanup_legacy_lower_computer(
+    ssh: paramiko.SSHClient,
+    args: argparse.Namespace,
+    pw: str,
+    emit: Callable[[str], None],
+) -> None:
+    """Stop residual lower_computer processes/services and remove legacy dirs safely."""
+    q_cont = shlex.quote(args.container)
+    host_dirs = []
+    for cand in (*_LEGACY_HOST_DIRS, args.bridge_dir):
+        if _is_safe_cleanup_dir(cand) and cand not in host_dirs:
+            host_dirs.append(cand)
+    cont_dirs = []
+    for cand in (*_LEGACY_CONTAINER_DIRS, args.install_dir):
+        if _is_safe_cleanup_dir(cand) and cand not in cont_dirs:
+            cont_dirs.append(cand)
+
+    host_rm = " ".join(
+        f'if [ -e {shlex.quote(d)} ]; then echo "HOST_RM:{d}"; rm -rf {shlex.quote(d)}; fi'
+        for d in host_dirs
+    )
+    host_cmd = (
+        "systemctl stop vsis-lower-computer.service vsis-lower-host-bridge.service 2>/dev/null || true; "
+        "pkill -f 'host_wifi_bridge\\.py' 2>/dev/null || true; "
+        "pkill -f 'lower_computer/main\\.py' 2>/dev/null || true; "
+        "pkill -f 'vsis_lower_computer/main\\.py' 2>/dev/null || true; "
+        "rm -f /tmp/vsis_lower_deploy*.tar.gz /tmp/vsis_start_in_container.sh /tmp/vsis_start_host_bridge.sh; "
+        f"{host_rm}"
+    )
+    rc_h, out_h, err_h = _ssh_exec(ssh, f"sudo -S -k -p '' bash -c {shlex.quote(host_cmd)}", sudo_pw=pw, timeout_s=25.0)
+    if out_h.strip():
+        emit(f"[CLEAN] 宿主机旧版清理: {out_h.strip().replace(chr(10), ', ')}")
+    elif rc_h != 0 and err_h.strip():
+        emit(f"[WARN] 宿主机旧版清理告警: {err_h.strip()}")
+
+    cont_rm = " ".join(
+        f'if [ -e {shlex.quote(d)} ]; then echo "CONT_RM:{d}"; rm -rf {shlex.quote(d)}; fi'
+        for d in cont_dirs
+    )
+    cont_cmd = (
+        "pkill -f 'lower_computer/main\\.py' 2>/dev/null || true; "
+        "pkill -f 'vsis_lower_computer/main\\.py' 2>/dev/null || true; "
+        "pkill -f 'vsis_http_slam_tap' 2>/dev/null || true; "
+        f"{cont_rm}"
+    )
+    rc_c, out_c, err_c = _docker_ssh_exec(ssh, f"docker exec {q_cont} bash -c {shlex.quote(cont_cmd)}", pw=pw, timeout_s=25.0)
+    if out_c.strip():
+        emit(f"[CLEAN] 容器内旧版清理: {out_c.strip().replace(chr(10), ', ')}")
+    elif rc_c != 0 and err_c.strip():
+        emit(f"[WARN] 容器内旧版清理告警: {err_c.strip()}")
 
 
 def _ensure_utf8_console() -> None:
@@ -340,11 +416,13 @@ def deploy_over_ssh_client(
     pw: str,
     args: Optional[argparse.Namespace] = None,
     log_fn: Optional[Callable[[str], None]] = None,
+    lower_root: Optional[Path] = None,
+    clean_legacy: bool = False,
 ) -> int:
     """Reuse an already-connected Paramiko SSHClient to deploy lower_computer + host bridge + systemd + health check."""
     args = args or _default_deploy_args(password=pw)
     emit = log_fn or (lambda msg: print(msg))
-    tar_bytes, file_count = build_lower_tar_bytes()
+    tar_bytes, file_count = build_lower_tar_bytes(lower_root or LOWER_DIR)
     emit(f"[2/6] 已打包 lower_computer 运行时 ({file_count} 个文件, {len(tar_bytes) // 1024} KB, LF 换行已对齐)")
 
     q_cont = shlex.quote(args.container)
@@ -408,6 +486,9 @@ def deploy_over_ssh_client(
         )
         return 0 if (post["container_hook_ok"] and post["http_healthy"]) else 7
 
+    if clean_legacy and not getattr(args, "ensure_only", False):
+        _cleanup_legacy_lower_computer(ssh, args, pw, emit)
+
     remote_tar = f"/tmp/vsis_lower_deploy_{os.getpid()}.tar.gz"
     _upload_bytes(ssh, remote_tar, tar_bytes)
 
@@ -462,7 +543,8 @@ def deploy_over_ssh_client(
         _ssh_exec(ssh, f"rm -f {remote_tar}")
         emit("[5/6] 已按 --skip-host-bridge 跳过宿主机桥接部署")
 
-    auto_script = REPO_ROOT / "scripts" / "robot_auto_deploy.sh"
+    local_sync_script = Path(__file__).resolve().parent / "robot_auto_deploy.sh"
+    auto_script = local_sync_script if local_sync_script.is_file() else (REPO_ROOT / "scripts" / "robot_auto_deploy.sh")
     if auto_script.is_file():
         raw_sync_sh = auto_script.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         _upload_bytes(ssh, "/tmp/vsis_robot_auto_deploy.sh", raw_sync_sh)
@@ -541,6 +623,20 @@ def deploy_over_ssh_client(
     rc_v, out_v, err_v = _docker_ssh_exec(ssh, f"docker exec {q_cont} python3 -c {shlex.quote(verify_py)}", pw=pw, timeout_s=20.0)
     emit(out_v or err_v)
     if rc_v != 0 or "/api/v1/health 200" not in out_v:
+        _, tail_c, _ = _docker_ssh_exec(
+            ssh,
+            f"docker exec {q_cont} tail -n 40 {shlex.quote(args.install_dir + '/lower_computer.log')} 2>/dev/null || true",
+            pw=pw, timeout_s=10.0,
+        )
+        if tail_c.strip():
+            emit(f"[LOG] 容器下位机日志尾部 ({args.install_dir}/lower_computer.log):\n{tail_c.strip()}")
+        _, tail_h, _ = _ssh_exec(
+            ssh,
+            f"sudo -S -k -p '' tail -n 40 {shlex.quote(args.bridge_dir + '/host_bridge.log')} 2>/dev/null || true",
+            sudo_pw=pw, timeout_s=10.0,
+        )
+        if tail_h.strip():
+            emit(f"[LOG] 宿主机桥接日志尾部 ({args.bridge_dir}/host_bridge.log):\n{tail_h.strip()}")
         emit("[ERROR] 下位机 HTTP 服务自检未通过，请查看容器内 /opt/vsis_lower_computer/lower_computer.log")
         return 7
     emit("[6/6] 下位机 :8090 与 host_wifi_bridge :8091 验证健康 (200 OK)")

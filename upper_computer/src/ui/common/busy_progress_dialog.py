@@ -23,7 +23,7 @@ class BusyProgressDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self.setFixedSize(400, 148)
         self.setStyleSheet(
-            f"QDialog {{ background: {C_FLOAT}; border: 1px solid {LINE_STRONG}; border-radius: 10px; }}"
+            f"QDialog {{ background: {C_FLOAT}; border: 1px solid {LINE_STRONG}; border-radius: 3px; }}"
             f"QLabel {{ color: {C_TEXT_1}; background: transparent; border: none; }}"
             f"QProgressBar {{ background: #141922; border: 1px solid {LINE_STRONG}; border-radius: 5px; height: 10px; }}"
             f"QProgressBar::chunk {{ background: {C_ACCENT}; border-radius: 4px; }}"

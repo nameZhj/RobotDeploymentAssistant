@@ -138,15 +138,13 @@ class LicenseService:
                 "msg": "正在高速流式传输镜像包..."
             }
 
-        # 1. 尝试读取远端 License 是否存在
+        # 1. 优先读取容器内 License，回退宿主机
         remote_lic_path = "/home/ubuntu/vsis_mimic_deploy/license.json"
-        ok_lic, lic_content = ssh_manager.read_remote_text_file(remote_lic_path)
-        if not ok_lic or not lic_content.strip():
-            # 容器内部读取
-            code, out, _ = ssh_manager.execute_command(f"docker exec vsis_g1 cat {remote_lic_path} 2>/dev/null", sudo=True)
-            if code == 0 and out.strip():
-                lic_content = out
-                ok_lic = True
+        code_l, out_l, _ = ssh_manager.execute_command(f"docker exec vsis_g1 cat {remote_lic_path} 2>/dev/null || true", sudo=True)
+        if code_l == 0 and out_l.strip():
+            ok_lic, lic_content = True, out_l
+        else:
+            ok_lic, lic_content = ssh_manager.read_remote_text_file(remote_lic_path)
 
         has_license = bool(ok_lic and lic_content.strip())
         
@@ -172,31 +170,41 @@ class LicenseService:
         code_ps, ps_out, _ = ssh_manager.execute_command("docker ps --filter name=vsis_g1 --format '{{.Names}}'", sudo=True)
         is_container_running = bool((code_p400 == 0 and p400_out.strip()) or (code_ps == 0 and "vsis_g1" in ps_out))
 
-        # 5. 检查机载程序运行状态
-        code_ctrl, out_ctrl, _ = ssh_manager.execute_command("pgrep -f g1_ctrl_vsis", sudo=True)
-        is_ctrl_running = bool(code_ctrl == 0 and out_ctrl.strip())
-        code_lora, out_lora, _ = ssh_manager.execute_command("pgrep -f lora_recv_group", sudo=True)
-        is_lora_running = bool(code_lora == 0 and out_lora.strip())
+        # 5. 使用真实非僵尸进程检测机载程序运行状态
+        proc_st = deployment_core.get_robot_process_status()
+        is_ctrl_running = bool(proc_st.get("g1_ctrl_running"))
+        is_lora_running = bool(proc_st.get("lora_recv_running"))
 
-        # 6. 读取 Robot ID
-        ok_id, id_txt = ssh_manager.read_remote_text_file("/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
-        robot_id = id_txt.strip() if ok_id and id_txt.strip() else "A"
+        # 6. 优先读取容器内 Robot ID，回退宿主机
+        _, c_id_out, _ = ssh_manager.execute_command(
+            "docker exec vsis_g1 cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null || true",
+            sudo=True,
+        )
+        robot_id = c_id_out.strip()
+        if not robot_id:
+            ok_id, id_txt = ssh_manager.read_remote_text_file("/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
+            robot_id = id_txt.strip() if ok_id and id_txt.strip() else "A"
 
-        # 7. 校验日志中是否存在 [SKIP] not licensed
+        # 7. 优先读取容器内 sec_run.log，校验 [SKIP] not licensed 与致命错误
+        from backend.deployment_core import _detect_ctrl_fatal_error
         has_skip = False
+        fatal_err = ""
         if has_license and is_container_running:
-            check_cmd = "cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80"
-            code_log, log_out, _ = ssh_manager.execute_command(check_cmd, sudo=True)
+            c_name = p400_out.strip().split('\n')[0] if p400_out.strip() else "vsis_g1"
+            _, log_out, _ = ssh_manager.execute_command(
+                f"docker exec {c_name} cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80",
+                sudo=True,
+            )
             if not log_out.strip():
-                c_name = p400_out.strip().split('\n')[0] if p400_out.strip() else "vsis_g1"
-                _, log_out, _ = ssh_manager.execute_command(f"docker exec {c_name} cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
+                _, log_out, _ = ssh_manager.execute_command("cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
             has_skip = bool("[SKIP] not licensed" in log_out or "not licensed" in log_out)
+            fatal_err = _detect_ctrl_fatal_error(log_out)
 
-        # 只有在：有 License + 机器码匹配 + 日志无跳过 时，才算 License 有效
-        license_valid = bool(has_license and is_mid_matched and not has_skip)
+        # 只有在：有 License + 机器码匹配 + 日志无跳过/致命错误 时，才算 License 有效
+        license_valid = bool(has_license and is_mid_matched and not has_skip and not fatal_err)
         
-        # 判定是否首次部署向导 (全套就绪才判定为 False，否则一律 True 引导进入向导)
-        first_time = not (has_license and license_valid and is_container_running and is_ctrl_running and is_lora_running)
+        # 判定是否首次部署向导 (核心运控就绪即可，不强制依赖可选串口模块)
+        first_time = not (has_license and license_valid and is_container_running and is_ctrl_running)
 
         return {
             "connected": True,
@@ -223,23 +231,27 @@ class LicenseService:
         """
         remote_path = "/home/ubuntu/vsis_mimic_deploy/license.json"
 
-        # 0. 前置检查：若现有 License 文件与传入的内容相同且无 [SKIP] not licensed，直接返回成功
-        ok_cur, cur_lic_str = ssh_manager.read_remote_text_file(remote_path)
-        if ok_cur and cur_lic_str.strip():
+        # 0. 前置检查：仅当容器内 License 完全一致、无跳过/致命错误且核心运控真实存活时跳过重写
+        _, cur_lic_out, _ = ssh_manager.execute_command(f"docker exec vsis_g1 cat {remote_path} 2>/dev/null || true", sudo=True)
+        if not cur_lic_out.strip():
+            _, cur_lic_out = ssh_manager.read_remote_text_file(remote_path)
+        if cur_lic_out and cur_lic_out.strip():
             try:
                 import json
-                cur_data = json.loads(cur_lic_str.strip())
+                from backend.deployment_core import _detect_ctrl_fatal_error
+                cur_data = json.loads(cur_lic_out.strip())
                 new_data = json.loads(license_json_str.strip())
                 if cur_data == new_data:
-                    # 检查运行日志是否有 [SKIP] not licensed
-                    check_cmd = "cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80"
-                    _, log_out, _ = ssh_manager.execute_command(check_cmd, sudo=True)
-                    if "[SKIP] not licensed" not in log_out and "not licensed" not in log_out:
+                    _, log_out, _ = ssh_manager.execute_command("docker exec vsis_g1 cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
+                    if not log_out.strip():
+                        _, log_out, _ = ssh_manager.execute_command("cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
+                    ctrl_ok = bool(deployment_core.get_robot_process_status().get("g1_ctrl_running"))
+                    if ctrl_ok and "[SKIP] not licensed" not in log_out and "not licensed" not in log_out and not _detect_ctrl_fatal_error(log_out):
                         return {
                             "success": True,
                             "already_identical": True,
                             "has_skip": False,
-                            "msg": "检测到机器人端已存在完全相同的有效 License 授权文件，且所有舞蹈均已授权就绪，无需重复导入！"
+                            "msg": "检测到机器人端已存在完全相同的有效 License 授权文件，且核心运控运行正常，无需重复导入！"
                         }
             except Exception:
                 pass
@@ -276,17 +288,27 @@ class LicenseService:
         # 4. 等待 2 秒让主控程序完成模型加载与 License 初始化
         time.sleep(2.0)
 
-        # 5. 读取主控日志并校验各舞蹈是否存在 [SKIP] not licensed
-        check_cmd = "cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80"
-        code_log, log_out, _ = ssh_manager.execute_command(check_cmd, sudo=True)
+        # 5. 优先读取容器内主控日志并校验 License、致命启动错误及真实存活状态
+        log_out = ""
+        ctrl_alive = False
+        for c_name in c_names:
+            _, c_log, _ = ssh_manager.execute_command(f"docker exec {c_name} cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
+            if c_log.strip():
+                log_out = c_log
+            _, ps_out, _ = ssh_manager.execute_command(f"docker exec {c_name} ps -eo pid=,stat=,args= 2>/dev/null || true", sudo=True)
+            if ps_out.strip():
+                from backend.deployment_core import _has_live_process
+                if _has_live_process(ps_out, "g1_ctrl_vsis"):
+                    ctrl_alive = True
+            if log_out.strip() and ctrl_alive:
+                break
         if not log_out.strip():
-            for c_name in c_names:
-                code_log, log_out, _ = ssh_manager.execute_command(f"docker exec {c_name} cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
-                if log_out.strip():
-                    break
+            _, log_out, _ = ssh_manager.execute_command("cat /home/ubuntu/vsis_mimic_deploy/log/sec_run.log 2>/dev/null | tail -n 80", sudo=True)
 
+        from backend.deployment_core import _detect_ctrl_fatal_error
         has_skip = bool("[SKIP] not licensed" in log_out or "not licensed" in log_out)
-        
+        fatal_err = _detect_ctrl_fatal_error(log_out)
+
         if has_skip:
             logger.error(f"[LICENSE 校验失败] 容器已重启，但在日志中检测到舞蹈跳过标记 [SKIP] not licensed！\n日志片段:\n{log_out[-400:]}")
             return {
@@ -296,15 +318,24 @@ class LicenseService:
                 "msg": "License 已导入并重启，但在日志中检测到 [SKIP] not licensed 标记，部分舞蹈未获得授权！",
                 "log_snippet": log_out[-600:] if log_out else ""
             }
-        else:
-            logger.info(f"[LICENSE 部署与校验成功] License 成功部署生效并重启！日志确认各舞蹈无 [SKIP] not licensed 标记。")
+        if fatal_err or not ctrl_alive:
+            reason = fatal_err or "核心运控 g1_ctrl_vsis 未存活或已退出"
+            logger.error(f"[LICENSE 重启失败] {reason}")
             return {
-                "success": True,
+                "success": False,
                 "has_skip": False,
                 "path": remote_path,
-                "msg": "License 成功部署并重启生效！主控日志确认各舞蹈正常加载，无未授权跳过情况。",
+                "msg": f"License 已写入，但核心运控启动失败: {reason}",
                 "log_snippet": log_out[-600:] if log_out else ""
             }
+        logger.info("[LICENSE 部署与校验成功] License 已部署生效，核心运控存活且无未授权跳过。")
+        return {
+            "success": True,
+            "has_skip": False,
+            "path": remote_path,
+            "msg": "License 成功部署并重启生效！核心运控存活，无未授权跳过情况。",
+            "log_snippet": log_out[-600:] if log_out else ""
+        }
 
 
 license_service = LicenseService()

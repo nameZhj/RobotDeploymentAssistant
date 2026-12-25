@@ -99,7 +99,7 @@ class WizardStep1ConnectPrecheck(QWidget):
 
     def _on_lora_only(self, _lora_port: str) -> None:
         if not self._closing and self._toast_mgr is not None:
-            self._toast_mgr.show_toast("仅检测到 LoRa 串口，请先连接 LoRa SSH 配置 Wi-Fi", "info")
+            self._toast_mgr.show_toast("仅检测到 LingBridge，请先连接 LingBridge 配置 Wi-Fi", "info")
 
     def on_enter(self, auto_trigger: bool = True) -> None:
         if not ssh_manager.is_connected():

@@ -143,7 +143,7 @@ class OpsTabImage(QWidget):
     def on_activated(self) -> None:
         if self._is_lora_mode():
             self._process_poll_timer.stop()
-            self.append_log("当前通过 LoRa 串口连接，仅支持「网络管理」配网；舞蹈热更新与容器管理请接入有线或无线网络。", True)
+            self.append_log("当前通过 LingBridge 连接，仅支持「网络管理」配网；舞蹈热更新与容器管理请接入有线或无线网络。", True)
             return
         self.load_images()
         self.check_container_status()

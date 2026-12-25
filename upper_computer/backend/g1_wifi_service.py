@@ -76,7 +76,7 @@ class G1WifiService:
         return {
             "ok": True, "transport": "lora_serial", "lora_port": use_port,
             "lora_baud": use_baud, "target_id": cfg.get("target_id", target_id or "ALL"),
-            "message": f"无线配网备用通道已绑定 LoRa 串口 [{use_port} @ {use_baud}]",
+            "message": f"无线配网备用通道已绑定 LingBridge [{use_port} @ {use_baud}]",
         }
 
     def _get_http(self, timeout_s: float = 2.0) -> Any:
@@ -263,11 +263,11 @@ class G1WifiService:
                 f"若要通过网线配置未添加的新机器人，请在顶部切换运维目标为「自动单机 (有线 > 串口 > 无线)」"
             )
         if mode == "ops_fleet":
-            return f"目标 {target_host or '未知IP'} 有线/LoRa串口/无线均不可达，请检查网线或开机状态"
+            return f"目标 {target_host or '未知IP'} 有线/LingBridge/无线均不可达，请检查网线或开机状态"
         if mode == "lora_only":
-            return "未探测到在线 LoRa 串口下位机，请检查 USB-CH341 串口连接"
+            return "未探测到在线 LingBridge 下位机，请检查 USB-CH341 串口连接"
         if not local_eth.get("nic_ready"):
-            return "请设本机有线 IP、接 LoRa 串口或绑定机器人 Wi-Fi IP"
+            return "请设本机有线 IP、接 LingBridge 或绑定机器人 Wi-Fi IP"
         return "未探测到在线下位机，请确认设备已开机且在同网段"
 
     def _probe_wired_http(
@@ -461,7 +461,7 @@ class G1WifiService:
                 return {
                     "available": False, "port": active_port, "baudrate": self.lora_baud,
                     "auto_connected": False, "conflict_robot_id": actual_rid, "ack_data": {},
-                    "message": f"LoRa 目标机实为 {actual_rid}，与选定 {clean_tid} 不符",
+                    "message": f"LingBridge 目标机实为 {actual_rid}，与选定 {clean_tid} 不符",
                 }
             return {
                 "available": True, "port": active_port, "baudrate": self.lora_baud,
@@ -556,7 +556,7 @@ class G1WifiService:
             detected_ifname = str(wdata.get("ifname") or "")
             extra_ch = []
             if lora["available"]:
-                extra_ch.append(f"LoRa ({lora['port']})")
+                extra_ch.append(f"LingBridge ({lora['port']})")
             if wifi_lan["available"]:
                 extra_ch.append(f"Wi-Fi ({wifi_lan['host']})")
             if not wifi_ok and wifi_error:
@@ -595,7 +595,7 @@ class G1WifiService:
                 wifi_error = "" if wifi_ok else str(st_data.get("message") or "")
             else:
                 wifi_ok, wifi_error = False, err_st
-            msg = f"已通过 CH32 LoRa HTTP (:8090) 连接下位机 ({lora['port']})"
+            msg = f"已通过 LingBridge 连接下位机 ({lora['port']})"
         elif wifi_lan["available"]:
             active = "wifi_http"
             wdata = wifi_lan["data"]
@@ -776,9 +776,9 @@ class G1WifiService:
                     "lora_port": pick["port"], "ifname": str(ad.get("ifname") or ifname),
                     "state": ad.get("state") or {}, "saved_profiles": ad.get("saved_profiles") or {},
                     "wired_interfaces": ad.get("wired_interfaces") or [],
-                    "message": ad.get("message", "CH32 LoRa HTTP (:8090) 探测完成"),
+                    "message": ad.get("message", "LingBridge 探测完成"),
                 }
-            return {"ok": False, "transport": "lora_serial", "message": err_s or "CH32 LoRa HTTP 状态查询超时"}
+            return {"ok": False, "transport": "lora_serial", "message": err_s or "LingBridge 状态查询超时"}
         return {"ok": False, "transport": "none", "message": self._no_channel_msg(pick)}
 
     def scan_wifi(
@@ -827,9 +827,9 @@ class G1WifiService:
                 return {
                     "ok": bool(ad.get("ok")), "transport": "lora_serial", "lora_port": pick["port"],
                     "ifname": str(ad.get("ifname") or ifname), "networks": nets, "ap_count": int(ad.get("ap_count", len(nets))),
-                    "message": ad.get("message") or f"通过 CH32 LoRa HTTP 扫描到 {len(nets)} 个 Wi-Fi 网络",
+                    "message": ad.get("message") or f"通过 LingBridge 扫描到 {len(nets)} 个 Wi-Fi 网络",
                 }
-            return {"ok": False, "transport": "lora_serial", "networks": [], "ap_count": 0, "message": err_sc or "CH32 LoRa Wi-Fi 扫描超时"}
+            return {"ok": False, "transport": "lora_serial", "networks": [], "ap_count": 0, "message": err_sc or "LingBridge Wi-Fi 扫描超时"}
         return {"ok": False, "transport": "none", "networks": [], "ap_count": 0, "message": self._no_channel_msg(pick)}
 
     def _handoff_over_wifi_disconnect(
@@ -964,9 +964,9 @@ class G1WifiService:
                     "ok": ok_c and bool(ad.get("ok", False)), "transport": "lora_serial", "lora_port": pick["port"],
                     "ssid": clean_ssid, "ifname": ifname, "state": state,
                     "error_code": ad.get("error_code", ""),
-                    "message": ad.get("message") or err_c or "CH32 LoRa 配网请求已完成",
+                    "message": ad.get("message") or err_c or "LingBridge 配网请求已完成",
                 }
-            return {"ok": False, "transport": "lora_serial", "message": err_c or "CH32 LoRa 连接 Wi-Fi 超时"}
+            return {"ok": False, "transport": "lora_serial", "message": err_c or "LingBridge 连接 Wi-Fi 超时"}
         return {"ok": False, "transport": "none", "message": self._no_channel_msg(pick)}
 
     def configure_ipv4(
@@ -1061,7 +1061,7 @@ class G1WifiService:
                     "error_code": ad.get("error_code", ""),
                     "message": ad.get("message") or err_ip or "",
                 }
-            return {"ok": False, "transport": "lora_serial", "message": err_ip or "CH32 LoRa 配置 IPv4 超时"}
+            return {"ok": False, "transport": "lora_serial", "message": err_ip or "LingBridge 配置 IPv4 超时"}
         return {"ok": False, "transport": "none", "message": self._no_channel_msg(pick)}
 
     def _no_channel_msg(self, pick: Dict[str, Any]) -> str:

@@ -60,9 +60,9 @@ class WizardStep3Image(QWidget):
         host = QWidget(scroll); col = QVBoxLayout(host); col.setContentsMargins(0, 0, 4, 0); col.setSpacing(10)
 
         self._hint_banner = _lbl("", host); self._hint_banner.setWordWrap(True); self._hint_banner.hide()
-        self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", ""); col.addWidget(self._hint_banner)
+        self._set_banner("#8FE1BE", "rgba(143, 225, 190, 28)", "#8FE1BE", ""); col.addWidget(self._hint_banner)
 
-        ca, la, self._lbl_image_badge = _card(host, "镜像管理", "检测中...", "font-size: 11px; color: #9ca3af;")
+        ca, la, self._lbl_image_badge = _card(host, "镜像管理", "检测中...", "font-size: 11px; color: #B2C4BC;")
         pr = QHBoxLayout()
         self.btn_pick_file = _btn("选择镜像文件", ca, on_click=self.pick_image_file)
         self.lbl_picked_file = _lbl("尚未选择文件", ca)
@@ -71,10 +71,10 @@ class WizardStep3Image(QWidget):
         for w, st in ((self.btn_pick_file, 0), (self.lbl_picked_file, 1), (self.btn_start_upload, 0), (self.btn_cancel_upload, 0)): pr.addWidget(w, st)
         la.addLayout(pr)
 
-        self.upload_wrap, self.lbl_upload_status, self.lbl_upload_pct, self.upload_bar = _progress_box(ca, "准备上传...", "#38bdf8")
+        self.upload_wrap, self.lbl_upload_status, self.lbl_upload_pct, self.upload_bar = _progress_box(ca, "准备上传...", "#FFD3B0")
         ub = QHBoxLayout()
-        self.lbl_upload_detail = _lbl("0 MB / 0 MB", self.upload_wrap, "color: #64748b; font-size: 10px;")
-        self.lbl_upload_speed = _lbl("0.0 MB/s · 剩余 --", self.upload_wrap, "color: #64748b; font-size: 10px;")
+        self.lbl_upload_detail = _lbl("0 MB / 0 MB", self.upload_wrap, "color: #7F968C; font-size: 10px;")
+        self.lbl_upload_speed = _lbl("0.0 MB/s · 剩余 --", self.upload_wrap, "color: #7F968C; font-size: 10px;")
         ub.addWidget(self.lbl_upload_detail); ub.addStretch(1); ub.addWidget(self.lbl_upload_speed)
         self.upload_wrap.layout().addLayout(ub); la.addWidget(self.upload_wrap)
 
@@ -82,12 +82,12 @@ class WizardStep3Image(QWidget):
         self.remote_path_input = QLineEdit(_DEFAULT_REMOTE_TAR, ca); self.remote_path_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.btn_load_image = _btn("导入并启动", ca, "primary", self.start_docker_load)
         lr.addWidget(self.remote_path_input, 1); lr.addWidget(self.btn_load_image); la.addLayout(lr)
-        self.load_wrap, self.lbl_load_stage, self.lbl_load_pct, self.load_bar = _progress_box(ca, "准备解压加载镜像...", "#00f0ff")
+        self.load_wrap, self.lbl_load_stage, self.lbl_load_pct, self.load_bar = _progress_box(ca, "准备解压加载镜像...", "#FFBE8C")
         la.addWidget(self.load_wrap); col.addWidget(ca)
 
-        cb, lb, self.lbl_autostart_state = _card(host, "机器人编号与自启", "未配置", "font-size: 11px; color: #fbbf24;")
+        cb, lb, self.lbl_autostart_state = _card(host, "机器人编号与自启", "未配置", "font-size: 11px; color: #F0B85A;")
         hint_b = _lbl("设置本机编号，并配置开机自启。", cb); hint_b.setWordWrap(True); lb.addWidget(hint_b)
-        ir = QHBoxLayout(); ir.addWidget(_lbl("机器人 ID:", cb, "color: #e5e7eb; font-size: 12px;"))
+        ir = QHBoxLayout(); ir.addWidget(_lbl("机器人 ID:", cb, "color: #F2F3EA; font-size: 12px;"))
         self.robot_id_input = QLineEdit("A", cb); self.robot_id_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.robot_id_input.setMaxLength(32); self.robot_id_input.setFixedWidth(120)
         self.btn_write_id = _btn("写入并配置自启", cb, "primary", self.write_autostart_and_id)
         ir.addWidget(self.robot_id_input); ir.addWidget(self.btn_write_id); ir.addStretch(1); lb.addLayout(ir)
@@ -95,7 +95,7 @@ class WizardStep3Image(QWidget):
         self._id_chips = []
         for val in _ROBOT_ID_CHIPS:
             chip = _btn(val, cb, on_click=lambda _c=False, v=val: self.robot_id_input.setText(v))
-            chip.setStyleSheet("padding: 3px 9px; font-size: 11px; border-radius: 10px;")
+            chip.setStyleSheet("padding: 3px 9px; font-size: 11px; border-radius: 3px;")
             self._id_chips.append(chip); cr.addWidget(chip)
         cr.addStretch(1); lb.addLayout(cr); col.addWidget(cb)
         self.precheck_panel = WizardStep2Precheck(self._toast_mgr, self._target_ip_getter, embedded=True, allow_auto_advance=False, parent=host)
@@ -117,77 +117,79 @@ class WizardStep3Image(QWidget):
     def _build_console_panel(self) -> QFrame:
         box = QFrame(self); box.setProperty("homeCard", True); box.setFixedWidth(320)
         vl = QVBoxLayout(box); vl.setContentsMargins(10, 10, 10, 10); vl.setSpacing(8)
-        top = QHBoxLayout(); top.addWidget(_lbl("实时输出", box, "font-size: 12px; font-weight: 700; color: #f9fafb;")); top.addStretch(1)
+        top = QHBoxLayout(); top.addWidget(_lbl("实时输出", box, "font-size: 12px; font-weight: 700; color: #F2F3EA;")); top.addStretch(1)
         top.addWidget(_btn("Copy", box, on_click=lambda: (copy_text_to_clipboard(self.console.toPlainText()), self._toast("日志已复制", "success"))))
         top.addWidget(_btn("Clear", box, on_click=lambda: self.console.setPlainText("")))
         self.console = QPlainTextEdit(box); self.console.setReadOnly(True); self.console.setMaximumBlockCount(400)
-        self.console.setStyleSheet("background: #050912; color: #34d399; border: 1px solid #1f2937; border-radius: 6px; font-family: Consolas, monospace; font-size: 11px;")
+        self.console.setStyleSheet("background: #0E1A19; color: #8FE1BE; border: 1px solid #3D514D; border-radius: 3px; font-family: Consolas, monospace; font-size: 11px;")
         vl.addLayout(top); vl.addWidget(self.console, 1); return box
 
     def _set_banner(self, border: str, bg: str, fg: str, text: str) -> None:
-        self._hint_banner.setStyleSheet(f"border: 1px solid {border}; background: {bg}; color: {fg}; border-radius: 6px; padding: 8px 10px; font-size: 12px;")
+        self._hint_banner.setStyleSheet(f"border: 1px solid {border}; background: {bg}; color: {fg}; border-radius: 3px; padding: 8px 10px; font-size: 12px;")
         if text: self._hint_banner.setText(text); self._hint_banner.show()
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
     def _append_log(self, text: str) -> None:
         if not self._closing: self.console.appendPlainText(text)
+    def _is_lora(self) -> bool: return bool(ssh_manager.is_connected() and not ssh_manager.is_high_speed)
+    def _block_step(self, msg: str) -> None:
+        self._pending_step3_after_precheck = False; self.btn_start_upload.setEnabled(False); self.btn_load_image.setEnabled(False)
+        self._set_banner("#F0B85A", "rgba(240, 184, 90, 28)", "#F3DCB2", msg)
     def on_enter(self, auto_trigger: bool = True) -> None:
-        if not auto_trigger:
-            return
-        if ssh_manager.is_connected() and not ssh_manager.is_high_speed:
-            self._pending_step3_after_precheck = False
-            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "当前为 LoRa 串口连接，禁止上传镜像；请先配置 Wi-Fi 或接入网线。")
-            self.btn_start_upload.setEnabled(False); self.precheck_panel.show_lora_only_hint(); return
-        self._pending_step3_after_precheck = True
-        self.btn_start_upload.setEnabled(bool(self._selected_local_path))
-        self._set_banner("#38bdf8", "rgba(56,189,248,25)", "#bae6fd", "正在执行环境预检，完成后自动检查镜像与容器状态...")
-        self.precheck_panel.run_precheck(auto_advance=False, robot_ip=self._target_ip())
+        if not auto_trigger: return
+        if self._is_lora(): self._block_step("当前为 LingBridge 连接，禁止上传镜像；请先配置 Wi-Fi 或接入网线。"); self.precheck_panel.show_lora_only_hint(); return
+        if not (tip := self._target_ip()) and not ssh_manager.is_connected():
+            self._block_step("请先在「1 连接与配网」连接机器人。"); self.precheck_panel.reset_idle_hint(); return
+        self._pending_step3_after_precheck = True; self.btn_load_image.setEnabled(True); self.btn_start_upload.setEnabled(bool(self._selected_local_path))
+        self._set_banner("#FFD3B0", "rgba(255, 190, 140, 25)", "#F3DCB2", "正在执行环境预检，完成后自动检查镜像与容器状态...")
+        self.precheck_panel.run_precheck(auto_advance=False, robot_ip=tip)
     def _on_precheck_completed(self, _passed: bool) -> None:
         if not self._closing and self._pending_step3_after_precheck:
-            self._pending_step3_after_precheck = False; self.auto_check_step3()
+            self._pending_step3_after_precheck = False
+            if self._target_ip(): self.auto_check_step3()
     def stop_timers(self) -> None: self._upload_timer.stop(); self._load_ticker.stop()
     def cleanup(self) -> None:
-        was_up = self._upload_timer.isActive(); self._closing = True; self.stop_timers()
-        self.precheck_panel.cleanup()
+        was_up = self._upload_timer.isActive(); self._closing = True; self.stop_timers(); self.precheck_panel.cleanup()
         if was_up: run_in_background(cancel_upload_op)
-    def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
-
+    def _target_ip(self) -> str:
+        if self._is_lora(): return ""
+        ip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
+        return ip if (ip and ip.upper() != "LORA") else (str(ssh_manager.host or "").strip() if ssh_manager.is_connected() and ssh_manager.is_high_speed else "")
     def auto_check_step3(self) -> None:
-        if ssh_manager.is_connected() and not ssh_manager.is_high_speed:
-            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "当前为 LoRa 串口连接，禁止上传镜像；请先配置 Wi-Fi 或接入网线。")
-            self.btn_start_upload.setEnabled(False); return
-        self.btn_start_upload.setEnabled(bool(self._selected_local_path))
-        self._set_banner("#38bdf8", "rgba(56,189,248,25)", "#bae6fd", "正在核对板载镜像与 vsis_g1 容器状态...")
-        tip = self._target_ip()
+        if self._is_lora(): return self._block_step("当前为 LingBridge 连接，禁止上传镜像；请先配置 Wi-Fi 或接入网线。")
+        if not (tip := self._target_ip()): return self._block_step("请先在「1 连接与配网」连接机器人。")
+        self.btn_load_image.setEnabled(True); self.btn_start_upload.setEnabled(bool(self._selected_local_path))
+        self._set_banner("#FFD3B0", "rgba(255, 190, 140, 25)", "#F3DCB2", "正在核对板载镜像与 vsis_g1 容器状态...")
         run_in_background(lambda: list_images_op(robot_ip=tip, allow_ssh=True), on_done=self._on_images_listed)
         run_in_background(lambda: get_container_status_op(robot_ip=tip, allow_ssh=True), on_done=self._on_container_checked)
 
     def _on_images_listed(self, res: Any) -> None:
         if not self._closing and isinstance(res, dict):
-            imgs = res.get("available_images") or res.get("images") or []
+            imgs = res.get("all_images") or res.get("available_images") or res.get("images") or []
             self._lbl_image_badge.setText(f"已检测到 {len(imgs)} 个镜像" if imgs else "未检测到可用镜像")
-
     def _on_container_checked(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
+        if res.get("success") is False:
+            msg = str(res.get("msg") or "无法获取容器状态"); self._set_banner("#F0B85A", "rgba(240, 184, 90, 28)", "#F3DCB2", msg)
+            self._append_log(f"容器状态核对未就绪: {msg}"); return
         data = res.get("data") if isinstance(res.get("data"), dict) else res
         if rid := str(data.get("robot_id") or "").strip(): self.robot_id_input.setText(rid)
         self.lbl_autostart_state.setText("已配置" if (data.get("autostart_configured") or data.get("lower_autostart_configured")) else "未配置")
+        tip = self._target_ip()
         if data.get("is_container_running") or data.get("running"):
-            self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", "容器环境已就绪，可直接进入下一步。")
-        elif data.get("container_exists") is False:
-            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "尚未创建 vsis_g1 容器，请在下方选择镜像上传并导入。")
+            if data.get("lower_http_running", True): self._set_banner("#8FE1BE", "rgba(143, 225, 190, 28)", "#8FE1BE", "容器环境已就绪，可直接进入下一步。")
+            else:
+                self._set_banner("#FFD3B0", "rgba(255, 190, 140, 25)", "#F3DCB2", "检测到运行中容器，正在初始化主控程序...")
+                self._append_log("初始化主控程序"); run_in_background(lambda: ensure_autostart_and_start_op(robot_ip=tip, allow_ssh=True), on_done=self._on_autostart_healed)
+        elif data.get("container_exists") is False: self._set_banner("#F0B85A", "rgba(240, 184, 90, 28)", "#F3DCB2", "尚未创建 vsis_g1 容器，请在下方选择镜像上传并导入。")
         else:
-            self._set_banner("#f59e0b", "rgba(245,158,11,28)", "#fde68a", "容器未运行，正在尝试自动启动。")
+            self._set_banner("#F0B85A", "rgba(240, 184, 90, 28)", "#F3DCB2", "容器未运行，正在尝试自动启动。")
             self._append_log("未检测到运行中容器，正在后台核对并尝试拉起容器...")
-            tip = self._target_ip()
             run_in_background(lambda: ensure_autostart_and_start_op(robot_ip=tip, allow_ssh=True), on_done=self._on_autostart_healed)
-
     def _on_autostart_healed(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict): return
         self._append_log(f"容器自启自检结果: {res.get('msg') or ('成功' if res.get('success') else '待导入镜像')}")
-        if res.get("success"):
-            self._set_banner("#10b981", "rgba(16,185,129,28)", "#6ee7b7", "容器环境已就绪，请核对下方环境与镜像状态。"); self.statusChanged.emit()
-
+        if res.get("success"): self._set_banner("#8FE1BE", "rgba(143, 225, 190, 28)", "#8FE1BE", "容器环境已就绪，请核对下方环境与镜像状态。"); self.statusChanged.emit()
     def pick_image_file(self) -> None:
         res = pick_local_file_qt(self, "选择机器人 Docker 镜像文件 (.tar / .tar.gz)", "Docker Image (*.tar.gz *.tar *.gz *.tgz);;All (*.*)")
         if res.get("success"):
@@ -200,7 +202,7 @@ class WizardStep3Image(QWidget):
 
     def start_image_upload(self) -> None:
         if ssh_manager.is_connected() and not ssh_manager.is_high_speed:
-            self._toast("当前通过 LoRa 串口 SSH 连接，禁止上传大镜像；请先配置 Wi-Fi 或接入有线网线！", "warning"); return
+            self._toast("当前为 LingBridge 连接，禁止上传大镜像；请先配置 Wi-Fi 或接入有线网线！", "warning"); return
         if not self._selected_local_path: self._toast("请先选择镜像文件", "warning"); return
         self._load_triggered_on_done = False; self.btn_start_upload.setEnabled(False); self.btn_cancel_upload.show(); self.upload_wrap.show()
         self.lbl_upload_status.setText("正在准备 SFTP 上传..."); self.lbl_upload_pct.setText("0%"); self.upload_bar.setValue(0)
@@ -228,12 +230,10 @@ class WizardStep3Image(QWidget):
     def cancel_image_upload(self) -> None:
         self._upload_timer.stop(); self.btn_cancel_upload.hide(); self.btn_start_upload.setEnabled(True)
         run_in_background(cancel_upload_op, on_done=lambda _r: self._append_log("已取消镜像上传"))
-
     def _poll_upload_progress(self) -> None:
         if not self._closing and not self._upload_poll_inflight:
             self._upload_poll_inflight = True
             run_in_background(get_upload_progress_op, on_done=self._on_upload_progress, on_error=lambda _e: setattr(self, "_upload_poll_inflight", False))
-
     def _on_upload_progress(self, p: Any) -> None:
         self._upload_poll_inflight = False
         if self._closing or not isinstance(p, dict): return
@@ -253,22 +253,19 @@ class WizardStep3Image(QWidget):
     def _set_load_progress(self, pct: float, stage: Optional[str] = None) -> None:
         self._load_pct = pct; val = int(pct); self.load_bar.setValue(val); self.lbl_load_pct.setText(f"{val}%")
         if stage is not None: self.lbl_load_stage.setText(stage)
-
     def start_docker_load(self) -> None:
+        if self._is_lora(): return self._toast("当前为 LingBridge 连接，禁止导入镜像，请先配置 Wi-Fi 或接入网线", "warning")
+        if not (tip := self._target_ip()): return self._toast("请先在「1 连接与配网」连接机器人", "warning")
         rp = self.remote_path_input.text().strip() or _DEFAULT_REMOTE_TAR
-        self.btn_load_image.setEnabled(False); self.load_wrap.show(); self._set_load_progress(5.0, "准备解压加载镜像、启动容器并自动部署下位机..."); self._load_ticker.start()
-        self._active_load_task = run_base_image_pipeline_stream_op(self._emitter, remote_tar_path=rp, robot_ip=self._target_ip(), skip_upload=True, auto_start_container=True, reuse_existing_ssh=True)
-
+        self.btn_load_image.setEnabled(False); self.load_wrap.show(); self._set_load_progress(5.0, "准备导入镜像并启动容器..."); self._load_ticker.start()
+        self._active_load_task = run_base_image_pipeline_stream_op(self._emitter, remote_tar_path=rp, robot_ip=tip, skip_upload=True, auto_start_container=True, reuse_existing_ssh=True)
     def _tick_load_progress(self) -> None:
         if 5.0 <= self._load_pct < 92.0: self._set_load_progress(min(92.0, self._load_pct + 0.5))
-
     def parse_load_stage_line(self, line: str) -> None:
         for tag, pct, msg in _LOAD_STAGES:
             if tag in line: self._set_load_progress(max(self._load_pct, pct), msg); break
-
     def _on_stream_line(self, task_id: str, line: str, _is_err: bool) -> None:
         if not self._closing and task_id == self._active_load_task: self._append_log(line); self.parse_load_stage_line(line)
-
     def _on_load_finished(self, task_id: str, ok: bool, msg: str) -> None:
         if self._closing or task_id != self._active_load_task: return
         self._load_ticker.stop(); self.btn_load_image.setEnabled(True)

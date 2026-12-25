@@ -11,7 +11,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Write-Host '========================================================' -ForegroundColor Cyan
-Write-Host '  ChoreoNexus - 机器人集群编排与部署助手打包发布脚本' -ForegroundColor Cyan
+Write-Host '  LingCrew 灵伍 - 上位机打包发布脚本' -ForegroundColor Cyan
 Write-Host '========================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -21,7 +21,7 @@ try {
         if (-not $InstallerOnly) {
             python -m PyInstaller --noconfirm --clean --windowed `
                 --name ChoreoNexus `
-                --icon app_icon.ico `
+                --icon assets\brand\LingCrew.ico `
                 --exclude-module PyQt5 `
                 --exclude-module PyQt6 `
                 --exclude-module PySide2 `
@@ -36,6 +36,13 @@ try {
                 --add-data 'preview;preview' `
                 --add-data 'assets;assets' `
                 --add-data 'backend/models;backend/models' `
+                --add-data '../lower_computer/src;lower_computer/src' `
+                --add-data '../lower_computer/main.py;lower_computer' `
+                --add-data '../lower_computer/host_wifi_bridge.py;lower_computer' `
+                --add-data '../lower_computer/start_in_container.sh;lower_computer' `
+                --add-data '../lower_computer/ensure_container_autostart.sh;lower_computer' `
+                --add-data '../scripts/deploy_lower_computer.py;scripts' `
+                --add-data '../scripts/robot_auto_deploy.sh;scripts' `
                 main.py
             if ($LASTEXITCODE -ne 0) {
                 Write-Host ''

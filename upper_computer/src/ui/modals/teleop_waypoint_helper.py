@@ -16,7 +16,7 @@ from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.common.teleop_key_filter import _BLOCK_MODS, _is_text_input_widget
 from src.ui.common.unified_teleop_controller import UnifiedQtTeleopController, UnifiedTeleopKeyFilter, clear_stray_input_focus
-from src.ui.design_system.tokens import C_ACCENT, C_ACCENT_BRIGHT, C_CARD, C_ON_ACCENT, C_TEXT_2, FONT_MONO, LINE
+from src.ui.design_system.tokens import C_ACCENT, C_ON_ACCENT, C_SHEET_DIVIDER, C_SHEET_FIELD, C_SHEET_TEXT_2, FONT_MONO
 from src.ui.design_system.u_buttons import UButton
 from src.ui.design_system.u_inputs import USelect
 
@@ -83,13 +83,13 @@ class TeleopWaypointPanel(QWidget):
 
     def _build_ui(self) -> None:
         self.setObjectName("TeleopWpPanel")
-        self.setStyleSheet(f"QWidget#TeleopWpPanel {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px; }}")
+        self.setStyleSheet(f"QWidget#TeleopWpPanel {{ background: {C_SHEET_FIELD}; border: 1px solid {C_SHEET_DIVIDER}; border-radius: 3px; }}")
         lay = QVBoxLayout(self); lay.setContentsMargins(8, 8, 8, 8); lay.setSpacing(6)
         top = QHBoxLayout(); top.setSpacing(6)
         self.target_sel = USelect([], self); self.target_sel.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.target_sel.currentIndexChanged.connect(self._on_target_changed)
         self.pose_lbl = QLabel("位置获取中...", self)
-        self.pose_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-family: {FONT_MONO}; font-size: 11px;")
+        self.pose_lbl.setStyleSheet(f"color: {C_SHEET_TEXT_2}; font-family: {FONT_MONO}; font-size: 11px; border: none;")
         top.addWidget(self.target_sel, 1); top.addWidget(self.pose_lbl, 2); lay.addLayout(top)
 
         pad = QGridLayout(); pad.setSpacing(4)
@@ -111,9 +111,9 @@ class TeleopWaypointPanel(QWidget):
         self.mark_btn = UButton("打点 (回车)", variant="primary", size="sm", tooltip="记录当前机器人位置为航点（快捷键：回车 Enter；需先获取定位）", parent=self)
         self.mark_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.mark_btn.setEnabled(False)
         self.mark_btn.setStyleSheet(
-            f"QPushButton {{ background-color: {C_ACCENT}; color: {C_ON_ACCENT}; border: 1px solid {C_ACCENT}; border-radius: 4px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background-color: #3d87ff; border-color: {C_ACCENT_BRIGHT}; }} QPushButton:pressed {{ background-color: #1d64d8; }}"
-            "QPushButton:disabled { background-color: rgba(46, 123, 247, 0.35); color: rgba(255, 255, 255, 0.65); border: 1px solid rgba(46, 123, 247, 0.45); }"
+            f"QPushButton {{ background-color: {C_ACCENT}; color: {C_ON_ACCENT}; border: 1px solid {C_ACCENT}; border-radius: 3px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: #FFD0AB; border-color: #FFD0AB; }} QPushButton:pressed {{ background-color: #EFA873; }}"
+            "QPushButton:disabled { background-color: #C7CFBC; color: #6F7F75; border: 1px solid #ACB8AC; }"
         )
         self.mark_btn.clicked.connect(self._on_mark_clicked)
         self.exit_btn = UButton("退出遥控", variant="default", size="sm", parent=self)

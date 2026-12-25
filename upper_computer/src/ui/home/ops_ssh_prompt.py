@@ -36,7 +36,7 @@ def prompt_temp_ssh_credentials(
         dlg,
     )
     tip.setWordWrap(True)
-    tip.setStyleSheet("color: #bae6fd; font-size: 12px;")
+    tip.setStyleSheet("color: #F3DCB2; font-size: 12px;")
     lay.addWidget(tip)
 
     form = QFormLayout()
@@ -52,7 +52,7 @@ def prompt_temp_ssh_credentials(
     pw_ed = QLineEdit("123", dlg)
     pw_ed.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
     pw_ed.setEchoMode(QLineEdit.EchoMode.Password)
-    chk_auto = QCheckBox("加载后重启容器并同步下位机", dlg)
+    chk_auto = QCheckBox("导入后启动容器并初始化主控程序", dlg)
     chk_auto.setChecked(True)
     chk_auto.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
@@ -75,7 +75,7 @@ def prompt_temp_ssh_credentials(
         if not ip_ed.text().strip():
             ip_ed.setFocus()
             tip.setText("请输入有效的目标高速 IP（例如 192.168.123.164 或 Wi-Fi IP），不能为空。")
-            tip.setStyleSheet("color: #f87171; font-size: 12px;")
+            tip.setStyleSheet("color: #FF968F; font-size: 12px;")
             return
         dlg.accept()
     b_ok.clicked.connect(_on_accept)

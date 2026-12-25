@@ -8,14 +8,14 @@ import logging
 import os
 import shlex
 import threading
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 from backend.deployment_core import DEFAULT_DOCKER_IMAGE, DEFAULT_REMOTE_IMAGE_TAR, deployment_core
 from backend.ssh_client import ssh_manager
 from src.services.home_task_stream import QtTaskStreamEmitter, run_streaming_task
 
 _logger = logging.getLogger(__name__)
-_LORA_BLOCK_MSG = "基础镜像 SFTP 传输与重刷严禁通过 LoRa 串口（~85 B/s）执行；请先为机器人配置 Wi-Fi 或接入有线网线！"
+_LORA_BLOCK_MSG = "基础镜像传输与重刷禁止通过 LingBridge 执行，请先配置 Wi-Fi 或接入网线！"
 
 
 def _clean_ip(robot_ip: str = "") -> str:
@@ -36,9 +36,9 @@ def ensure_high_speed_ssh_target(
             return False, _LORA_BLOCK_MSG
         return True, f"已复用向导高速 SSH ({ssh_manager.host}:{ssh_manager.port})"
 
-    clean_ip = _clean_ip(robot_ip) or (_clean_ip(ssh_manager.host) if reuse_existing else "")
+    clean_ip = _clean_ip(robot_ip)
     if not clean_ip:
-        return False, "未指定有效的高速 IP 目标（请先接入有线网线或 Wi-Fi）"
+        return False, "请先在「1 连接与配网」连接机器人（有线或同网段 Wi-Fi）"
 
     use_port = int(ssh_port or 22)
     user = str(ssh_user or ssh_manager.username or "unitree").strip()
@@ -129,6 +129,47 @@ def start_sftp_image_upload(
     return {"success": True, "msg": "基础镜像 SFTP 上传任务已启动", "remote_path": target_remote, "local_path": clean_local}
 
 
+def _extract_image_tags(listed: Any) -> Tuple[List[str], str]:
+    """Collect deduplicated Docker image tags across all_images/available_images and vsis_g1 image."""
+    if not isinstance(listed, dict):
+        return [], ""
+    vsis_g1_img = next(
+        (str(c.get("image") or "").strip() for c in (listed.get("running_containers") or [])
+         if isinstance(c, dict) and str(c.get("name") or "").strip() == "vsis_g1"
+         and str(c.get("image") or "").strip() and "<none>" not in str(c.get("image") or "")),
+        "",
+    )
+    tags, seen = [], set()
+    for key in ("all_images", "available_images", "images"):
+        for item in listed.get(key) or []:
+            if isinstance(item, dict):
+                repo = str(item.get("repository") or item.get("name") or "").strip()
+                tag = str(item.get("tag") or "").strip()
+                ref = f"{repo}:{tag}" if (repo and tag and ":" not in repo) else str(item.get("repo_tag") or repo).strip()
+            else:
+                ref = str(item).strip()
+            if ref and "<none>" not in ref and ref not in seen:
+                seen.add(ref)
+                tags.append(ref)
+    return tags, vsis_g1_img
+
+
+def _find_existing_onboard_image(preferred_image: str = "") -> str:
+    """Return an existing onboard Docker image tag if already imported, else empty string."""
+    clean = str(preferred_image or "").strip()
+    try:
+        tags, vsis_g1_img = _extract_image_tags(deployment_core.list_docker_images())
+        if clean and clean in tags:
+            return clean
+        if DEFAULT_DOCKER_IMAGE in tags:
+            return DEFAULT_DOCKER_IMAGE
+        if vsis_g1_img:
+            return vsis_g1_img
+        return next((ref for ref in tags if any(k in ref.lower() for k in ("vsis_dancer", "vsis", "dancer", "rl_cu"))), "")
+    except Exception:
+        return ""
+
+
 def _resolve_target_image(preferred_image: str) -> str:
     clean = str(preferred_image or "").strip()
     if clean:
@@ -137,25 +178,14 @@ def _resolve_target_image(preferred_image: str) -> str:
     if last_loaded and "<none>" not in last_loaded:
         return last_loaded
     try:
-        listed = deployment_core.list_docker_images()
-        avail = listed.get("available_images") or listed.get("all_images") or []
-        parsed_tags = []
-        for item in avail:
-            if isinstance(item, dict):
-                repo = str(item.get("repository") or item.get("name") or "").strip()
-                tag = str(item.get("tag") or "").strip()
-                ref = f"{repo}:{tag}" if (repo and tag and ":" not in repo) else (str(item.get("repo_tag") or repo).strip())
-            else:
-                ref = str(item).strip()
-            if ref and "<none>" not in ref:
-                parsed_tags.append(ref)
-        if DEFAULT_DOCKER_IMAGE in parsed_tags:
+        tags, vsis_g1_img = _extract_image_tags(deployment_core.list_docker_images())
+        if DEFAULT_DOCKER_IMAGE in tags:
             return DEFAULT_DOCKER_IMAGE
-        for ref in parsed_tags:
-            if "vsis" in ref.lower() or "dancer" in ref.lower() or "rl_cu" in ref.lower():
-                return ref
-        if parsed_tags:
-            return parsed_tags[0]
+        if vsis_g1_img:
+            return vsis_g1_img
+        hit = next((ref for ref in tags if any(k in ref.lower() for k in ("vsis", "dancer", "rl_cu"))), "")
+        if hit or tags:
+            return hit or tags[0]
     except Exception:
         pass
     return DEFAULT_DOCKER_IMAGE
@@ -190,6 +220,8 @@ def run_base_image_pipeline_stream_op(
                 return False
             cb(f"[INFO] {msg}\n", False)
 
+            skip_load = False
+            selected_img = image_name
             if not start_container_only:
                 if not skip_upload and local_tar_path:
                     cb(f"[INFO] 开始 SFTP 上传基础镜像 {local_tar_path} -> {remote_tar_path} ...\n", False)
@@ -198,17 +230,46 @@ def run_base_image_pipeline_stream_op(
                         cb(f"[ERROR] {up_msg}\n", True)
                         return False
                     cb(f"[SUCCESS] {up_msg}\n", False)
+                elif skip_upload and auto_start_container:
+                    rc_tar, _, _ = ssh_manager.execute_command(f"test -f {shlex.quote(remote_tar_path)}", sudo=True)
+                    if rc_tar != 0:
+                        existing_img = _find_existing_onboard_image(selected_img)
+                        if existing_img:
+                            cb(f"[INFO] 远端无镜像归档 ({remote_tar_path})，检测到板载镜像 {existing_img}，将重建容器 vsis_g1 并初始化主控程序\n", False)
+                            selected_img, skip_load = existing_img, True
+                        else:
+                            chk_fn = getattr(deployment_core, "check_container_and_autostart_status", None)
+                            st = chk_fn() if callable(chk_fn) else None
+                            if isinstance(st, dict) and (st.get("running") or st.get("is_container_running") or st.get("container_exists")):
+                                if not (st.get("running") or st.get("is_container_running")):
+                                    cb(f"[INFO] 远端无镜像归档 ({remote_tar_path})，检测到已创建的容器 vsis_g1，正在启动容器...\n", False)
+                                    rc_st, _, err_st = ssh_manager.execute_command("docker start vsis_g1", sudo=True, timeout=25.0)
+                                    if rc_st != 0:
+                                        cb(f"[ERROR] 启动容器 vsis_g1 失败: {err_st}\n", True); return False
+                                else:
+                                    cb(f"[INFO] 远端无镜像归档 ({remote_tar_path})，检测到容器 vsis_g1 已在运行，跳过导入并初始化主控程序\n", False)
+                                dep_fn = getattr(deployment_core, "deploy_lower_runtime", None)
+                                if callable(dep_fn):
+                                    dep_ok, dep_msg = dep_fn(cb)
+                                    if not dep_ok:
+                                        cb(f"[ERROR] {dep_msg}\n", True); return False
+                                ens_fn = getattr(deployment_core, "ensure_autostart_and_services", None)
+                                if callable(ens_fn) and not (st.get("autostart_configured") and st.get("lower_autostart_configured")):
+                                    ens_fn()
+                                cb("[READY] 容器 vsis_g1 已就绪，主控程序初始化完成\n", False)
+                                return True
 
-                load_ok, load_msg = deployment_core.load_docker_image(
-                    remote_tar_path, cb, target_image=image_name or DEFAULT_DOCKER_IMAGE
-                )
-                if not load_ok:
-                    cb(f"[ERROR] {load_msg}\n", True)
-                    return False
+                if not skip_load:
+                    load_ok, load_msg = deployment_core.load_docker_image(
+                        remote_tar_path, cb, target_image=selected_img or DEFAULT_DOCKER_IMAGE
+                    )
+                    if not load_ok:
+                        cb(f"[ERROR] {load_msg}\n", True)
+                        return False
 
             if auto_start_container or start_container_only:
-                target_img = _resolve_target_image(image_name)
-                cb(f"[INFO] 开始启动固化容器 vsis_g1 并自动注入 lower_computer (:8090) -> {target_img}\n", False)
+                target_img = _resolve_target_image(selected_img)
+                cb(f"[INFO] 开始启动容器 vsis_g1 -> {target_img}\n", False)
                 st_ok, st_msg = deployment_core.start_container(target_img, cb)
                 if not st_ok:
                     cb(f"[ERROR] {st_msg}\n", True)

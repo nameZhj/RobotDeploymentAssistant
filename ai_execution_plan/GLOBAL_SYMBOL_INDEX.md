@@ -1,6 +1,6 @@
 # Global Dual-Project Symbol Index (AST-Verified Fast Lookup)
 
-## upper_computer (272 modules)
+## upper_computer (274 modules)
 upper_computer/src/__init__.py | Root package marker for Stage Stage Choreography & Swarm Control source modules. | -
 upper_computer/src/algorithms/__init__.py | Swarm formation, 2-opt assignment, potential-field solver, and timeline collision detection exports. | -
 upper_computer/src/algorithms/formation_generators.py | Parametric 2D multi-robot formation generators (line, circle, grid, wedge, staggered, polygon). | Point2D, transform_points, generate_line_formation, generate_circle_formation, generate_grid_formation, generate_wedge_formation, generate_staggered_formation, generate_polygon_formation, generate_formation
@@ -115,10 +115,10 @@ upper_computer/src/ui/choreography/choreography_page.py | Complete stage Page 1 
 upper_computer/src/ui/choreography/editor_opbar.py | Clean single-column task-chain editing toolbar with 4 large ergonomic action buttons (<=160px height). | EditorOpbar
 upper_computer/src/ui/choreography/playback_progress_bar.py | Floating playback bar with scrubbed seek track, stop-to-origin button, collision markers, and active chain label. | PlaybackProgressBar
 upper_computer/src/ui/choreography/preview_map_panel.py | PreviewMap container pairing stacked 3D/2D viewports, optional live localization overlay, draw bar, and scrubber. | PreviewMapPanel
-upper_computer/src/ui/choreography/stage_canvas_2d.py | Interactive 2D metric stage canvas with inline trajectory drawing, sketch brush, robot drag, and PCD map overlay. | StageCanvas2D
-upper_computer/src/ui/choreography/stage_draw_overlay.py | Inline stage drawing toolbar (选择/移动, 轨迹绘制, 草图笔, 清空草图, 清空轨迹, 保存轨迹) and coord HUD. | StageDrawToolbar, StageHintFooter
+upper_computer/src/ui/choreography/stage_canvas_2d.py | Interactive 2D metric stage canvas with inline trajectory drawing, robot drag, and PCD map overlay. | StageCanvas2D
+upper_computer/src/ui/choreography/stage_draw_overlay.py | Inline stage drawing toolbar (选择/移动, 轨迹绘制, 清空轨迹, 保存轨迹) and coord HUD. | StageDrawToolbar, StageHintFooter
 upper_computer/src/ui/choreography/stage_live_nav_painter.py | Renders real-time ROS robot pose, global path, /cad_scan contour, goal marker, and pose-drag arrow on 2D map. | LiveNavOverlayState, paint_live_nav_overlay
-upper_computer/src/ui/choreography/stage_painters.py | Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, sketches, and robots. | G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_sketches, paint_empty_stage_hint
+upper_computer/src/ui/choreography/stage_painters.py | Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, and robots. | G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_empty_stage_hint
 upper_computer/src/ui/choreography/stage_traj_painter.py | Enhanced 2D trajectory painter (direction chevrons, S/E markers, Robot·Step pills, highlight glow) and screen hit-testing. | build_trajectory_visual_meta, paint_trajectories_enhanced, hit_test_trajectory
 upper_computer/src/ui/choreography/task_editor_widget.py | stage TaskEditor container combining 38px TimelineHeader, 40px EditorOpbar, and scrollable TimelineLaneView. | TaskEditorWidget
 upper_computer/src/ui/choreography/timeline_block_painter.py | High-contrast QPainter renderers for task-chain flow bar, robot lanes, chained blocks, and drag-reorder cues. | RULER_H, LANE_H, paint_ruler, paint_track_sidebar, paint_lane_blocks, paint_empty_timeline_hint
@@ -135,14 +135,16 @@ upper_computer/src/ui/common/busy_progress_dialog.py | Application-modal blockin
 upper_computer/src/ui/common/teleop_key_filter.py | Application-wide Qt key & focus event filter shared by global teleop, SLAM mapping, and waypoint helpers. | UnifiedTeleopKeyFilter, clear_stray_input_focus
 upper_computer/src/ui/common/unified_teleop_controller.py | Unified Qt 5Hz teleop controller & key filter matching homepage parallel non-blocking G1 HTTP command semantics. | UnifiedQtTeleopController, UnifiedTeleopKeyFilter, clear_stray_input_focus
 upper_computer/src/ui/design_system/__init__.py | Public exports for desktop v3 design system tokens, icons, QSS, and U* widget primitives. | -
-upper_computer/src/ui/design_system/svg_icons.py | Crisp DPI-aware vector SVG icon factory eliminating blurry text/emoji icons across toolbars. | SVG_PATHS, render_svg_icon, get_icon_pixmap
-upper_computer/src/ui/design_system/tokens.py | Authoritative desktop v3 design tokens (ugc-v3.css) for dark surfaces, brand accents, typography, and layout sizing. | C_CANVAS, C_BASE, C_PANEL, C_CARD, C_CONTROL, C_CONTROL_HOVER, C_FLOAT, C_ACCENT, C_OK, C_WARN, C_DANGER, ROBOT_COLORS, C_TEXT_1, C_TEXT_2, C_TEXT_3, LINE, LINE_STRONG, H_HEADER, H_STATUS, W_RIGHT_LIB, W_OPBAR, W_TRACK_HEAD
+upper_computer/src/ui/design_system/brand_assets.py | Centralized LingCrew brand asset resolver, app icon loader, and aspect-locked SVG renderer. | BRAND_NAME, resolve_brand_asset, load_brand_app_icon, render_brand_svg_pixmap, make_brand_label
+upper_computer/src/ui/design_system/svg_icons.py | Bespoke DPI-aware vector SVG icon factory incorporating custom 24x24 choreography/group/map/pulse paths. | SVG_PATHS, render_svg_icon, get_icon_pixmap
+upper_computer/src/ui/design_system/tokens.py | Authoritative desktop design tokens for deep ink-green workspace, ash-paper sheet, apricot accents, and typography. | C_CANVAS, C_BASE, C_PANEL, C_CARD, C_CONTROL, C_CONTROL_HOVER, C_TOOL_ACTIVE, C_FLOAT, C_FLOAT_2, C_FLOAT_3, C_FLOAT_EDGE, C_ACCENT, C_ACCENT_DIM, C_ACCENT_BORDER, C_ACCENT_BRIGHT, C_ON_ACCENT, C_DEV_CMD, C_DEV_EDGE, C_SHEET, C_SHEET_FIELD, C_SHEET_HOVER, C_SHEET_SELECT, C_SHEET_TEXT, C_SHEET_TEXT_2, C_SHEET_DIVIDER, C_SHEET_BOUNDARY, C_SHEET_EMPHASIS, C_OK, C_OK_DIM, C_WARN, C_WARN_DIM, C_DANGER, C_DANGER_DIM, ROBOT_COLORS, C_TEXT_1, C_TEXT_2, C_TEXT_3, LINE, LINE_STRONG, FONT_UI, FONT_MONO, R_CARD, R_BTN, R_CTRL, H_BTN, H_BTN_SM, H_BTN_XS, H_HEADER, H_STATUS, H_TL_HEADER, H_TL_RULER, H_TL_TRACK, W_RIGHT_LIB, W_OPBAR, W_TRACK_HEAD
 upper_computer/src/ui/design_system/u_buttons.py | Unified UButton, UIconButton, USegmented, UBadge, and UHelpIcon controls guaranteeing zero text truncation. | UButton, UIconButton, USegmented, UBadge, UHelpIcon
 upper_computer/src/ui/design_system/u_dialog.py | Floating-surface UDialog, push UDrawer, translucent UFloatBar, and themed Chinese modal helpers. | UDialog, UDrawer, UFloatBar, UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
 upper_computer/src/ui/design_system/u_inputs.py | Numeric, timecode, dropdown, and search input controls conforming to desktop v3 dark styling. | UInputNumber, UTimeInput, USearchInput, USelect
 upper_computer/src/ui/design_system/u_message_dialog.py | Dark-themed frameless Chinese modal message, confirmation, text-input, and item-select dialogs. | UMessageDialog, show_confirm_dialog, show_alert_dialog, show_choice_dialog, show_text_input_dialog, show_item_select_dialog
-upper_computer/src/ui/design_system/u_panels.py | Structural containers UPanel, UCollapsibleGroup (.group-card), UTable, and UEmpty for desktop v3 panels. | UPanel, UCollapsibleGroup, UTable, UEmpty
-upper_computer/src/ui/design_system/ugc_v3_qss.py | Complete desktop QSS stylesheet eliminating colorful clutter and enforcing hairline borders. | build_ugc_v3_stylesheet
+upper_computer/src/ui/design_system/u_panels.py | Structural containers UPanel (dark or ash-paper), UCollapsibleGroup, UTable, and UEmpty. | UPanel, UCollapsibleGroup, UTable, UEmpty
+upper_computer/src/ui/design_system/ugc_v3_qss.py | Complete desktop QSS for deep ink-green workspace, ash-paper sheets, apricot accents, and quiet hairline borders. | build_ugc_v3_stylesheet
+upper_computer/src/ui/design_system/window_chrome.py | Native Windows 10/11 DWM dark ink-green title bar theme matching the LingCrew palette with subtle depth. | TITLEBAR_BG, TITLEBAR_TEXT, TITLEBAR_BORDER, hex_to_colorref, apply_native_titlebar_theme, install_native_titlebar_filter
 upper_computer/src/ui/formation/__init__.py | Public exports for Swarm Formation Design and Potential-Field Planning page. | -
 upper_computer/src/ui/formation/formation_control_dock.py | Right 310px stage controls.html-inspired formation parameter & potential-field solver control dock. | FormationControlDock
 upper_computer/src/ui/formation/formation_group_dock.py | Left 250px robot swarm source/target table & quick scatter dock inside FormationPlanningPage. | FormationGroupDock
@@ -159,10 +161,10 @@ upper_computer/src/ui/home/home_console_strip.py | Hover-copy overlay wrapper an
 upper_computer/src/ui/home/home_license_popover.py | Settings dropdown popup rendering 4-state License authorization card and Ops Center entry. | SettingsLicensePopover
 upper_computer/src/ui/home/home_main_window.py | Pure-Python top-level HomeMainWindow shell hosting HomeNavbar, workspace container, overlays, and 4s status monitor. | HomeMainWindow
 upper_computer/src/ui/home/home_modals.py | Pure-Python Qt modals mirroring modals.html: FixStreamModal, HomeAddRobotModal, and PassiveConfirmModal. | FixStreamModal, HomeAddRobotModal, PassiveConfirmModal
-upper_computer/src/ui/home/home_navbar.py | Top glassmorphic navigation bar mirroring navbar.html with brand glow, fleet status pill, and action capsule. | HomeNavbar
+upper_computer/src/ui/home/home_navbar.py | Top navigation bar displaying the LingCrew Stage lockup, fleet status pill, and action buttons. | HomeNavbar
 upper_computer/src/ui/home/home_overlays.py | Delayed 500ms blocking progress overlay, filtered toast stack, and single-layer '?' help bubble. | BlockingProgressOverlay, ToastManager, HelpBubbleIcon
 upper_computer/src/ui/home/home_teleop_binder.py | Home keyboard/mouse 5Hz dual-track teleop binder reusing UnifiedQtTeleopController, UnifiedTeleopKeyFilter, and global E-Stop. | HomeTeleopBinder
-upper_computer/src/ui/home/home_theme.py | Cyber-dark Home CSS token parity, scoped QSS stylesheet, robot ID validator, and clipboard helper. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
+upper_computer/src/ui/home/home_theme.py | Unified deep ink-green + apricot Home/Wizard/Ops palette tokens, scoped QSS, robot ID validator, and clipboard helper. | HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
 upper_computer/src/ui/home/log_parser_diag.py | ANSI stripping, 4-format timestamp parsing, level classification, HTML formatting, and diagnostic alert models. | strip_ansi_codes, parse_log_timestamp, parse_log_entries, render_logs_html, build_diag_alert_model, build_export_filename
 upper_computer/src/ui/home/ops_center_modal.py | 6-tab OpsCenterModal shell mirroring #ops-modal with 230px sidebar, tab aliases, and lifecycle dispatch. | OPS_TABS, OPS_TAB_ALIASES, OpsCenterModal
 upper_computer/src/ui/home/ops_dance_hot_update_card.py | Ops Center Tab 4 Card 1 supporting directory/ZIP drop or browse and streaming hot dance update. | OpsDanceHotUpdateCard
@@ -213,7 +215,7 @@ upper_computer/src/ui/modals/stage_size_modal.py | Modal dialog editing physical
 upper_computer/src/ui/modals/switch_task_modal.py | Task selector modal supporting task creation, switching, and deletion. | SwitchTaskModal
 upper_computer/src/ui/modals/task_json_viewer_modal.py | Live JSON inspector and clipboard/file exporter for stage task & trajectory structures. | TaskJsonViewerModal
 upper_computer/src/ui/modals/teleop_waypoint_helper.py | Modal teleop-waypoint helper delegating WASD/QE 5Hz teleop & Space E-stop to UnifiedQtTeleopController. | TeleopWaypointPanel
-upper_computer/src/ui/modals/trajectory_draw_canvas.py | Interactive 2D spline & freehand sketch canvas inside TrajectoryEditorModal with per-waypoint heading arrows & handles. | TrajectoryDrawCanvas
+upper_computer/src/ui/modals/trajectory_draw_canvas.py | Interactive 2D waypoint canvas inside TrajectoryEditorModal with per-waypoint heading arrows & handles. | TrajectoryDrawCanvas
 upper_computer/src/ui/modals/trajectory_editor_modal.py | Clean ROS-aligned waypoint editor dialog with per-waypoint heading control, 2D map drawing, and HTTP upload. | TrajectoryEditorModal
 upper_computer/src/ui/monitoring/__init__.py | Public exports for Live Show Monitor page, background show-control mixin, and live nav ops mixin. | -
 upper_computer/src/ui/monitoring/live_nav_ops_mixin.py | Streamlined field navigation ops (auto/manual relocalization, click-to-go toggle, and SSE telemetry sync) for PerformanceMonitorPage. | LiveNavOpsMixin
@@ -229,7 +231,7 @@ upper_computer/src/ui/shell/shortcut_manager.py | Global stage shell keyboard sh
 upper_computer/src/ui/shell/studio_fleet_bar.py | Compact 38px outer-shell robot bar synced with Web Console offering simple click-to-toggle selection. | StudioFleetBar
 upper_computer/src/ui/shell/studio_fleet_card.py | Compact 36px outer-bar robot card showing ID, IP underneath, & checkbox with click-to-toggle selection. | StudioFleetCard
 upper_computer/src/ui/shell/u_statusbar.py | desktop v3 28px bottom status bar displaying version, scene, init points, task status, local LAN IP, and alerts. | UStatusBar
-upper_computer/src/ui/shell/u_titlebar.py | 32px top navigation header housing the 4 core workspace tabs and global Device/Scene/Help actions. | PAGE_DEFS, UTitlebar
+upper_computer/src/ui/shell/u_titlebar.py | 32px top navigation header housing the LingCrew Stage lockup, 4 workspace tabs, and global actions. | PAGE_DEFS, UTitlebar
 upper_computer/src/ui/theme/__init__.py | Theme package exporting apply_studio_theme and apply_fusion_dark_theme. | -
 upper_computer/src/ui/theme/fusion_dark_theme.py | Compatibility theme entry forwarding to the studio dark theme engine. | apply_fusion_dark_theme
 upper_computer/src/ui/theme/studio_dark_theme.py | Applies complete desktop design-system QSS and dark Fusion palette to QApplication. | apply_studio_theme
@@ -248,7 +250,7 @@ upper_computer/src/viewport3d/stage_viewport_3d.py | Real-time 3D OpenGL stage v
 upper_computer/src/viewport3d/stl_vbo_cache.py | Vectorized binary/ASCII STL loader with crease-angle smooth normals, GPU VBO pool, and fallback G1 colors. | StlMeshData, StlVboCache, StlGpuVboPool, PointCloudVbo, g1_link_material_rgb
 upper_computer/backend/__init__.py | VSISLAB 机器人助手 后端模块 | -
 upper_computer/backend/dance_updater.py | - | DanceUpdater
-upper_computer/backend/deployment_core.py | - | validate_robot_id, build_docker_import_cmd, build_docker_run_cmd, DeploymentCore
+upper_computer/backend/deployment_core.py | - | validate_robot_id, build_docker_import_cmd, build_docker_run_cmd, resolve_lower_deploy_bundle, DeploymentCore
 upper_computer/backend/drivers/__init__.py | VSISLAB 机器人助手 - 驱动与下位机注入包 (backend.drivers) | -
 upper_computer/backend/drivers/ch32_lora_bridge.py | CH32 Ethernet-over-LoRa serial SSH(:22) and HTTP(:8090) bridge | filter_valid_lora_ports, probe_ch340_ports, LoraSocket, compact_paramiko_transport, open_lora_ssh_client, close_lora_ssh_session, abort_inflight_lora_ssh, is_ch32_ssh_active, request_lora_http_json
 upper_computer/backend/drivers/ch341_manager.py | VSISLAB 机器人助手 - CH341 驱动管理与下位机注入服务 | CH341Manager
@@ -288,7 +290,7 @@ lower_computer/src/api/system_routes.py | Sub-router handling /api/v1/system/*, 
 lower_computer/src/api/task_chain_routes.py | Extracted HTTP REST routes for task chain upload, prep, launch, start, pause, resume, barrier, stop, and fast status polling. | dispatch_task_chain_route
 lower_computer/src/api/wifi_routes.py | Sub-router exposing dual-channel onboard Wi-Fi status, scan, connect, and IPv4 endpoints over HTTP :8090. | dispatch_wifi_route
 lower_computer/src/commands/__init__.py | Exports for lower computer LRMP V1.0-R3 control arbiter, motion executor, UDP protocol/bridge, system ops, host bridge, and LoRa Wi-Fi agent. | -
-lower_computer/src/commands/autostart_helper.py | Inspects and writes container-internal autostart hooks without touching third-party robot deploy scripts. | CUSTOM_STARTUP_PATH, START_IN_CONTAINER_PATH, inspect_container_autostart, write_container_autostart
+lower_computer/src/commands/autostart_helper.py | Inspects and writes container-internal autostart hooks without touching third-party robot deploy scripts. | CUSTOM_STARTUP_PATH, START_IN_CONTAINER_PATH, CTRL_FATAL_MARKERS, inspect_container_autostart, write_container_autostart, is_process_alive, detect_ctrl_fatal_error, verify_ctrl_startup
 lower_computer/src/commands/control_arbiter.py | Enforces LRMP V1.0-R3 FREE/MANUAL/CHOREO authority mutual exclusion and timeout safety. | ControlAuthority, ArbiterDecision, ControlArbiter
 lower_computer/src/commands/g1_udp_motion_bridge.py | Thread-safe onboard UDP bridge to G1 receiver with non-blocking event dispatch, state/nav sync, and fault-aware waits. | UdpSendResult, G1UdpMotionBridge, build_motion_udp_packet
 lower_computer/src/commands/g1_udp_protocol.py | Wire packet builder, 8-type G1 UDP reply parser, and thread-safe G1 robot state/fault/nav tracker. | FaultRecord, ParsedUdpReply, G1RobotStateTracker, TRANSIENT_COMM_FAULTS, build_motion_udp_packet, parse_udp_reply_line

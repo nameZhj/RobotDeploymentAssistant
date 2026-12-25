@@ -118,8 +118,8 @@ def _pick_serial_port(requested: str = "") -> str:
         if len(usb_uarts) == 1:
             return usb_uarts[0]
         if usb_uarts:
-            raise LinkError(f"检测到多个 USB 串口 ({', '.join(usb_uarts)})，请明确选择 CH340 LoRa 串口")
-        raise LinkError("未检测到 CH340 LoRa 串口 (VID:PID=1A86:7523)")
+            raise LinkError(f"检测到多个 USB 串口 ({', '.join(usb_uarts)})，请明确选择 LingBridge 串口")
+        raise LinkError("未检测到 LingBridge 串口 (VID:PID=1A86:7523)")
 
 
 def _release_conflicting_serial(port: str) -> None:
@@ -150,9 +150,9 @@ class LoraSocket:
         deadline = time.monotonic() + max(5.0, float(wait_timeout))
         while b"\n" not in self.buffer:
             if self._closed:
-                raise EOFError("LoRa SSH 会话已取消")
+                raise EOFError("LingBridge 会话已取消")
             if time.monotonic() >= deadline:
-                raise TimeoutError("等待机器人 SSH banner 超时 (LoRa)")
+                raise TimeoutError("等待机器人 SSH banner 超时 (LingBridge)")
             data = self.link.recv(timeout=0.2)
             if data == b"":
                 raise EOFError("机器人在返回 SSH 标识前断开了连接")
@@ -175,7 +175,7 @@ class LoraSocket:
             return self.link.send(bytes(data))
         except LinkError:
             if self._closed:
-                raise EOFError("LoRa 会话已取消") from None
+                raise EOFError("LingBridge 会话已取消") from None
             raise
 
     def sendall(self, data: bytes) -> None:
@@ -184,7 +184,7 @@ class LoraSocket:
         while offset < len(view):
             sent = self.send(view[offset:].tobytes())
             if sent <= 0:
-                raise EOFError("LoRa 发送返回 0 字节")
+                raise EOFError("LingBridge 发送返回 0 字节")
             offset += sent
 
     def recv(self, size: int) -> bytes:
@@ -201,7 +201,7 @@ class LoraSocket:
                 return b""
             raise
         if data is None:
-            raise socket.timeout("LoRa recv timed out")
+            raise socket.timeout("LingBridge recv timed out")
         return data
 
     def close(self) -> None:
@@ -270,7 +270,7 @@ def open_lora_ssh_client(
 
     port = _pick_serial_port(serial_port)
     if not _CH32_LOCK.acquire(timeout=6.0):
-        raise LinkError("CH32 LoRa 串口当前正忙，请稍候重试")
+        raise LinkError("LingBridge 串口当前正忙，请稍候重试")
 
     transport: Optional[SerialTransport] = None
     link: Optional[LoraLink] = None
@@ -458,7 +458,7 @@ def request_lora_http_json(
     返回: (ok, status_code, parsed_json_or_none, error_msg)
     """
     if is_ch32_ssh_active():
-        return False, 0, None, "CH32 LoRa 串口当前正由部署向导 SSH 占用，请先关闭部署向导或改用有线/Wi-Fi"
+        return False, 0, None, "LingBridge 串口当前正由部署向导 SSH 占用，请先关闭部署向导或改用有线/Wi-Fi"
 
     try:
         port = _pick_serial_port(serial_port)
@@ -467,7 +467,7 @@ def request_lora_http_json(
 
     wait_lock_s = min(float(timeout_s), 8.0)
     if not _CH32_LOCK.acquire(timeout=wait_lock_s):
-        return False, 0, None, "CH32 LoRa 串口通道忙碌，请稍候重试"
+        return False, 0, None, "LingBridge 串口通道忙碌，请稍候重试"
 
     global _ACTIVE_CLOSE_UNTIL
     transport: Optional[SerialTransport] = None
@@ -500,7 +500,7 @@ def request_lora_http_json(
 
         rem_send = deadline - time.monotonic()
         if rem_send <= 0:
-            return False, 0, None, "LoRa HTTP 请求建连耗时过长，已超时"
+            return False, 0, None, "LingBridge HTTP 请求建连耗时过长，已超时"
         link.send(raw_req, timeout=rem_send)
 
         rx_buf = bytearray()
@@ -535,17 +535,17 @@ def request_lora_http_json(
         if parsed_res is None:
             meta = _parse_http_head(bytes(rx_buf))
             if meta is None:
-                return False, 0, None, f"LoRa HTTP 等待响应超时 ({path})"
+                return False, 0, None, f"LingBridge HTTP 等待响应超时 ({path})"
             status_code, content_length, is_chunked, raw_body = meta
             if not peer_eof:
-                return False, status_code, None, f"LoRa HTTP 响应未完整接收即超时 ({path})"
+                return False, status_code, None, f"LingBridge HTTP 响应未完整接收即超时 ({path})"
             if is_chunked:
                 decoded = _parse_chunked_complete(raw_body)
                 if decoded is None:
-                    return False, status_code, None, f"LoRa HTTP chunked 响应被截断 ({path})"
+                    return False, status_code, None, f"LingBridge HTTP chunked 响应被截断 ({path})"
                 raw_body = decoded
             elif content_length is not None and len(raw_body) < content_length:
-                return False, status_code, None, f"LoRa HTTP 响应体不完整 ({len(raw_body)}/{content_length} B)"
+                return False, status_code, None, f"LingBridge HTTP 响应体不完整 ({len(raw_body)}/{content_length} B)"
         else:
             status_code, raw_body = parsed_res
 
@@ -558,13 +558,13 @@ def request_lora_http_json(
             data = {"raw": text_body}
 
         if not json_ok:
-            return False, status_code, None, f"LoRa HTTP 返回非 JSON 响应 (HTTP {status_code})"
+            return False, status_code, None, f"LingBridge HTTP 返回非 JSON 响应 (HTTP {status_code})"
 
         ok = 200 <= status_code < 300
         err_msg = "" if ok else (data.get("msg") or data.get("message") or data.get("error") or f"HTTP {status_code}") if isinstance(data, dict) else f"HTTP {status_code}"
         return ok, status_code, data, str(err_msg)
     except Exception as exc:
-        return False, 0, None, f"CH32 LoRa HTTP 请求失败: {exc}"
+        return False, 0, None, f"LingBridge HTTP 请求失败: {exc}"
     finally:
         if link is not None:
             try:

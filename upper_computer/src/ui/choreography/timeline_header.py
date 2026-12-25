@@ -36,12 +36,12 @@ class TimelineHeader(QFrame):
         hl.setSpacing(6)
 
         specs = (
-            ("保存", "default", "save", "保存当前工程", self.saveClicked),
-            ("轨道", "primary", "plus", "添加真实机器人轨道", self.addTrackClicked),
-            ("任务", "default", "folder", "切换或新建编排任务", self.switchTaskClicked),
-            ("站位", "default", "target", "配置机器人初始原点站位", self.initPointsClicked),
-            ("预检", "default", "check", "演出前安全与在线设备预检", self.preCheckClicked),
-            ("下发", "default", "upload", "发送任务链到机器人", self.httpDeployClicked),
+            ("保存", "ghost", "save", "保存当前工程", self.saveClicked),
+            ("轨道", "default", "plus", "添加真实机器人轨道", self.addTrackClicked),
+            ("任务", "ghost", "folder", "切换或新建编排任务", self.switchTaskClicked),
+            ("站位", "ghost", "target", "配置机器人初始原点站位", self.initPointsClicked),
+            ("预检", "ghost", "shield", "演出前安全与在线设备预检", self.preCheckClicked),
+            ("下发", "device", "upload", "发送任务链到机器人", self.httpDeployClicked),
         )
         for text, var, icon, tip, sig in specs:
             b = UButton(text, variant=var, size="xs", icon_name=icon, tooltip=tip, parent=self)

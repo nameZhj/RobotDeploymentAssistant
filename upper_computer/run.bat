@@ -1,6 +1,6 @@
 @echo off
-title VSISLAB Robot Deployment Assistant
-echo Starting VSISLAB Robot Deployment Assistant...
+title LingCrew Robot Deployment Assistant
+echo Starting LingCrew Robot Deployment Assistant...
 python main.py
 if errorlevel 1 (
     echo.

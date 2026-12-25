@@ -14,7 +14,7 @@ from src.services.home_conn_ops import should_return_http_result
 from src.services.home_task_stream import QtTaskStreamEmitter, run_streaming_task
 
 _logger = logging.getLogger(__name__)
-_NO_TARGET_MSG = "未连接单机 IP 目标（若当前为 LoRa 串口，请先通过「网络管理」配网或接入有线网线）"
+_NO_TARGET_MSG = "未连接单机 IP 目标，若当前为 LingBridge 请先在「网络管理」配网或接入网线"
 
 
 def _clean_ip(robot_ip: str = "", strict_target: bool = True) -> str:
@@ -22,6 +22,15 @@ def _clean_ip(robot_ip: str = "", strict_target: bool = True) -> str:
     if raw.upper() == "LORA":
         return ""
     return raw or ("" if strict_target else (http_lower_bridge.active_robot_ip or "").strip())
+
+
+def _resolve_target_ip(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> str:
+    clean = _clean_ip(robot_ip, strict_target)
+    if clean:
+        return clean
+    if allow_ssh and ssh_manager.is_connected() and ssh_manager.is_high_speed:
+        return str(ssh_manager.host or "").strip()
+    return ""
 
 
 def _ssh_matches(clean_ip: str) -> bool:
@@ -68,7 +77,7 @@ def _run_target_ssh_stream(name: str, robot_ip: str, emitter: QtTaskStreamEmitte
 
 def run_precheck_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """Run onboard precheck via HTTP :8090 (SSH only when allow_ssh=True for Wizard)."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "connected": False, "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.precheck(robot_ip=clean_ip)
@@ -95,7 +104,7 @@ def run_fix_docker_stream_op(emitter: QtTaskStreamEmitter, robot_ip: str = "", a
 
 def list_images_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """List onboard Docker images and running containers for the single target."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "images": [], "available_images": [], "all_images": [], "running_containers": [], "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.get_docker_status(robot_ip=clean_ip)
@@ -109,7 +118,7 @@ def list_images_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bo
 
 def list_containers_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """List onboard Docker containers via HTTP or Wizard SSH."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "containers": [], "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.get_docker_status(robot_ip=clean_ip)
@@ -130,7 +139,7 @@ def get_upload_progress_op() -> Dict[str, Any]:
 
 def get_container_status_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """Query container and autostart readiness over HTTP or Wizard SSH."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "data": {}, "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.get_docker_status(robot_ip=clean_ip)
@@ -141,7 +150,7 @@ def get_container_status_op(robot_ip: str = "", strict_target: bool = True, allo
 
 def run_start_container_stream_op(emitter: QtTaskStreamEmitter, image_name: str = DEFAULT_DOCKER_IMAGE, robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> str:
     """Start/restart vsis_g1 container over HTTP (or Wizard SSH)."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
 
     def _worker(cb: Any) -> bool:
         if not clean_ip:
@@ -161,7 +170,7 @@ def run_start_container_stream_op(emitter: QtTaskStreamEmitter, image_name: str 
 
 
 def _http_or_ssh_op(robot_ip: str, strict_target: bool, http_fn: Callable[[str], Any], ssh_fn: Callable[[], Any], allow_ssh: bool = False) -> Dict[str, Any]:
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "msg": _NO_TARGET_MSG}
     http_res = http_fn(clean_ip)
@@ -185,7 +194,7 @@ def config_autostart_op(robot_id: str = "A", robot_ip: str = "", strict_target: 
 
 def ensure_autostart_and_start_op(robot_ip: str = "", allow_ssh: bool = False) -> Dict[str, Any]:
     """Self-heal missing autostart hook or stopped onboard motion service over HTTP (or Wizard SSH)."""
-    clean_ip = _clean_ip(robot_ip, strict_target=True)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target=True, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "http_used": True, "actions": [], "msg": _NO_TARGET_MSG}
     health = http_lower_bridge.check_health(clean_ip)
@@ -213,7 +222,7 @@ def ensure_autostart_and_start_op(robot_ip: str = "", allow_ssh: bool = False) -
 
 def run_check_robot_env_stream_op(emitter: QtTaskStreamEmitter, robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> str:
     """Stream onboard runtime & environment verification into emitter for target robot."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
 
     def _worker(cb: Any) -> bool:
         if not clean_ip:
@@ -237,7 +246,7 @@ def run_check_robot_env_stream_op(emitter: QtTaskStreamEmitter, robot_ip: str = 
 
 def get_robot_process_status_op(robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """Query onboard g1_ctrl and HTTP/bridge process status on single target."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "connected": False, "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.get_processes(robot_ip=clean_ip)
@@ -248,7 +257,7 @@ def get_robot_process_status_op(robot_ip: str = "", strict_target: bool = True, 
 
 def start_robot_processes_op(emitter: Optional[QtTaskStreamEmitter] = None, robot_ip: str = "", strict_target: bool = True, allow_ssh: bool = False) -> Dict[str, Any]:
     """Start onboard processes via HTTP (or Wizard SSH)."""
-    clean_ip = _clean_ip(robot_ip, strict_target)
+    clean_ip = _resolve_target_ip(robot_ip, strict_target, allow_ssh=allow_ssh)
     if not clean_ip:
         return {"success": False, "msg": _NO_TARGET_MSG}
     http_res = http_lower_bridge.control_processes("start", robot_ip=clean_ip)

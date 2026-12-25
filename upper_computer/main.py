@@ -24,7 +24,7 @@ if sys.platform == "win32":
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "visislab.robotdeploymentassistant.suite.2.0"
+            "lingcrew.robotdeploymentassistant.suite.2.0"
         )
     except Exception:
         pass
@@ -37,7 +37,12 @@ from backend.serial_manager import serial_manager
 from backend.ssh_client import ssh_manager
 from src.core.crash_guard import install_crash_guard
 from src.core.paths import get_paths
-from src.services.studio_launcher import close_studio_window, launch_studio_window, notify_studio_fleet_updated
+from src.services.studio_launcher import (
+    close_studio_window,
+    launch_studio_window as launch_studio_window,
+    notify_studio_fleet_updated as notify_studio_fleet_updated,
+)
+from src.ui.design_system.brand_assets import load_brand_app_icon
 from src.ui.home.home_main_window import HomeMainWindow
 from src.ui.theme.studio_dark_theme import apply_studio_theme
 from src.ui.windows.main_studio_window import MainStudioWindow
@@ -60,6 +65,8 @@ def main() -> int:
     is_offscreen = os.environ.get("QT_QPA_PLATFORM") == "offscreen"
     app_qt = QApplication.instance() or QApplication(sys.argv)
     apply_studio_theme(app_qt)
+    if not (app_icon := load_brand_app_icon()).isNull():
+        app_qt.setWindowIcon(app_icon)
 
     if "--studio" in sys.argv:
         win = MainStudioWindow(

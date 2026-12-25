@@ -17,14 +17,6 @@ from backend.drivers.commands import (
     UDEV_RELOAD_CMD,
     USER_GROUPS_CMD,
     CHMOD_DEV_NODES_CMD,
-    YAML_DISABLE_USB_RESET_CMD,
-    LORA_SERIAL_SRC_REMOTE_PATH,
-    LORA_SERIAL_CONTAINER_PATH,
-    BULLETPROOF_SERIAL_CPP_PATCH,
-    LORA_SERIAL_RECOMPILE_CMD,
-    LORA_RECV_SYNC_CMD,
-    RUN_BG_REMOTE_PATH,
-    RUN_BG_SCRIPT_TEMPLATE,
     RUN_BG_SYNC_AND_CHMOD_CMD,
     WINDOWS_DRIVER_FILENAMES
 )
@@ -201,74 +193,41 @@ class CH341Manager:
 
     def disable_usb_reset(self, ssh_client, stream_callback: Optional[Callable[[str, bool], None]] = None) -> bool:
         """
-        优化 lora_recv_group.yaml 参数，关闭破坏性 USB 硬件复位
+        只读保护镜像自带群控配置，严禁改写 /home/ubuntu/vsis_mimic_deploy/ 内的文件。
         """
-        def _cb(msg: str, is_err: bool = False):
-            if stream_callback:
-                stream_callback(msg, is_err)
-
-        _cb("[STEP] 正在检查并优化 lora_recv_group.yaml 串口通信配置...\n", False)
-        try:
-            ssh_client.execute_command(YAML_DISABLE_USB_RESET_CMD, sudo=True)
-            _cb("[SUCCESS] ✅ lora_recv_group.yaml 参数已加固 (usb_reset_timeout_ms: 0)。\n", False)
-            return True
-        except Exception as e:
-            _cb(f"[WARN] 优化 yaml 出现警告: {e}\n", True)
-            return False
+        if stream_callback:
+            stream_callback("[INFO] 保留镜像内置群控配置，跳过改写 /home/ubuntu/vsis_mimic_deploy/group/lora_recv_group.yaml。\n", False)
+        return True
 
     # =========================================================
-    # 四、下位机 C++ 串口动态容灾补丁
+    # 四、下位机 C++ 串口动态容灾补丁（保留镜像原始程序）
     # =========================================================
     def patch_and_recompile_lora_serial(self, ssh_client, stream_callback: Optional[Callable[[str, bool], None]] = None) -> bool:
         """
-        检查 lora_serial.cpp，若缺少动态多节点探测逻辑则自动注入热补丁并重新编译
+        保留镜像原始 LingBridge 接收程序，严禁覆盖源码或重编译替换镜像内二进制。
         """
-        def _cb(msg: str, is_err: bool = False):
-            if stream_callback:
-                stream_callback(msg, is_err)
-
-        _cb("[STEP] 正在检查 lora_recv_group 源码与多端口自适应热补丁...\n", False)
-        check_src_cmd = (
-            f"cat {LORA_SERIAL_SRC_REMOTE_PATH} 2>/dev/null || "
-            f"(docker exec vsis_g1 cat {LORA_SERIAL_SRC_REMOTE_PATH} 2>/dev/null)"
-        )
-        code_src, src_content, _ = ssh_client.execute_command(check_src_cmd)
-        if code_src == 0 and src_content and "TryOpenDevice" not in src_content:
-            _cb("[INFO] 检测到 lora_serial.cpp 缺少动态多端口容灾逻辑，正在自动注入热补丁并重新编译...\n", False)
-            open_pos = src_content.find("int OpenSerial")
-            if open_pos != -1:
-                patched_src = src_content[:open_pos] + BULLETPROOF_SERIAL_CPP_PATCH
-                ssh_client.write_remote_text_file(patched_src, LORA_SERIAL_SRC_REMOTE_PATH, sudo=True)
-                ssh_client.execute_command(f"docker cp {LORA_SERIAL_SRC_REMOTE_PATH} {LORA_SERIAL_CONTAINER_PATH} 2>/dev/null || true", sudo=True)
-
-                _cb("[INFO] 正在调用 make.sh 重新编译生成 lora_recv_group 二进制...\n", False)
-                ssh_client.execute_command_stream(LORA_SERIAL_RECOMPILE_CMD, _cb, sudo=True)
-                ssh_client.execute_command(LORA_RECV_SYNC_CMD, sudo=True)
-                _cb("[SUCCESS] ✅ lora_recv_group 编译加固完成！\n", False)
-                return True
-        else:
-            _cb("[SUCCESS] ✅ lora_recv_group 二进制与多端口探测逻辑校验通过。\n", False)
-            return True
+        if stream_callback:
+            stream_callback("[INFO] 保留镜像内置 LingBridge 接收程序，跳过源码补丁与重编译。\n", False)
+        return True
 
     # =========================================================
-    # 五、下位机开机自启动守护脚本部署
+    # 五、机载启动脚本与设备权限校验（严禁覆盖镜像内 run_bg.sh）
     # =========================================================
     def deploy_run_bg_script(self, ssh_client, stream_callback: Optional[Callable[[str, bool], None]] = None) -> bool:
         """
-        写入高可靠开机自启与 LoRa 进程守护脚本 run_bg.sh，并同步至容器与宿主机
+        仅对容器内既有脚本、二进制与串口设备执行安全赋权，严禁覆盖镜像自带 run_bg.sh。
         """
         def _cb(msg: str, is_err: bool = False):
             if stream_callback:
                 stream_callback(msg, is_err)
 
-        _cb("[STEP] 正在写入高可靠自适应 run_bg.sh 启动与守护脚本...\n", False)
+        _cb("[STEP] 正在校验容器内既有启动脚本与串口设备权限（保留镜像原始程序）...\n", False)
         try:
-            ssh_client.write_remote_text_file(RUN_BG_SCRIPT_TEMPLATE, RUN_BG_REMOTE_PATH, sudo=True)
             ssh_client.execute_command(RUN_BG_SYNC_AND_CHMOD_CMD, sudo=True)
-            _cb("[SUCCESS] ✅ run_bg.sh 脚本与容器内环境同步完成。\n", False)
+            _cb("[SUCCESS] ✅ 容器内脚本与串口设备权限校验完成。\n", False)
             return True
         except Exception as e:
-            _cb(f"[ERROR] 部署 run_bg.sh 异常: {e}\n", True)
+            _cb(f"[ERROR] 校验权限异常: {e}\n", True)
             return False
 
 

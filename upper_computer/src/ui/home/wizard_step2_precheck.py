@@ -22,10 +22,10 @@ from src.ui.home.home_modals import FixStreamModal
 from src.ui.home.home_theme import copy_text_to_clipboard
 
 _BADGE_MAP = {
-    "ok": ("正常", "rgba(16,185,129,38)", "#34d399"),
-    "error": ("异常", "rgba(239,68,68,46)", "#f87171"),
-    "warning": ("关注", "rgba(245,158,11,46)", "#fbbf24"),
-    "info": ("可选", "rgba(56,189,248,41)", "#38bdf8"),
+    "ok": ("正常", "rgba(143, 225, 190, 38)", "#8FE1BE"),
+    "error": ("异常", "rgba(255, 150, 143, 46)", "#FF968F"),
+    "warning": ("关注", "rgba(240, 184, 90, 46)", "#F0B85A"),
+    "info": ("可选", "rgba(255, 190, 140, 41)", "#FFD3B0"),
 }
 
 
@@ -68,7 +68,7 @@ class WizardStep2Precheck(QWidget):
         cl = QVBoxLayout(card); cl.setContentsMargins(16, 12, 16, 12); cl.setSpacing(8)
 
         hdr = QHBoxLayout()
-        title = QLabel("环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        title = QLabel("环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         self.btn_recheck = QPushButton("重新检测", card); self.btn_recheck.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_recheck.clicked.connect(lambda: self.run_precheck(self._allow_auto_advance))
         hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_recheck)
@@ -98,9 +98,9 @@ class WizardStep2Precheck(QWidget):
     def show_lora_only_hint(self, lora_port: str = "") -> None:
         self._precheck_gen += 1; _clear_grid(self._grid)
         port_s = f" ({lora_port})" if lora_port else ""
-        lbl = QLabel(f"当前为 LoRa 串口连接{port_s}，请先在第一步配置 Wi-Fi 或接入网线后再执行预检。", self._grid_host)
+        lbl = QLabel(f"当前为 LingBridge 连接{port_s}，请先在第一步配置 Wi-Fi 或接入网线后再执行预检。", self._grid_host)
         lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
+        lbl.setStyleSheet("color: #F0B85A; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
 
     def reset_idle_hint(self) -> None:
@@ -109,7 +109,7 @@ class WizardStep2Precheck(QWidget):
         hint = "进入本页后自动检测，或点击「重新检测」" if self._embedded else "正在检测环境指标..."
         lbl = QLabel(hint, self._grid_host)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
+        lbl.setStyleSheet("color: #B2C4BC; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
 
     def on_enter(self, auto_trigger: bool = True) -> None:
@@ -120,7 +120,7 @@ class WizardStep2Precheck(QWidget):
         gen = self._precheck_gen
         _clear_grid(self._grid)
         lbl = QLabel("正在检测环境指标，请稍候...", self._grid_host)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #FFBE8C; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
         tip = (robot_ip or "").strip() or (str(self._target_ip_getter() or "").strip() if self._target_ip_getter else "")
         run_in_background(
@@ -150,7 +150,7 @@ class WizardStep2Precheck(QWidget):
         if self._closing or (gen and gen != self._precheck_gen):
             return
         _clear_grid(self._grid)
-        lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
+        lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #FF968F; padding: 18px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
         self.precheckCompleted.emit(False)
 
@@ -183,15 +183,15 @@ class WizardStep2Precheck(QWidget):
 
     def _build_item_card(self, key: str, item: Dict[str, Any]) -> QFrame:
         box = QFrame(self._grid_host)
-        box.setStyleSheet("QFrame { background: rgba(15,23,42,166); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }")
+        box.setStyleSheet("QFrame { background: rgba(29, 48, 46, 166); border: 1px solid rgba(255,255,255,20); border-radius: 3px; }")
         bl = QVBoxLayout(box); bl.setContentsMargins(12, 10, 12, 10); bl.setSpacing(5)
         top = QHBoxLayout(); top.setSpacing(6)
         name = str(item.get("name") or key)
-        nl = QLabel(name, box); nl.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc; background: transparent; border: none;")
+        nl = QLabel(name, box); nl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA; background: transparent; border: none;")
         top.addWidget(nl)
         b_txt, b_bg, b_fg = _BADGE_MAP.get(str(item.get("status") or ""), _BADGE_MAP["ok"])
         badge = QLabel(b_txt, box)
-        badge.setStyleSheet(f"background: {b_bg}; color: {b_fg}; border: none; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600;")
+        badge.setStyleSheet(f"background: {b_bg}; color: {b_fg}; border: none; border-radius: 3px; padding: 1px 6px; font-size: 11px; font-weight: 600;")
         top.addWidget(badge); top.addStretch(1)
 
         copy_txt = f"【{name}】状态: {item.get('status')}\n指标/版本: {item.get('version')}\n说明: {item.get('msg')}"
@@ -208,10 +208,10 @@ class WizardStep2Precheck(QWidget):
 
         ver = QLabel(str(item.get("version") or "无版本信息"), box)
         ver.setWordWrap(True); ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        ver.setStyleSheet("color: #00f0ff; font-family: Consolas, monospace; font-size: 12px; background: transparent; border: none;")
+        ver.setStyleSheet("color: #FFBE8C; font-family: Consolas, monospace; font-size: 12px; background: transparent; border: none;")
         msg = QLabel(str(item.get("msg") or ""), box)
         msg.setWordWrap(True); msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        msg.setStyleSheet("color: #9ca3af; font-size: 11.5px; background: transparent; border: none;")
+        msg.setStyleSheet("color: #B2C4BC; font-size: 11.5px; background: transparent; border: none;")
         bl.addWidget(ver); bl.addWidget(msg)
         return box
 

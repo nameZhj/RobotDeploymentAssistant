@@ -147,7 +147,7 @@ class LoraWifiAgent:
             else:
                 dns, ifname = "", (params[4] if len(params) > 4 else "") or "wlan0"
             return self.configure_ipv4(ifname, method, address, netmask, gateway, dns)
-        return {"ok": False, "error_code": "INVALID_PARAM", "message": f"未知 LoRa 配网命令: {cmd}"}
+        return {"ok": False, "error_code": "INVALID_PARAM", "message": f"未知 LingBridge 配网命令: {cmd}"}
 
     def get_status(self, ifname: str = "wlan0") -> Dict[str, Any]:
         ifname, guard = self._resolve_wifi_ifname(ifname)

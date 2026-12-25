@@ -371,7 +371,7 @@ class SerialManager:
                 return {
                     "success": False,
                     "connected": False,
-                    "msg": "未检测到已插入的串口设备，请插入 USB LoRa 发射器"
+                    "msg": "未检测到已插入的串口设备，请插入 LingBridge 模块"
                 }
 
             # 寻找最佳候选（CH340/CH341 优先）

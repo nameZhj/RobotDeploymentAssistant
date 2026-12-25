@@ -244,7 +244,7 @@ def sync_actions_from_serial_op(svc: StudioStateService, timeout: float = 3.0) -
     if not groups:
         svc.action_repo.clear_serial_actions()
         svc.bus.publish(StudioEvent.ACTION_LIB_UPDATED, None)
-        msg = "LoRa 串口未连接或机载端尚未返回 dance_map，未加载真实动作"
+        msg = "LingBridge 未连接或机载端尚未返回 dance_map，未加载真实动作"
         svc.notify(msg, "warn")
         return False, 0, msg
 

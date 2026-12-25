@@ -26,17 +26,17 @@ class _HomeCmdButton(QPushButton):
     def _apply_style(self) -> None:
         if self._danger:
             self.setStyleSheet(
-                "QPushButton { background: rgba(239, 68, 68, 36); border: 1px solid rgba(239, 68, 68, 96); "
-                "border-radius: 6px; padding: 6px 8px; color: #fca5a5; }"
-                "QPushButton:hover { background: rgba(239, 68, 68, 72); border-color: #ef4444; }"
-                "QPushButton[keyActive=\"true\"] { background: rgba(239, 68, 68, 120); border-color: #ef4444; }"
+                "QPushButton { background: rgba(255, 150, 143, 36); border: 1px solid rgba(255, 150, 143, 96); "
+                "border-radius: 3px; padding: 6px 8px; color: #FF968F; }"
+                "QPushButton:hover { background: rgba(255, 150, 143, 72); border-color: #FF968F; }"
+                "QPushButton[keyActive=\"true\"] { background: rgba(255, 150, 143, 120); border-color: #FF968F; }"
             )
         else:
             self.setStyleSheet(
-                "QPushButton { background: rgba(30, 41, 59, 160); border: 1px solid rgba(59, 130, 246, 51); "
-                "border-radius: 6px; padding: 6px 8px; color: #f1f5f9; }"
-                "QPushButton:hover { background: rgba(0, 210, 255, 44); border-color: #00f0ff; }"
-                "QPushButton[keyActive=\"true\"] { background: rgba(0, 210, 255, 96); border-color: #00f0ff; }"
+                "QPushButton { background: rgba(41, 63, 59, 160); border: 1px solid rgba(130, 150, 141, 51); "
+                "border-radius: 3px; padding: 6px 8px; color: #f1f5f9; }"
+                "QPushButton:hover { background: rgba(255, 190, 140, 44); border-color: #FFBE8C; }"
+                "QPushButton[keyActive=\"true\"] { background: rgba(255, 190, 140, 96); border-color: #FFBE8C; }"
             )
 
     def set_key_active(self, active: bool) -> None:
@@ -65,7 +65,7 @@ def _card_header(parent: QFrame, title: str) -> QVBoxLayout:
     lay.setContentsMargins(14, 12, 14, 12)
     lay.setSpacing(10)
     hdr = QLabel(title, parent)
-    hdr.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+    hdr.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
     lay.addWidget(hdr)
     return lay
 
@@ -76,10 +76,10 @@ class PostureControlCard(QFrame):
     commandTriggered = Signal(str)
 
     _SPECS = (
-        (0, 0, "1", "解锁站立", "退出导航并站立", "STAND", "1", False, "", "#00f0ff"),
-        (0, 1, "2", "激活步态", "退出导航进入遥控", "GAIT", "2", False, "", "#00f0ff"),
+        (0, 0, "1", "解锁站立", "退出导航并站立", "STAND", "1", False, "", "#FFBE8C"),
+        (0, 1, "2", "激活步态", "退出导航进入遥控", "GAIT", "2", False, "", "#FFBE8C"),
         (1, 0, "!", "趴下卸力", "阻尼保护（需点击确认）", "PASSIVE", "", False, "趴下卸力（仅支持点击按钮并在确认后执行）", "#ff6b6b"),
-        (1, 1, "空格", "全队急停", "向全部机器人下发急停", "STOP", "Space", True, "", "#ef4444"),
+        (1, 1, "空格", "全队急停", "向全部机器人下发急停", "STOP", "Space", True, "", "#FF968F"),
     )
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -99,7 +99,7 @@ class PostureControlCard(QFrame):
             b_lay.setSpacing(8)
             badge = _transparent_lbl(
                 badge_txt,
-                f"background: rgba(0,0,0,102); border: 1px solid rgba(59,130,246,51); border-radius: 4px; "
+                f"background: rgba(0,0,0,102); border: 1px solid rgba(130, 150, 141, 51); border-radius: 3px; "
                 f"color: {badge_fg}; font-family: Consolas, monospace; font-size: 11px; font-weight: 700; padding: 2px 5px;",
                 btn,
             )
@@ -111,8 +111,8 @@ class PostureControlCard(QFrame):
             il = QVBoxLayout(info)
             il.setContentsMargins(0, 0, 0, 0)
             il.setSpacing(1)
-            il.addWidget(_transparent_lbl(title_txt, f"font-size: 12px; font-weight: 700; color: {'#fca5a5' if danger else '#f1f5f9'};", info))
-            il.addWidget(_transparent_lbl(sub_txt, "font-size: 10px; color: #6b7280;", info))
+            il.addWidget(_transparent_lbl(title_txt, f"font-size: 12px; font-weight: 700; color: {'#FF968F' if danger else '#f1f5f9'};", info))
+            il.addWidget(_transparent_lbl(sub_txt, "font-size: 10px; color: #7F968C;", info))
             b_lay.addWidget(badge)
             b_lay.addWidget(info, 1)
             btn.clicked.connect(lambda _=False, c=cmd: self.commandTriggered.emit(c))
@@ -165,7 +165,7 @@ class MotionDpadCard(QFrame):
             vl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             ic = _transparent_lbl(icon_txt, "font-size: 18px; color: #ffffff;", btn)
             ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            kl = _transparent_lbl(key_txt, f"font-size: 11px; font-weight: 700; font-family: Consolas, monospace; color: {'#fca5a5' if danger else '#00f0ff'};", btn)
+            kl = _transparent_lbl(key_txt, f"font-size: 11px; font-weight: 700; font-family: Consolas, monospace; color: {'#FF968F' if danger else '#FFBE8C'};", btn)
             kl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             vl.addWidget(ic)
             vl.addWidget(kl)
@@ -192,7 +192,7 @@ class MotionDpadCard(QFrame):
             hl.setContentsMargins(8, 6, 8, 6)
             hl.setSpacing(6)
             hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            hl.addWidget(_transparent_lbl(icon_txt, "font-size: 16px; color: #00f0ff;", btn))
+            hl.addWidget(_transparent_lbl(icon_txt, "font-size: 16px; color: #FFBE8C;", btn))
             hl.addWidget(_transparent_lbl(label_txt, "font-size: 13px; font-weight: 600; color: #f1f5f9;", btn))
             self._bind_hold_btn(btn, tok)
             self._key_btns[tok] = btn
@@ -200,16 +200,16 @@ class MotionDpadCard(QFrame):
         root.addLayout(turn_row)
 
         cmd_bar = QFrame(self)
-        cmd_bar.setStyleSheet("QFrame { background-color: rgba(15, 23, 42, 230); border: 1px solid rgba(59, 130, 246, 51); border-radius: 6px; }")
+        cmd_bar.setStyleSheet("QFrame { background-color: rgba(29, 48, 46, 230); border: 1px solid rgba(130, 150, 141, 51); border-radius: 3px; }")
         cl = QHBoxLayout(cmd_bar)
         cl.setContentsMargins(8, 3, 4, 3)
         cl.setSpacing(6)
         self.prefix_lbl = QLabel("ALL|", cmd_bar)
-        self.prefix_lbl.setStyleSheet("color: #00f0ff; font-family: Consolas, monospace; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        self.prefix_lbl.setStyleSheet("color: #FFBE8C; font-family: Consolas, monospace; font-size: 12px; font-weight: 700; background: transparent; border: none;")
         self.custom_input = QLineEdit(cmd_bar)
         self.custom_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.custom_input.setPlaceholderText("自定义指令")
-        self.custom_input.setStyleSheet("QLineEdit { background: transparent; border: none; padding: 4px 2px; color: #f9fafb; font-size: 12px; }")
+        self.custom_input.setStyleSheet("QLineEdit { background: transparent; border: none; padding: 4px 2px; color: #F2F3EA; font-size: 12px; }")
         self.custom_input.returnPressed.connect(self._submit_custom)
         self.btn_send = QPushButton("发送", cmd_bar)
         self.btn_send.setFocusPolicy(Qt.FocusPolicy.NoFocus)

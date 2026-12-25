@@ -91,7 +91,7 @@ class MapRotationBar(QWidget):
         self.angle_spin = _ClickLeaveDoubleSpinBox(self)
         self.angle_spin.setStyleSheet(
             f"QDoubleSpinBox {{ background: {C_CONTROL}; color: {C_TEXT_1}; border: 1px solid {LINE}; "
-            f"border-radius: 5px; padding: 2px 6px; font-family: {FONT_MONO}; font-size: 11px; min-height: 22px; }}"
+            f"border-radius: 3px; padding: 2px 6px; font-family: {FONT_MONO}; font-size: 11px; min-height: 22px; }}"
         )
 
         self.minus90_b = UButton("-90°", variant="default", size="sm", parent=self)

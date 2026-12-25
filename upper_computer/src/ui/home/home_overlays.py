@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QTimer, Qt
-from PySide6.QtGui import QColor, QCursor, QFontMetrics, QGuiApplication, QLinearGradient, QPainter
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.ui.home.home_theme import copy_text_to_clipboard
@@ -47,16 +47,13 @@ class _SlidingCyanBar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#1e293b"))
-        p.drawRoundedRect(self.rect(), 4.0, 4.0)
+        p.setBrush(QColor("#293F3B"))
+        p.drawRoundedRect(self.rect(), 3.0, 3.0)
         w = max(1, self.width())
         chunk_w = max(24, int(w * 0.42))
         x = int((-0.42 + 1.52 * self._phase) * w)
-        grad = QLinearGradient(x, 0, x + chunk_w, 0)
-        grad.setColorAt(0.0, QColor("#00d2ff"))
-        grad.setColorAt(1.0, QColor("#38bdf8"))
-        p.setBrush(grad)
-        p.drawRoundedRect(QRect(x, 0, chunk_w, self.height()), 4.0, 4.0)
+        p.setBrush(QColor("#FFBE8C"))
+        p.drawRoundedRect(QRect(x, 0, chunk_w, self.height()), 3.0, 3.0)
 
 
 class BlockingProgressOverlay(QWidget):
@@ -76,20 +73,20 @@ class BlockingProgressOverlay(QWidget):
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card = QFrame(self)
         card.setFixedWidth(400)
-        card.setStyleSheet("QFrame { background-color: #111827; border: 1px solid rgba(56, 189, 248, 115); border-radius: 12px; }")
+        card.setStyleSheet("QFrame { background-color: #1D302E; border: 1px solid #82968D; border-radius: 3px; }")
         c_lay = QVBoxLayout(card)
         c_lay.setContentsMargins(24, 20, 24, 20)
         c_lay.setSpacing(8)
-        self._msg_lbl = _mk_lbl(card, "正在与设备通信...", "font-size: 13px; color: #94a3b8;", wrap=True)
+        self._msg_lbl = _mk_lbl(card, "正在与设备通信...", "font-size: 13px; color: #B2C4BC;", wrap=True)
         self._bar = _SlidingCyanBar(card)
-        self._elapsed_lbl = _mk_lbl(card, "已等待 0.5s", "font-size: 12px; color: #38bdf8; font-family: Consolas, monospace;")
-        for w in (_mk_lbl(card, "正在处理", "font-size: 15px; font-weight: 600; color: #f8fafc;"), self._msg_lbl, self._bar, self._elapsed_lbl):
+        self._elapsed_lbl = _mk_lbl(card, "已等待 0.5s", "font-size: 12px; color: #FFBE8C; font-family: Consolas, monospace;")
+        for w in (_mk_lbl(card, "正在处理", "font-size: 15px; font-weight: 600; color: #F2F3EA;"), self._msg_lbl, self._bar, self._elapsed_lbl):
             c_lay.addWidget(w)
         lay.addWidget(card)
         self.destroyed.connect(self.cleanup)
 
     def paintEvent(self, _event: Any) -> None:
-        QPainter(self).fillRect(self.rect(), QColor(6, 10, 18, 184))
+        QPainter(self).fillRect(self.rect(), QColor(14, 26, 25, 190))
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if obj is self.parent() and event.type() == QEvent.Type.Resize and self.isVisible():
@@ -142,14 +139,14 @@ class BlockingProgressOverlay(QWidget):
 class _ToastCard(QFrame):
     """Single bottom-right toast banner with optional copy action."""
 
-    _BORDERS = {"success": "#10b981", "error": "#ef4444", "warning": "#f59e0b", "info": "#00d2ff"}
+    _BORDERS = {"success": "#8FE1BE", "error": "#FF968F", "warning": "#F0B85A", "info": "#FFBE8C"}
     _BGS = {"error": "rgba(30, 15, 20, 242)", "warning": "rgba(30, 25, 15, 242)"}
 
     def __init__(self, parent: QWidget, msg: str, toast_type: str, mgr: "ToastManager", show_copy: bool) -> None:
         super().__init__(parent)
         self.setMaximumWidth(480)
-        border, bg = self._BORDERS.get(toast_type, "#00d2ff"), self._BGS.get(toast_type, "rgba(17, 24, 39, 242)")
-        self.setStyleSheet(f"_ToastCard {{ background-color: {bg}; border: 1px solid rgba(59, 130, 246, 51); border-left: 4px solid {border}; border-radius: 6px; }}")
+        border, bg = self._BORDERS.get(toast_type, "#FFBE8C"), self._BGS.get(toast_type, "rgba(29, 48, 46, 242)")
+        self.setStyleSheet(f"_ToastCard {{ background-color: {bg}; border: 1px solid rgba(130, 150, 141, 51); border-left: 4px solid {border}; border-radius: 3px; }}")
         lay = QHBoxLayout(self); lay.setContentsMargins(14, 10, 14, 10); lay.setSpacing(12)
         lbl = _mk_lbl(self, msg, "color: #ffffff; font-size: 13px;", wrap=True)
         lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -157,7 +154,7 @@ class _ToastCard(QFrame):
         if show_copy and (toast_type in ("error", "warning") or len(msg) > 25):
             btn = QPushButton("复制", self)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setStyleSheet("QPushButton { background: rgba(255,255,255,20); border: 1px solid rgba(255,255,255,38); color: #94a3b8; padding: 2px 8px; border-radius: 4px; font-size: 11px; } QPushButton:hover { color: #00f0ff; border-color: #00f0ff; }")
+            btn.setStyleSheet("QPushButton { background: rgba(255,255,255,20); border: 1px solid rgba(255,255,255,38); color: #B2C4BC; padding: 2px 8px; border-radius: 3px; font-size: 11px; } QPushButton:hover { color: #FFBE8C; border-color: #FFBE8C; }")
             btn.clicked.connect(lambda: copy_text_to_clipboard(msg, mgr, "消息内容已复制"))
             lay.addWidget(btn)
 
@@ -220,9 +217,9 @@ class _HomeHelpPopup(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFixedWidth(360)
-        self.setStyleSheet("_HomeHelpPopup { background-color: rgba(15, 23, 42, 245); border: 1px solid rgba(0, 210, 255, 89); border-radius: 8px; }")
+        self.setStyleSheet("_HomeHelpPopup { background-color: rgba(29, 48, 46, 245); border: 1px solid rgba(255, 190, 140, 89); border-radius: 3px; }")
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12)
-        lbl = _mk_lbl(self, text, "color: #f9fafb; font-size: 12px;", wrap=True)
+        lbl = _mk_lbl(self, text, "color: #F2F3EA; font-size: 12px;", wrap=True)
         lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop); lbl.setFixedWidth(332); lay.addWidget(lbl)
         self.ensurePolished(); lbl.ensurePolished()
         fm_h = QFontMetrics(lbl.font()).boundingRect(QRect(0, 0, 332, 10000), Qt.TextFlag.TextWordWrap, text).height()
@@ -245,7 +242,7 @@ class HelpBubbleIcon(QWidget):
         self.destroyed.connect(self._hide_popup)
 
     def _toggle_popup(self, active: bool, show: Optional[bool] = None) -> None:
-        bg, bd, fg = ("rgba(0, 210, 255, 64)", "#38bdf8", "#ffffff") if active else ("rgba(0, 210, 255, 31)", "rgba(0, 210, 255, 102)", "#00f0ff")
+        bg, bd, fg = ("#FFBE8C", "#FFBE8C", "#2B211C") if active else ("rgba(255, 190, 140, 31)", "rgba(255, 190, 140, 115)", "#FFBE8C")
         self._circle.setStyleSheet(f"QLabel {{ background-color: {bg}; border: 1px solid {bd}; color: {fg}; border-radius: 9px; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; }}")
         if show is True and self._help_text:
             if self._popup is None:

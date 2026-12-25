@@ -1,5 +1,5 @@
 # @file: src/ui/choreography/stage_canvas_2d.py
-# @brief: Interactive 2D metric stage canvas with inline trajectory drawing, sketch brush, robot drag, and PCD map overlay.
+# @brief: Interactive 2D metric stage canvas with inline trajectory drawing, robot drag, and PCD map overlay.
 # @exports: StageCanvas2D
 
 from __future__ import annotations
@@ -19,12 +19,12 @@ from src.domain.trajectory_entities import ControlPoint2D, TrajectoryEntity
 from src.math.trajectory_sampler import sample_trajectory_50fps
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.stage_live_nav_painter import LiveNavOverlayState, paint_live_nav_overlay
-from src.ui.choreography.stage_painters import paint_draft_trajectory, paint_empty_stage_hint, paint_grid_and_stage, paint_occupancy_map, paint_robots_and_collisions, paint_sketches, paint_trajectories, screen_to_world, world_to_screen
+from src.ui.choreography.stage_painters import paint_draft_trajectory, paint_empty_stage_hint, paint_grid_and_stage, paint_occupancy_map, paint_robots_and_collisions, paint_trajectories, screen_to_world, world_to_screen
 from src.ui.choreography.stage_traj_painter import hit_test_trajectory
 
 
 class StageCanvas2D(QWidget):
-    """Z-up metric top-down 2D stage canvas supporting trajectory drawing, sketch brush & robot origin dragging."""
+    """Z-up metric top-down 2D stage canvas supporting trajectory drawing & robot origin dragging."""
 
     hoverCoordChanged = Signal(float, float)
     draftPointsChanged = Signal(int)
@@ -46,8 +46,6 @@ class StageCanvas2D(QWidget):
         self.draw_mode: str = "view"
         self.draft_points: List[ControlPoint2D] = []
         self._draft_samples = None
-        self.sketch_strokes: List[List[Tuple[float, float]]] = []
-        self._active_stroke: List[Tuple[float, float]] = []
         self._hover_world: Optional[Tuple[float, float]] = None
         self._grid_img: Optional[QImage] = None
         self._grid_meta = (0.0, 0.0, 0.05)
@@ -73,8 +71,8 @@ class StageCanvas2D(QWidget):
         self._bus_subs = []
 
     def set_draw_mode(self, mode: str) -> None:
-        valid = ("view", "draw_traj", "sketch", "set_initialpose", "set_nav_goal")
-        self.draw_mode = mode if mode in valid else "view"; self._active_stroke.clear(); self._drag_draft_idx = None
+        valid = ("view", "draw_traj", "set_initialpose", "set_nav_goal")
+        self.draw_mode = mode if mode in valid else "view"; self._drag_draft_idx = None
         self.setCursor(Qt.CursorShape.CrossCursor if self.draw_mode != "view" else Qt.CursorShape.ArrowCursor); self.update()
 
     def set_live_nav_overlay(self, pose=None, global_path=None, scan_xy=None, active_goal=None) -> None:
@@ -86,7 +84,6 @@ class StageCanvas2D(QWidget):
 
     def set_live_robot_poses(self, poses: Dict[str, Tuple[float, float, float]]) -> None:
         self._live_robot_poses = {str(k).upper(): v for k, v in (poses or {}).items()}; self.update()
-    def clear_sketches(self) -> None: self.sketch_strokes.clear(); self._active_stroke.clear(); self.update()
     def clear_draft(self) -> None: self.draft_points.clear(); self._draft_samples = None; self.draftPointsChanged.emit(0); self.update()
 
     def _rebuild_draft_preview(self) -> None:
@@ -95,7 +92,6 @@ class StageCanvas2D(QWidget):
 
     def undo_draw_step(self) -> bool:
         if self.draw_mode == "draw_traj" and self.draft_points: self.draft_points.pop(); self._rebuild_draft_preview(); return True
-        if self.draw_mode == "sketch" and self.sketch_strokes: self.sketch_strokes.pop(); self.update(); return True
         return False
 
     def reset_view(self) -> None:
@@ -161,7 +157,6 @@ class StageCanvas2D(QWidget):
         paint_grid_and_stage(p, self.width(), self.height(), origin, self.ppm, float(self.state.scene.stage_width or 12.0), float(self.state.scene.stage_height or 8.0))
         paint_occupancy_map(p, self._grid_img, *self._grid_meta, origin, self.ppm)
         paint_trajectories(p, self.state, origin, self.ppm, self.show_trajectories, self.highlighted_traj_id, self.highlighted_track_id)
-        paint_sketches(p, origin, self.ppm, self.sketch_strokes, self._active_stroke)
         paint_robots_and_collisions(p, self.state, origin, self.ppm, get_settings().stage_defaults.safety_distance_m, highlight_track_id=self.highlighted_track_id, live_poses=self._live_robot_poses, live_only_mode=self.live_only_mode)
         paint_draft_trajectory(p, origin, self.ppm, self.draft_points, self._draft_samples, self._hover_world if self.draw_mode == "draw_traj" else None)
         paint_live_nav_overlay(p, self._live_nav, origin, self.ppm)
@@ -210,8 +205,6 @@ class StageCanvas2D(QWidget):
             self.draft_points.append(ControlPoint2D(round(wx, 3), round(wy, 3), round(yaw, 4), self.state.live_poses.get_robot_leveled_z(default=None))); self._rebuild_draft_preview(); return
         if self.draw_mode in ("set_initialpose", "set_nav_goal"):
             self._live_nav.drag_kind = self.draw_mode; self._live_nav.drag_start = self._live_nav.drag_end = (round(wx, 3), round(wy, 3)); self.update(); return
-        if self.draw_mode == "sketch":
-            self._active_stroke = [(round(wx, 3), round(wy, 3))]; self.update(); return
 
         hit_idx = None if self.live_only_mode else self._hit_robot_index(pos, origin)
         if hit_idx is not None:
@@ -249,10 +242,6 @@ class StageCanvas2D(QWidget):
             cp.x, cp.y = round(wx, 3), round(wy, 3); cp.leveled_z = cp.leveled_z if cp.leveled_z is not None else self.state.live_poses.get_robot_leveled_z(default=None); self._rebuild_draft_preview(); return
         if self._live_nav.drag_start is not None:
             self._live_nav.drag_end = (round(wx, 3), round(wy, 3)); self.update(); return
-        if self.draw_mode == "sketch" and (event.buttons() & Qt.MouseButton.LeftButton):
-            if not self._active_stroke or math.hypot(wx - self._active_stroke[-1][0], wy - self._active_stroke[-1][1]) >= 0.06:
-                self._active_stroke.append((round(wx, 3), round(wy, 3))); self.update()
-            return
         if self._drag_robot_idx is not None and 0 <= self._drag_robot_idx < len(self.state.tracks):
             tr = self.state.tracks[self._drag_robot_idx]; ox, oy = self._drag_robot_offset
             tr.init_x, tr.init_y = self.state.clamp_robot_drag_xy(tr, wx + ox, wy + oy); self.update(); return
@@ -275,8 +264,6 @@ class StageCanvas2D(QWidget):
             if kind == "set_initialpose":
                 self.state.notify("请按住左键点选机器人位置，并向朝向方向拉出直线", "warn") if drag_d < 0.10 else self.initialPoseRequested.emit(x0, y0, yaw)
             elif kind == "set_nav_goal": self.navGoalRequested.emit(x0, y0, yaw)
-        if self._active_stroke and len(self._active_stroke) >= 2: self.sketch_strokes.append(list(self._active_stroke))
-        self._active_stroke.clear()
         if self._drag_robot_idx is not None and 0 <= self._drag_robot_idx < len(self.state.tracks):
             tr = self.state.tracks[self._drag_robot_idx]
             old_xy, new_xy = self._drag_robot_origin or (tr.init_x, tr.init_y), (tr.init_x, tr.init_y)

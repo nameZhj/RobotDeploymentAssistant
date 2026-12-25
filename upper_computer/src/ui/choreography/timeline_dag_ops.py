@@ -206,7 +206,7 @@ def _open_other_tracks_picker_dialog(
     dlg.body_layout.addWidget(hint)
     scroll = QScrollArea(dlg.body_widget)
     scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setStyleSheet(f"QScrollArea {{ background: {C_BASE}; border: 1px solid {LINE}; border-radius: 6px; }}")
+    scroll.setStyleSheet(f"QScrollArea {{ background: {C_BASE}; border: 1px solid {LINE}; border-radius: 3px; }}")
     host = QWidget(scroll); lay = QVBoxLayout(host); lay.setContentsMargins(10, 8, 10, 8); lay.setSpacing(6)
     entries: List[Tuple[TimelineBlockEntity, QCheckBox]] = []
     for tr in [t for t in state.tracks if t.id is not None and t.id != blk.track_id]:
@@ -221,7 +221,7 @@ def _open_other_tracks_picker_dialog(
             sg = get_block_sync_group(cand)
             cb = QCheckBox(f"{idx}. {cand.title} ({cand.duration:.1f}s){f' [⚡{sg}]' if sg else ''}", host)
             cb.setFocusPolicy(Qt.FocusPolicy.NoFocus); cb.setChecked(bool(checked_pred(cur, cand)))
-            cb.setStyleSheet(f"QCheckBox {{ color: {C_TEXT_1}; font-size: 11px; background: {C_CARD}; padding: 4px 6px; border-radius: 4px; }}")
+            cb.setStyleSheet(f"QCheckBox {{ color: {C_TEXT_1}; font-size: 11px; background: {C_CARD}; padding: 4px 6px; border-radius: 3px; }}")
             lay.addWidget(cb); track_cbs.append(cb); entries.append((cand, cb))
         if single_per_track and len(track_cbs) > 1:
             for cb in track_cbs:

@@ -57,7 +57,7 @@ class TestWizardAutoConnectPriority(unittest.TestCase):
         )
         self.assertTrue(res["connected"])
         self.assertEqual(res["transport_mode"], "lora_serial")
-        self.assertEqual(res["channel_label"], "LoRa 串口 SSH")
+        self.assertEqual(res["channel_label"], "LingBridge")
 
     def test_falls_back_to_wifi_when_wired_and_serial_unavailable(self) -> None:
         res = connect_wizard_auto_op(
@@ -90,7 +90,7 @@ class TestWizardAutoConnectPriority(unittest.TestCase):
             probe_ports_fn=lambda: [],
         )
         self.assertFalse(res["connected"])
-        self.assertIn("未检测到可用 LoRa 串口", res["msg"])
+        self.assertIn("未检测到可用 LingBridge 串口", res["msg"])
 
 
 class _StubDockerSsh:

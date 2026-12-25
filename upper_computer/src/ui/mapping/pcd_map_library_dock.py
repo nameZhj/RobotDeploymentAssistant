@@ -72,7 +72,7 @@ class PcdMapLibraryDock(UPanel):
         self.meta_lbl = QLabel("未选择地图", self.body_widget)
         self.meta_lbl.setWordWrap(True)
         self.meta_lbl.setStyleSheet(
-            f"background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px; "
+            f"background: {C_CARD}; border: 1px solid {LINE}; border-radius: 3px; "
             f"padding: 8px; color: {C_TEXT_2}; font-family: {FONT_MONO}; font-size: 11px;"
         )
         self.body_layout.addWidget(self.meta_lbl)

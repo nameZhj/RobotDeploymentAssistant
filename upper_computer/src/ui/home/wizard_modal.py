@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from backend.ssh_client import ssh_manager
 from src.services.home_conn_ops import run_startup_check_op
 from src.ui.common.async_task import run_in_background
+from src.ui.design_system.brand_assets import BRAND_NAME, BRAND_SYMBOL_APRICOT, load_brand_app_icon, make_brand_label
 from src.ui.home.home_theme import build_home_stylesheet
 from src.ui.home.wizard_step1_merged import WizardStep1ConnectPrecheck
 from src.ui.home.wizard_step3_image import WizardStep3Image
@@ -45,7 +46,9 @@ class DeploymentWizardModal(QDialog):
         self._target_port = 8090
 
         self.setObjectName("WizardModal")
-        self.setWindowTitle("VSISLAB 机器人部署向导")
+        self.setWindowTitle(f"{BRAND_NAME} - 部署向导")
+        if not (icon := load_brand_app_icon()).isNull():
+            self.setWindowIcon(icon)
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -62,11 +65,12 @@ class DeploymentWizardModal(QDialog):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
 
-        hdr = QHBoxLayout()
-        title = QLabel("VSISLAB 机器人部署向导", self)
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb;")
+        hdr = QHBoxLayout(); hdr.setSpacing(8)
+        hdr.addWidget(make_brand_label(BRAND_SYMBOL_APRICOT, height_px=20, parent=self))
+        title = QLabel(f"{BRAND_NAME} - 部署向导", self)
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #F2F3EA;")
         self._lbl_channel = QLabel("通道：未连接", self)
-        self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(148,163,184,26); color: #cbd5e1;")
+        self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 3px; font-size: 12px; background: rgba(148,163,184,26); color: #B2C4BC;")
         self._btn_disc_ssh = QPushButton("断开 SSH", self)
         self._btn_disc_ssh.setFocusPolicy(Qt.FocusPolicy.NoFocus); self._btn_disc_ssh.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_disc_ssh.clicked.connect(self._disconnect_wizard_ssh); self._btn_disc_ssh.hide()
@@ -75,11 +79,11 @@ class DeploymentWizardModal(QDialog):
 
         self.ready_banner = QFrame(self)
         self.ready_banner.setStyleSheet(
-            "QFrame { background: rgba(16,185,129,36); border: 1px solid rgba(16,185,129,115); border-radius: 8px; }"
+            "QFrame { background: rgba(143, 225, 190, 36); border: 1px solid rgba(143, 225, 190, 115); border-radius: 3px; }"
         )
         r_lay = QHBoxLayout(self.ready_banner); r_lay.setContentsMargins(14, 10, 14, 10); r_lay.setSpacing(12)
         r_txt = QLabel("当前机器人已部署就绪，可直接使用。", self.ready_banner)
-        r_txt.setWordWrap(True); r_txt.setStyleSheet("color: #a7f3d0; font-size: 13px; background: transparent; border: none;")
+        r_txt.setWordWrap(True); r_txt.setStyleSheet("color: #8FE1BE; font-size: 13px; background: transparent; border: none;")
         btn_ret = QPushButton("直接返回控制台", self.ready_banner)
         btn_ret.setFocusPolicy(Qt.FocusPolicy.NoFocus); btn_ret.setProperty("homeBtn", "success")
         btn_ret.clicked.connect(self.close_modal)
@@ -151,18 +155,18 @@ class DeploymentWizardModal(QDialog):
         for num, btn in self._step_buttons:
             if num == self.current_step:
                 css = (
-                    "QPushButton { background: rgba(0,210,255,46); border: 1px solid #00f0ff; "
-                    "color: #00f0ff; font-weight: 700; border-radius: 8px; padding: 7px 10px; }"
+                    "QPushButton { background: rgba(255, 190, 140, 46); border: 1px solid #FFBE8C; "
+                    "color: #FFBE8C; font-weight: 700; border-radius: 3px; padding: 7px 10px; }"
                 )
             elif num < self.current_step:
                 css = (
-                    "QPushButton { background: rgba(16,185,129,31); border: 1px solid rgba(16,185,129,115); "
-                    "color: #34d399; font-weight: 600; border-radius: 8px; padding: 7px 10px; }"
+                    "QPushButton { background: rgba(143, 225, 190, 31); border: 1px solid rgba(143, 225, 190, 115); "
+                    "color: #8FE1BE; font-weight: 600; border-radius: 3px; padding: 7px 10px; }"
                 )
             else:
                 css = (
-                    "QPushButton { background: rgba(30,41,59,128); border: 1px solid rgba(255,255,255,26); "
-                    "color: #9ca3af; font-weight: 500; border-radius: 8px; padding: 7px 10px; }"
+                    "QPushButton { background: rgba(41, 63, 59, 128); border: 1px solid rgba(255,255,255,26); "
+                    "color: #B2C4BC; font-weight: 500; border-radius: 3px; padding: 7px 10px; }"
                 )
             btn.setStyleSheet(css)
 
@@ -172,19 +176,19 @@ class DeploymentWizardModal(QDialog):
             self._btn_disc_ssh.show()
             if info.get("transport_mode") == "lora_serial":
                 sp = info.get("serial_port") or "CH340"
-                self._lbl_channel.setText(f"LoRa SSH · {sp} -> {info['host']}:{info['port']}")
-                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; background: rgba(139,92,246,38); border: 1px solid rgba(167,139,250,120); color: #ddd6fe;")
+                self._lbl_channel.setText(f"LingBridge · {sp} -> {info['host']}:{info['port']}")
+                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 3px; font-size: 12px; font-weight: 600; background: rgba(167, 148, 116, 38); border: 1px solid rgba(167,139,250,120); color: #F3DCB2;")
             else:
                 self._lbl_channel.setText(f"TCP SSH · {info['host']}:{info['port']}")
-                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; background: rgba(16,185,129,36); border: 1px solid rgba(16,185,129,115); color: #34d399;")
+                self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 3px; font-size: 12px; font-weight: 600; background: rgba(143, 225, 190, 36); border: 1px solid rgba(143, 225, 190, 115); color: #8FE1BE;")
         elif self._target_host:
             self._btn_disc_ssh.hide()
             self._lbl_channel.setText(f"目标：{self._target_host}")
-            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(56,189,248,26); color: #7dd3fc;")
+            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 3px; font-size: 12px; background: rgba(255, 190, 140, 26); color: #F3DCB2;")
         else:
             self._btn_disc_ssh.hide()
             self._lbl_channel.setText("通道：未连接")
-            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 10px; font-size: 12px; background: rgba(148,163,184,26); color: #cbd5e1;")
+            self._lbl_channel.setStyleSheet("padding: 4px 10px; border-radius: 3px; font-size: 12px; background: rgba(148,163,184,26); color: #B2C4BC;")
 
     def _disconnect_wizard_ssh(self) -> None:
         run_in_background(ssh_manager.disconnect, on_done=lambda _r: (None if self._closing else self._refresh_channel_pill()))

@@ -29,7 +29,7 @@ class TaskEditorWidget(QFrame):
         self.state = state
         self.playback = playback
         self._last_prune_snapshot: Optional[Dict[str, Any]] = None
-        self.setStyleSheet(f"TaskEditorWidget {{ background: {C_BASE}; border: 1px solid {LINE}; border-radius: 6px; }}")
+        self.setStyleSheet(f"TaskEditorWidget {{ background: {C_BASE}; border: 1px solid {LINE}; border-radius: 3px; }}")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)

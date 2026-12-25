@@ -17,11 +17,11 @@ _DMESG_RE = re.compile(r"^\[([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+(\d{2}:\d{2}:\d{2
 _TIME_RE = re.compile(r"^\[?(\d{2}:\d{2}:\d{2}(?:[,\.]\d{1,3})?)\]?\s+(.*)$")
 
 _LEVEL_COLORS = {
-    "error": "#f87171",
-    "success": "#34d399",
-    "warn": "#fbbf24",
-    "info": "#38bdf8",
-    "plain": "#cbd5e1",
+    "error": "#FF968F",
+    "success": "#8FE1BE",
+    "warn": "#F0B85A",
+    "info": "#FFD3B0",
+    "plain": "#B2C4BC",
 }
 
 
@@ -96,17 +96,17 @@ def parse_log_entries(raw_text: str, keyword: str = "", now: Optional[datetime] 
 def render_logs_html(entries: List[Dict[str, Any]], show_timestamps: bool = True) -> str:
     """Render parsed entries into dark monospace HTML matching #log-console-content."""
     if not entries:
-        return "<div style='color:#64748b;padding:8px;'>（无匹配日志内容）</div>"
+        return "<div style='color:#7F968C;padding:8px;'>（无匹配日志内容）</div>"
     chunks: List[str] = []
     for e in entries:
         kind = e.get("kind")
         if kind == "blank":
             chunks.append("<div>&nbsp;</div>")
         elif kind == "section":
-            chunks.append(f"<div style='color:#38bdf8;font-weight:700;padding:4px 0;border-bottom:1px solid #1e293b;'>{escape(e['text'])}</div>")
+            chunks.append(f"<div style='color:#FFD3B0;font-weight:700;padding:4px 0;border-bottom:1px solid #293F3B;'>{escape(e['text'])}</div>")
         else:
-            col = _LEVEL_COLORS.get(e.get("level", "plain"), "#cbd5e1")
-            ts_html = f"<span style='color:#64748b;' title='{escape(e['full_date'])}'>[{escape(e['time'])}]</span> " if show_timestamps else ""
+            col = _LEVEL_COLORS.get(e.get("level", "plain"), "#B2C4BC")
+            ts_html = f"<span style='color:#7F968C;' title='{escape(e['full_date'])}'>[{escape(e['time'])}]</span> " if show_timestamps else ""
             chunks.append(f"<div style='color:{col};'>{ts_html}{escape(e['text'])}</div>")
     return "".join(chunks)
 

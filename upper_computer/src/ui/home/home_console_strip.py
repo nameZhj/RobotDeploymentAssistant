@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -26,10 +26,10 @@ from src.ui.home.home_theme import copy_text_to_clipboard
 
 _logger = logging.getLogger(__name__)
 _LEVEL_COLORS = {
-    "info": "#94a3b8",
-    "success": "#4ade80",
-    "warn": "#fbbf24",
-    "error": "#f87171",
+    "info": "#B2C4BC",
+    "success": "#8FE1BE",
+    "warn": "#F0B85A",
+    "error": "#FF968F",
 }
 
 
@@ -98,17 +98,17 @@ class ConsoleCopyOverlay(QWidget):
         if self._copied:
             self._btn.setText("已复制")
             self._btn.setStyleSheet(
-                "QPushButton { background-color: rgba(13, 17, 23, 230); border: 1px solid #10b981; "
-                "color: #10b981; font-size: 11px; padding: 3px 8px; border-radius: 4px; }"
+                "QPushButton { background-color: rgba(13, 17, 23, 230); border: 1px solid #8FE1BE; "
+                "color: #8FE1BE; font-size: 11px; padding: 3px 8px; border-radius: 3px; }"
             )
             return
         alpha = 230 if self._hovered else 110
         self._btn.setText("复制控制台输出")
         self._btn.setStyleSheet(
             f"QPushButton {{ background-color: rgba(13, 17, 23, {alpha}); "
-            "border: 1px solid rgba(0, 240, 255, 76); color: #00f0ff; "
-            "font-size: 11px; padding: 3px 8px; border-radius: 4px; }"
-            "QPushButton:hover { background-color: rgba(0, 240, 255, 64); border-color: #00f0ff; }"
+            "border: 1px solid rgba(255, 190, 140, 76); color: #FFBE8C; "
+            "font-size: 11px; padding: 3px 8px; border-radius: 3px; }"
+            "QPushButton:hover { background-color: rgba(255, 190, 140, 64); border-color: #FFBE8C; }"
         )
 
     def _on_copy(self) -> None:
@@ -167,11 +167,11 @@ class ExpandableConsoleStrip(QFrame):
         hdr = QHBoxLayout()
         hdr.setSpacing(6)
         title_lbl = QLabel(title, self)
-        title_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #f9fafb;")
+        title_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #F2F3EA;")
         hdr.addWidget(title_lbl)
         if hint:
             hint_lbl = QLabel(hint, self)
-            hint_lbl.setStyleSheet("font-size: 11px; color: #6b7280;")
+            hint_lbl.setStyleSheet("font-size: 11px; color: #7F968C;")
             hdr.addWidget(hint_lbl)
         hdr.addStretch(1)
 
@@ -195,7 +195,7 @@ class ExpandableConsoleStrip(QFrame):
         self.set_expanded(self._expanded, persist=False)
 
     def append_line(self, text: str, level: str = "info") -> None:
-        color = _LEVEL_COLORS.get(level, "#cbd5e1")
+        color = _LEVEL_COLORS.get(level, "#B2C4BC")
         safe = html.escape(str(text)).replace("\n", "<br>")
         self.console.appendHtml(f'<span style="color:{color};">{safe}</span>')
         bar = self.console.verticalScrollBar()

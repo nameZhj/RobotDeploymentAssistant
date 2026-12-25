@@ -54,8 +54,8 @@ class OpsTabNetwork(QWidget):
     def _build_transport_banner(self) -> QFrame:
         bar = QFrame(self); bar.setProperty("homeCard", True); hl = QHBoxLayout(bar); hl.setContentsMargins(14, 10, 14, 10); hl.setSpacing(8)
         self.transport_badge = QLabel("检测中...", bar)
-        self.transport_badge.setStyleSheet("background: rgba(148,163,184,35); color: #94a3b8; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 700;")
-        self.transport_desc = QLabel("正在检测有线、串口与 Wi-Fi 通道", bar); self.transport_desc.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        self.transport_badge.setStyleSheet("background: rgba(148,163,184,35); color: #B2C4BC; border-radius: 3px; padding: 3px 10px; font-size: 12px; font-weight: 700;")
+        self.transport_desc = QLabel("正在检测有线、串口与 Wi-Fi 通道", bar); self.transport_desc.setStyleSheet("color: #B2C4BC; font-size: 12px;")
         self.btn_set_eth = _btn(f"设为 {WIRED_PC_STATIC_IP}", bar, "primary", self.set_pc_eth_static)
         self.btn_set_eth.setToolTip(f"将本机物理以太网卡主动设为 {WIRED_PC_STATIC_IP}，不会在后台静默更改您的网卡")
         for w, st in ((self.transport_badge, 0), (self.transport_desc, 1), (self.btn_set_eth, 0), (_btn("重新检测", bar, slot=self.detect_transport_and_load), 0), (_btn("网卡/串口", bar, slot=self.toggle_pc_tools), 0)):
@@ -66,16 +66,16 @@ class OpsTabNetwork(QWidget):
         self.pc_tools_drawer = QFrame(self); self.pc_tools_drawer.setProperty("homeCard", True); self.pc_tools_drawer.hide()
         hl = QHBoxLayout(self.pc_tools_drawer); hl.setContentsMargins(14, 10, 14, 10); hl.setSpacing(12)
         self.nic_combo = QComboBox(self.pc_tools_drawer); self.nic_combo.setMinimumWidth(200)
-        self.lbl_ch341 = QLabel("正在检测 Windows 串口...", self.pc_tools_drawer); self.lbl_ch341.setStyleSheet("color: #94a3b8; font-size: 11px;")
-        for w, st in ((QLabel("本机以太网卡", self.pc_tools_drawer), 0), (self.nic_combo, 1), (_btn("刷新", self.pc_tools_drawer, slot=self.load_nics), 0), (_btn("恢复 DHCP", self.pc_tools_drawer, slot=self.restore_dhcp), 0), (QLabel("LoRa 串口驱动", self.pc_tools_drawer), 0), (self.lbl_ch341, 1), (_btn("刷新", self.pc_tools_drawer, slot=self.load_win_ch341), 0), (_btn("安装驱动", self.pc_tools_drawer, "primary", self.install_win_ch341), 0)):
+        self.lbl_ch341 = QLabel("正在检测 Windows 串口...", self.pc_tools_drawer); self.lbl_ch341.setStyleSheet("color: #B2C4BC; font-size: 11px;")
+        for w, st in ((QLabel("本机以太网卡", self.pc_tools_drawer), 0), (self.nic_combo, 1), (_btn("刷新", self.pc_tools_drawer, slot=self.load_nics), 0), (_btn("恢复 DHCP", self.pc_tools_drawer, slot=self.restore_dhcp), 0), (QLabel("LingBridge 驱动", self.pc_tools_drawer), 0), (self.lbl_ch341, 1), (_btn("刷新", self.pc_tools_drawer, slot=self.load_win_ch341), 0), (_btn("安装驱动", self.pc_tools_drawer, "primary", self.install_win_ch341), 0)):
             hl.addWidget(w, st)
         return self.pc_tools_drawer
 
     def _build_connect_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
-        hdr = QHBoxLayout(); t = QLabel("连接 Wi-Fi", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        hdr = QHBoxLayout(); t = QLabel("连接 Wi-Fi", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(_btn("刷新状态", c, slot=self.probe_robot_wifi))
-        hdr.addWidget(HelpBubbleIcon("配网通道优先级\n按 有线 > LoRa 串口 > 无线 Wi-Fi 优先级自动选择通道，均无需 SSH。", align_right=True, parent=c)); vl.addLayout(hdr)
+        hdr.addWidget(HelpBubbleIcon("配网通道优先级\n按 有线 > LingBridge > 无线 Wi-Fi 优先级自动选择通道，均无需 SSH。", align_right=True, parent=c)); vl.addLayout(hdr)
         r1 = QHBoxLayout(); r1.addWidget(QLabel("Wi-Fi 名", c)); self.ssid_input = mk_edit("Wi-Fi 名称", c); r1.addWidget(self.ssid_input, 1); vl.addLayout(r1)
         r2 = QHBoxLayout(); r2.addWidget(QLabel("密码", c))
         self.pwd_input = mk_edit("密码（开放网络留空）", c); self.pwd_input.setEchoMode(QLineEdit.EchoMode.Password); self.pwd_input.returnPressed.connect(self.connect_robot_wifi)
@@ -84,8 +84,8 @@ class OpsTabNetwork(QWidget):
 
     def _build_ipv4_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
-        hdr = QHBoxLayout(); t = QLabel("无线 IP 配置", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
-        self.lbl_profile_hint = QLabel("未选中热点", c); self.lbl_profile_hint.setStyleSheet("color: #38bdf8; font-size: 11px;")
+        hdr = QHBoxLayout(); t = QLabel("无线 IP 配置", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
+        self.lbl_profile_hint = QLabel("未选中热点", c); self.lbl_profile_hint.setStyleSheet("color: #FFD3B0; font-size: 11px;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(self.lbl_profile_hint); vl.addLayout(hdr)
         r1 = QHBoxLayout(); self.ipv4_mode_combo = QComboBox(c)
         self.ipv4_mode_combo.addItem("DHCP 自动", "auto"); self.ipv4_mode_combo.addItem("静态 Wi-Fi IP", "manual")
@@ -95,13 +95,13 @@ class OpsTabNetwork(QWidget):
         r1.addWidget(self.ipv4_mode_combo); r1.addWidget(self.static_ip_input, 1); r1.addWidget(self.netmask_input, 1); vl.addLayout(r1)
         r2 = QHBoxLayout(); self.gateway_input = mk_edit("网关（可选）", c); self.dns_input = mk_edit("DNS（可选）", c); self.btn_apply_ipv4 = _btn("应用 IP", c, "primary", self.set_robot_wifi_ipv4)
         r2.addWidget(self.gateway_input, 1); r2.addWidget(self.dns_input, 1); r2.addWidget(self.btn_apply_ipv4); vl.addLayout(r2)
-        r3 = QHBoxLayout(); self.lbl_current_wifi_ip = QLabel("当前无线 IP: 未知", c); self.lbl_current_wifi_ip.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        r3 = QHBoxLayout(); self.lbl_current_wifi_ip = QLabel("当前无线 IP: 未知", c); self.lbl_current_wifi_ip.setStyleSheet("color: #B2C4BC; font-size: 12px;")
         self.bind_id_input = mk_edit("ID", c, "A"); self.bind_id_input.setMaxLength(20); self.bind_id_input.setFixedWidth(64)
         r3.addWidget(self.lbl_current_wifi_ip, 1); r3.addWidget(self.bind_id_input); r3.addWidget(_btn("绑定到群控", c, "primary", self.bind_wifi_to_fleet)); vl.addLayout(r3); return c
 
     def _build_wired_card(self) -> QFrame:
         c = QFrame(self); c.setProperty("homeCard", True); vl = QVBoxLayout(c); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(6)
-        t = QLabel("有线网口", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("有线网口", c); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         vl.addWidget(t)
         w = QWidget(c); w.setObjectName("OpsWiredWrap"); w.setStyleSheet("QWidget#OpsWiredWrap { background: transparent; border: none; }")
         self._wired_lay = QHBoxLayout(w); self._wired_lay.setContentsMargins(0, 0, 0, 0); self._wired_lay.setSpacing(6)
@@ -113,11 +113,11 @@ class OpsTabNetwork(QWidget):
         if not self._closing: self.console_strip.append_line(msg, level)
     def set_eth_attention(self, needed: bool) -> None:
         self._eth_attention = bool(needed); self.btn_set_eth.setProperty("homeBtn", "" if self._eth_attention else "primary")
-        self.btn_set_eth.setStyleSheet("QPushButton { background: rgba(245,158,11,220); border: 1px solid #fbbf24; color: #111827; font-weight: 700; }" if self._eth_attention else "")
+        self.btn_set_eth.setStyleSheet("QPushButton { background: rgba(240, 184, 90, 220); border: 1px solid #F0B85A; color: #1D302E; font-weight: 700; }" if self._eth_attention else "")
         self.btn_set_eth.style().polish(self.btn_set_eth)
     def _apply_transport_badge(self, transport: str, meta: Optional[Dict[str, Any]] = None) -> None:
         text, color = format_transport_badge(transport, meta); self.transport_badge.setText(text)
-        self.transport_badge.setStyleSheet(f"background: rgba(15,23,42,180); color: {color}; border: 1px solid {color}; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 700;")
+        self.transport_badge.setStyleSheet(f"background: rgba(29, 48, 46, 180); color: {color}; border: 1px solid {color}; border-radius: 3px; padding: 3px 10px; font-size: 12px; font-weight: 700;")
         if meta and meta.get("message"): self.transport_desc.setText(str(meta["message"]))
     def toggle_pc_tools(self) -> None: self.pc_tools_drawer.setVisible(not self.pc_tools_drawer.isVisible())
     def _render_wired_readonly(self, wired_list: List[Dict[str, Any]]) -> None: render_wired_pills(self, self._wired_lay, wired_list)

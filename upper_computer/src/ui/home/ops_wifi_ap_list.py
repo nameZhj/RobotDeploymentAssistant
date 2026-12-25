@@ -16,9 +16,9 @@ from backend.g1_wifi_parser import parse_static_ipv4
 from src.network.network_constants import is_wired_mgmt_ip
 
 _TAG_STYLES = {
-    "connected": "background: rgba(16,185,129,40); color: #34d399; border: 1px solid rgba(16,185,129,110);",
-    "saved": "background: rgba(56,189,248,35); color: #38bdf8; border: 1px solid rgba(56,189,248,100);",
-    "default": "background: rgba(148,163,184,26); color: #cbd5e1; border: 1px solid rgba(148,163,184,70);",
+    "connected": "background: rgba(143, 225, 190, 40); color: #8FE1BE; border: 1px solid rgba(143, 225, 190, 110);",
+    "saved": "background: rgba(255, 190, 140, 35); color: #FFD3B0; border: 1px solid rgba(255, 190, 140, 100);",
+    "default": "background: rgba(148,163,184,26); color: #B2C4BC; border: 1px solid rgba(148,163,184,70);",
 }
 
 
@@ -50,14 +50,14 @@ def format_transport_badge(transport: str, meta: Optional[Dict[str, Any]] = None
     t = transport or "none"
     if t == "wired_http":
         host = m.get("host") or m.get("wired_host") or m.get("http_host") or "192.168.123.164"
-        return f"有线连接 ({host}{lat_str})", "#10b981"
+        return f"有线连接 ({host}{lat_str})", "#8FE1BE"
     if t == "wifi_http":
         host = m.get("host") or m.get("wifi_host") or m.get("http_host") or ""
-        return (f"Wi-Fi ({host}{lat_str})" if host else "Wi-Fi"), "#38bdf8"
+        return (f"Wi-Fi ({host}{lat_str})" if host else "Wi-Fi"), "#FFD3B0"
     if t == "lora_serial":
-        port = m.get("port") or m.get("lora_port") or "LoRa"
-        return f"LoRa 串口 ({port})", "#f59e0b"
-    return "未连接", "#94a3b8"
+        port = m.get("port") or m.get("lora_port") or "LingBridge"
+        return f"LingBridge ({port})", "#F0B85A"
+    return "未连接", "#B2C4BC"
 
 
 def _clear_layout(lay: QLayout) -> None:
@@ -81,13 +81,13 @@ def mk_edit(placeholder: str, parent: QWidget, text: str = "") -> QLineEdit:
 def render_wired_pills(host: QWidget, lay: QLayout, wired_list: List[Dict[str, Any]]) -> None:
     _clear_layout(lay)
     if not wired_list:
-        lb = QLabel("eth0 固定只读，仅配置无线网卡", host); lb.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        lb = QLabel("eth0 固定只读，仅配置无线网卡", host); lb.setStyleSheet("color: #B2C4BC; font-size: 11px;")
         lay.addWidget(lb); lay.addStretch(1); return
     for w in wired_list:
         dev = w.get("device") or w.get("ifname") or "eth0"
         ip_t = w.get("ip_cidr") or (f"{w['ip_address']}/{w['prefix']}" if w.get("ip_address") and w.get("prefix") else (w.get("ip_address") or w.get("ip") or w.get("state") or "无 IP"))
         pill = QLabel(f"{dev}: {ip_t} (只读)", host)
-        pill.setStyleSheet("background: rgba(245,158,11,26); color: #fde68a; border: 1px solid rgba(245,158,11,90); border-radius: 8px; padding: 2px 8px; font-size: 11px;")
+        pill.setStyleSheet("background: rgba(240, 184, 90, 26); color: #F3DCB2; border: 1px solid rgba(240, 184, 90, 90); border-radius: 3px; padding: 2px 8px; font-size: 11px;")
         lay.addWidget(pill)
     lay.addStretch(1)
 
@@ -123,9 +123,9 @@ class OpsWifiApList(QFrame):
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 12, 14, 12); vl.setSpacing(8)
         hdr = QHBoxLayout(); hdr.setSpacing(6)
-        t = QLabel("附近 Wi-Fi", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("附近 Wi-Fi", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         self.lbl_count = QLabel("0 个", self)
-        self.lbl_count.setStyleSheet("background: rgba(148,163,184,30); color: #cbd5e1; border-radius: 10px; padding: 2px 8px; font-size: 11px;")
+        self.lbl_count.setStyleSheet("background: rgba(148,163,184,30); color: #B2C4BC; border-radius: 3px; padding: 2px 8px; font-size: 11px;")
         self.ifname_input = QLineEdit("wlan0", self); self.ifname_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.ifname_input.setFixedWidth(68); self.ifname_input.setToolTip("机器人无线网卡接口名")
         self.btn_scan = _btn("刷新", self, "primary", self.scanRequested.emit)
@@ -153,7 +153,7 @@ class OpsWifiApList(QFrame):
         if scanning:
             _clear_layout(self._list_lay)
             lb = QLabel("正在扫描附近 Wi-Fi 热点...", self._list_host)
-            lb.setAlignment(Qt.AlignmentFlag.AlignCenter); lb.setStyleSheet("color: #94a3b8; padding: 18px;")
+            lb.setAlignment(Qt.AlignmentFlag.AlignCenter); lb.setStyleSheet("color: #B2C4BC; padding: 18px;")
             self._list_lay.addWidget(lb); self._list_lay.addStretch(1)
 
     def set_transport(self, transport: str) -> None:
@@ -192,7 +192,7 @@ class OpsWifiApList(QFrame):
             else:
                 msg = "未扫描到可用 Wi-Fi，请点击「刷新」重试。"
             lb = QLabel(msg, self._list_host); lb.setWordWrap(True); lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lb.setStyleSheet("color: #94a3b8; font-size: 12px; padding: 18px 8px;")
+            lb.setStyleSheet("color: #B2C4BC; font-size: 12px; padding: 18px 8px;")
             self._list_lay.addWidget(lb); self._list_lay.addStretch(1); return
 
         for net in filtered:
@@ -203,20 +203,20 @@ class OpsWifiApList(QFrame):
         ssid = str(net.get("ssid") or "")
         selected = bool(ssid and ssid == self._selected_ssid)
         in_use = bool(net.get("in_use"))
-        border = "#00f0ff" if selected else ("rgba(16,185,129,120)" if in_use else "rgba(255,255,255,22)")
-        bg = "rgba(0,210,255,24)" if selected else ("rgba(16,185,129,18)" if in_use else "rgba(15,23,42,150)")
+        border = "#FFBE8C" if selected else ("rgba(143, 225, 190, 120)" if in_use else "rgba(255,255,255,22)")
+        bg = "rgba(255, 190, 140, 24)" if selected else ("rgba(143, 225, 190, 18)" if in_use else "rgba(29, 48, 46, 150)")
 
         card = QFrame(self._list_host); card.setCursor(Qt.CursorShape.PointingHandCursor)
-        card.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }} QFrame:hover {{ border-color: #38bdf8; }}")
+        card.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 3px; }} QFrame:hover {{ border-color: #FFD3B0; }}")
         hl = QHBoxLayout(card); hl.setContentsMargins(10, 8, 10, 8); hl.setSpacing(8)
         btn = QPushButton(ssid or "<隐藏网络>", card); btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn.setStyleSheet("QPushButton { text-align: left; background: transparent; border: none; color: #f8fafc; font-weight: 700; font-size: 12px; padding: 0; }")
+        btn.setStyleSheet("QPushButton { text-align: left; background: transparent; border: none; color: #F2F3EA; font-weight: 700; font-size: 12px; padding: 0; }")
         btn.clicked.connect(lambda _c=False, item=net: self.apSelected.emit(dict(item)))
 
         left = QVBoxLayout(); left.setSpacing(4); left.addWidget(btn)
         trow = QHBoxLayout(); trow.setSpacing(4)
         for text, kind in build_ap_tags(net, self._saved_profiles):
-            tag = QLabel(text, card); tag.setStyleSheet(f"{_TAG_STYLES.get(kind, _TAG_STYLES['default'])} border-radius: 6px; padding: 1px 5px; font-size: 10px; font-weight: 600;")
+            tag = QLabel(text, card); tag.setStyleSheet(f"{_TAG_STYLES.get(kind, _TAG_STYLES['default'])} border-radius: 3px; padding: 1px 5px; font-size: 10px; font-weight: 600;")
             trow.addWidget(tag)
         trow.addStretch(1); left.addLayout(trow)
 
@@ -224,7 +224,7 @@ class OpsWifiApList(QFrame):
         band = str(net.get("band") or net.get("frequency") or net.get("freq") or "")
         sec = str(net.get("security") or "OPEN")
         meta = QLabel(" · ".join(x for x in (sig, band, sec) if x), card)
-        meta.setStyleSheet("border: none; background: transparent; color: #94a3b8; font-size: 11px;")
+        meta.setStyleSheet("border: none; background: transparent; color: #B2C4BC; font-size: 11px;")
         hl.addLayout(left, 1); hl.addWidget(meta)
         card.mouseReleaseEvent = lambda ev, item=net: (self.apSelected.emit(dict(item)) if ev.button() == Qt.MouseButton.LeftButton else None)
         return card

@@ -19,8 +19,8 @@ from src.services.fleet_ip_sync import delete_studio_tracks_for_robot
 from src.services.robot_ip_discovery_service import upsert_discovered_robot_to_registry
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import run_in_background
-from src.ui.design_system.tokens import C_CONTROL, C_PANEL, C_TEXT_2, C_TEXT_3, LINE
-from src.ui.design_system.u_buttons import UButton, UIconButton
+from src.ui.design_system.tokens import C_PANEL, C_TEXT_2, C_TEXT_3, LINE
+from src.ui.design_system.u_buttons import UBadge, UButton, UIconButton
 from src.ui.shell.add_robot_dialog import AddRobotDialog
 from src.ui.shell.studio_fleet_card import StudioFleetCard
 
@@ -48,17 +48,13 @@ class StudioFleetBar(QFrame):
 
         hdr = QLabel("受控机群", self)
         hdr.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px; font-weight: 600; background: transparent;")
-        self.count_badge = QLabel("0", self)
-        self.count_badge.setStyleSheet(
-            f"background: {C_CONTROL}; color: {C_TEXT_2}; border: 1px solid {LINE}; border-radius: 9px; padding: 1px 7px; font-size: 10px;"
-        )
-        self.mode_badge = QLabel("", self)
+        self.count_badge = UBadge("0", tone="neutral", parent=self)
+        self.count_badge.setFixedHeight(22)
+        self.mode_badge = UBadge("", tone="warn", parent=self)
+        self.mode_badge.setFixedHeight(22)
         self.mode_badge.setVisible(False)
-        self.mode_badge.setStyleSheet(
-            "background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 9px; padding: 1px 8px; font-size: 10px; font-weight: 600;"
-        )
         self.mode_badge.setToolTip("处于建图页面或建图状态时，遥控严格仅控制当前建图单机，不受顶部多选/全选群控影响；切回非建图页面即可按顶部勾选进行群控")
-        root.addWidget(hdr); root.addWidget(self.count_badge); root.addWidget(self.mode_badge)
+        root.addWidget(hdr, 0, Qt.AlignmentFlag.AlignVCenter); root.addWidget(self.count_badge, 0, Qt.AlignmentFlag.AlignVCenter); root.addWidget(self.mode_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -75,9 +71,9 @@ class StudioFleetBar(QFrame):
         self.scroll.setWidget(self.cards_host)
         root.addWidget(self.scroll, 1)
 
-        self.sel_all_b = UButton("全选", variant="default", size="xs", parent=self)
+        self.sel_all_b = UButton("全选", variant="ghost", size="xs", parent=self)
         self.add_b = UButton("+ 添加", variant="primary", size="xs", parent=self)
-        self.scan_b = UButton("扫描", variant="default", size="xs", icon_name="radar", tooltip="扫描局域网在线下位机", parent=self)
+        self.scan_b = UButton("扫描", variant="ghost", size="xs", icon_name="radar", tooltip="扫描局域网在线下位机", parent=self)
         self.refresh_b = UIconButton("refresh", tooltip="刷新机群在线状态", size=24, parent=self)
         for w in (self.sel_all_b, self.add_b, self.scan_b, self.refresh_b):
             w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -100,6 +96,7 @@ class StudioFleetBar(QFrame):
 
     def set_teleop_mode_hint(self, text: str, tone: str = "neutral", visible: bool = False) -> None:
         self.mode_badge.setText(text)
+        self.mode_badge.set_tone(tone if tone in ("neutral", "accent", "ok", "warn", "danger") else "warn")
         self.mode_badge.setVisible(bool(visible and text))
 
     def _emit_store_changed(self) -> None:

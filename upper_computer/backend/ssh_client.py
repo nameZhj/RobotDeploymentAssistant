@@ -169,13 +169,13 @@ class SSHManager:
                     return False, "SSH 连接已取消"
                 if any(x is not None for x in replaced):
                     self._close_handles(*replaced)
-                logger.info(f"成功通过 CH32 LoRa ({used_port}) 建立 SSH -> {host}:{port}")
-                return True, f"CH32 LoRa ({used_port}) 已连接至 {host}:{port}"
+                logger.info(f"成功通过 LingBridge ({used_port}) 建立 SSH -> {host}:{port}")
+                return True, f"LingBridge ({used_port}) 已连接至 {host}:{port}"
             except Exception as e:
                 with self._lock:
                     if self._connect_gen == gen:
                         self._is_connected = False
-                return False, f"LoRa SSH 连接失败: {e}"
+                return False, f"LingBridge 连接失败: {e}"
 
         last_err = ""
         for attempt in range(2):
@@ -385,7 +385,7 @@ class SSHManager:
                 return False, err_msg
 
         if not self.is_high_speed:
-            err_msg = "当前通过 LoRa 串口 SSH 无线连接（速率约 85 B/s），禁止传输大型镜像；请先在向导配置 Wi-Fi 或接入有线网线后上传"
+            err_msg = "当前通过 LingBridge 连接，禁止传输大型镜像；请先在向导配置 Wi-Fi 或接入有线网线后上传"
             self.upload_progress["status"] = "error"
             self.upload_progress["error_msg"] = err_msg
             self.upload_progress["is_uploading"] = False

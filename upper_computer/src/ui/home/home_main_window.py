@@ -8,7 +8,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QIcon
+from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QScrollArea, QVBoxLayout, QWidget
 
 from src.services.ai_log_reporter import get_ai_log_reporter
@@ -22,7 +22,8 @@ from src.ui.home.home_license_popover import SettingsLicensePopover
 from src.ui.home.home_navbar import HomeNavbar
 from src.ui.home.home_overlays import BlockingProgressOverlay, ToastManager
 from src.ui.home.home_teleop_binder import HomeTeleopBinder
-from src.ui.home.home_theme import build_home_stylesheet, resolve_home_asset
+from src.ui.design_system.brand_assets import BRAND_NAME, load_brand_app_icon
+from src.ui.home.home_theme import build_home_stylesheet
 from src.ui.home.posture_motion_cards import MotionDpadCard, PostureControlCard
 from src.ui.home.ops_center_modal import OpsCenterModal
 from src.ui.home.wizard_modal import DeploymentWizardModal
@@ -53,15 +54,15 @@ class HomeMainWindow(QMainWindow):
         self._ops_modal: Optional[OpsCenterModal] = None
 
         self.setObjectName("HomeRoot")
-        self.setWindowTitle("VSISLAB 机器人助手 - G1 商业化部署系统")
+        self.setWindowTitle(f"{BRAND_NAME} - G1 机器人部署控制台")
         self.setMinimumSize(960, 620)
         if (scr := QGuiApplication.primaryScreen()) is not None:
             geo = scr.availableGeometry()
             self.resize(min(1320, max(960, int(geo.width() * 0.94))), min(860, max(620, int(geo.height() * 0.92))))
         else:
             self.resize(1320, 860)
-        if (icon_path := resolve_home_asset("app_icon.ico") or resolve_home_asset("app_icon.png")) is not None:
-            self.setWindowIcon(QIcon(str(icon_path)))
+        if not (icon := load_brand_app_icon()).isNull():
+            self.setWindowIcon(icon)
         self.setStyleSheet(build_home_stylesheet())
 
         central = QWidget(self); central.setObjectName("HomeRoot")

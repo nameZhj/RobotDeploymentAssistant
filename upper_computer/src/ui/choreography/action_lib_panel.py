@@ -34,7 +34,7 @@ from src.ui.choreography.action_lib_widgets import (
     has_bound_npz,
 )
 from src.ui.common.async_task import TaskHandle, run_in_background
-from src.ui.design_system.tokens import C_ACCENT, C_TEXT_2
+from src.ui.design_system.tokens import C_ACCENT, C_SHEET, C_SHEET_TEXT_2, C_TEXT_2
 from src.ui.design_system.u_buttons import UButton, UIconButton
 from src.ui.design_system.u_dialog import UDialog
 from src.ui.design_system.u_inputs import UInputNumber, USearchInput, USelect
@@ -54,7 +54,7 @@ class ActionLibPanel(UPanel):
     _poolSignal = Signal(object)
 
     def __init__(self, state: StudioStateService, parent=None) -> None:
-        super().__init__(title="动作库", header_widgets=[], parent=parent)
+        super().__init__(title="动作库", header_widgets=[], parent=parent, paper=True)
         self.state = state
         self._expanded_groups: Dict[str, bool] = {}
         self._sync_in_flight: bool = False
@@ -65,7 +65,7 @@ class ActionLibPanel(UPanel):
         self.body_layout.setContentsMargins(6, 6, 6, 6)
         self.body_layout.setSpacing(6)
 
-        self.sync_btn = UIconButton("refresh", tooltip="从机器人同步动作库", size=24, parent=self)
+        self.sync_btn = UIconButton("refresh", tooltip="从机器人同步动作库", size=24, color=C_SHEET_TEXT_2, parent=self)
         self.sync_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.sync_btn.clicked.connect(self._sync_from_http)
         self.header_bar.layout().addWidget(self.sync_btn)
@@ -87,16 +87,17 @@ class ActionLibPanel(UPanel):
         self.body_layout.addLayout(flt)
 
         self.scope_lbl = QLabel("", self.body_widget)
-        self.scope_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px;")
+        self.scope_lbl.setStyleSheet(f"color: {C_SHEET_TEXT_2}; font-size: 11px;")
         self.body_layout.addWidget(self.scope_lbl)
 
         self.scroll = QScrollArea(self.body_widget)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.container = QWidget(self.scroll)
+        self.container.setStyleSheet(f"background: {C_SHEET}; border: none;")
         self.list_layout = QVBoxLayout(self.container)
         self.list_layout.setContentsMargins(0, 0, 0, 0)
-        self.list_layout.setSpacing(6)
+        self.list_layout.setSpacing(2)
         self.scroll.setWidget(self.container)
         self.body_layout.addWidget(self.scroll, 1)
 

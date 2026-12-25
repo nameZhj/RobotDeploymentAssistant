@@ -17,15 +17,15 @@ from src.domain.action_entities import ActionEntity
 from src.ui.choreography.track_lib_panel import BLOCK_MIME_TYPE
 from src.ui.design_system.svg_icons import render_svg_icon
 from src.ui.design_system.tokens import (
-    C_ACCENT,
-    C_CARD,
-    C_CONTROL_HOVER,
-    C_TEXT_1,
-    C_TEXT_2,
+    C_SHEET,
+    C_SHEET_DIVIDER,
+    C_SHEET_EMPHASIS,
+    C_SHEET_HOVER,
+    C_SHEET_TEXT,
+    C_SHEET_TEXT_2,
     H_BTN_XS,
-    LINE,
 )
-from src.ui.design_system.u_buttons import UBadge, UIconButton
+from src.ui.design_system.u_buttons import UIconButton
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -66,8 +66,8 @@ class DraggableActionRow(QFrame):
         self.setFixedHeight(32)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setStyleSheet(
-            f"DraggableActionRow {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 4px; }}"
-            f"DraggableActionRow:hover {{ background: {C_CONTROL_HOVER}; }}"
+            f"DraggableActionRow {{ background: transparent; border: none; border-bottom: 1px solid {C_SHEET_DIVIDER}; border-radius: 0px; }}"
+            f"DraggableActionRow:hover {{ background: {C_SHEET_HOVER}; }}"
         )
         hl = QHBoxLayout(self)
         hl.setContentsMargins(8, 0, 4, 0)
@@ -80,13 +80,13 @@ class DraggableActionRow(QFrame):
         self.setToolTip(f"{tip_base}\n预览舞蹈: {npz_name}" if bound_npz else tip_base)
 
         name_lbl = QLabel(display_name, self)
-        name_lbl.setStyleSheet(f"font-size: 12px; color: {C_TEXT_1}; border: none; background: transparent;")
+        name_lbl.setStyleSheet(f"font-size: 12px; color: {C_SHEET_TEXT}; border: none; background: transparent;")
         hl.addWidget(name_lbl, 1)
 
         up_tip = f"重新上传 .npz 舞蹈文件（当前已绑定: {npz_name}）" if bound_npz else "上传 .npz 舞蹈文件绑定预览（未绑定将播放默认舞蹈）"
-        up_b = UIconButton("folder", tooltip=up_tip, size=20, color=C_ACCENT if bound_npz else C_TEXT_2, parent=self)
+        up_b = UIconButton("folder", tooltip=up_tip, size=20, color=C_SHEET_EMPHASIS if bound_npz else C_SHEET_TEXT_2, parent=self)
         up_b.clicked.connect(lambda: self.bindMotionRequested.emit(self.action))
-        ed_b = UIconButton("edit", tooltip="编辑动作参数", size=20, color=C_TEXT_2, parent=self)
+        ed_b = UIconButton("edit", tooltip="编辑动作参数", size=20, color=C_SHEET_TEXT_2, parent=self)
         ed_b.clicked.connect(lambda: self.editRequested.emit(self.action))
         for b in (up_b, ed_b):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -131,7 +131,7 @@ class ActionGroupCard(QFrame):
         self.group_id = group_id
         self._expanded = expanded
         self.setStyleSheet(
-            f"ActionGroupCard {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px; }}"
+            f"ActionGroupCard {{ background: {C_SHEET}; border: none; border-bottom: 1px solid {C_SHEET_DIVIDER}; border-radius: 0px; }}"
         )
         main_l = QVBoxLayout(self)
         main_l.setContentsMargins(0, 0, 0, 0)
@@ -142,18 +142,18 @@ class ActionGroupCard(QFrame):
         self._head.setFixedHeight(30)
         self._head.setCursor(Qt.CursorShape.PointingHandCursor)
         self._head.setStyleSheet(
-            f"QFrame#actionGroupHeader {{ background: {C_CARD}; border: none; border-radius: 6px; }}"
-            f"QFrame#actionGroupHeader:hover {{ background: {C_CONTROL_HOVER}; }}"
+            f"QFrame#actionGroupHeader {{ background: {C_SHEET}; border: none; border-radius: 0px; }}"
+            f"QFrame#actionGroupHeader:hover {{ background: {C_SHEET_HOVER}; }}"
         )
         hl = QHBoxLayout(self._head)
-        hl.setContentsMargins(6, 0, 8, 0)
+        hl.setContentsMargins(4, 0, 6, 0)
         hl.setSpacing(6)
 
         self.toggle_btn = UIconButton(
             "chevron_down" if expanded else "chevron_right",
             tooltip="展开 / 折叠分组",
             size=H_BTN_XS,
-            color=C_TEXT_2,
+            color=C_SHEET_TEXT_2,
             parent=self._head,
         )
         self.toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -162,14 +162,15 @@ class ActionGroupCard(QFrame):
 
         accent_bar = QFrame(self._head)
         accent_bar.setFixedSize(3, 10)
-        accent_bar.setStyleSheet(f"background: {C_ACCENT}; border: none; border-radius: 1px;")
+        accent_bar.setStyleSheet(f"background: {C_SHEET_EMPHASIS}; border: none;")
         hl.addWidget(accent_bar)
 
         self.title_label = QLabel(title, self._head)
-        self.title_label.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {C_TEXT_1}; border: none; background: transparent;")
+        self.title_label.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {C_SHEET_TEXT}; border: none; background: transparent;")
         hl.addWidget(self.title_label, 1)
 
-        count_badge = UBadge(f"{item_count}项", tone="accent", parent=self._head)
+        count_badge = QLabel(f"{item_count}项", self._head)
+        count_badge.setStyleSheet(f"color: {C_SHEET_EMPHASIS}; font-size: 11px; font-weight: 700; padding: 0 4px; border: none; background: transparent;")
         hl.addWidget(count_badge)
 
         for w in (self._head, accent_bar, self.title_label, count_badge):
@@ -177,9 +178,10 @@ class ActionGroupCard(QFrame):
         main_l.addWidget(self._head)
 
         self.content_holder = QWidget(self)
+        self.content_holder.setStyleSheet(f"background: {C_SHEET}; border: none;")
         self.content_layout = QVBoxLayout(self.content_holder)
-        self.content_layout.setContentsMargins(4, 2, 4, 6)
-        self.content_layout.setSpacing(4)
+        self.content_layout.setContentsMargins(4, 0, 2, 2)
+        self.content_layout.setSpacing(0)
         self.content_holder.setVisible(expanded)
         main_l.addWidget(self.content_holder)
 
@@ -197,6 +199,6 @@ class ActionGroupCard(QFrame):
         self._expanded = not self._expanded
         self.content_holder.setVisible(self._expanded)
         self.toggle_btn.setIcon(
-            render_svg_icon("chevron_down" if self._expanded else "chevron_right", color=C_TEXT_2, size=12)
+            render_svg_icon("chevron_down" if self._expanded else "chevron_right", color=C_SHEET_TEXT_2, size=12)
         )
         self.toggled.emit(self.group_id, self._expanded)

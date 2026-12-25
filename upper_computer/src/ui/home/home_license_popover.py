@@ -21,14 +21,14 @@ class SettingsLicensePopover(QFrame):
 
     _POPOVER_QSS = """
     QFrame#SettingsLicensePopover {
-        background-color: rgba(17, 24, 39, 245);
-        border: 1px solid rgba(0, 210, 255, 64);
-        border-radius: 12px;
+        background-color: rgba(29, 48, 46, 245);
+        border: 1px solid rgba(255, 190, 140, 64);
+        border-radius: 3px;
     }
     QFrame#SettingsLicenseCard {
-        background-color: rgba(15, 23, 42, 191);
+        background-color: rgba(29, 48, 46, 191);
         border: 1px solid rgba(255, 255, 255, 20);
-        border-radius: 8px;
+        border-radius: 3px;
     }
     """
 
@@ -52,7 +52,7 @@ class SettingsLicensePopover(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         title = QLabel("License 授权状态", lic_card)
-        title.setStyleSheet("color: #f9fafb; font-size: 13px; font-weight: 600; background: transparent; border: none;")
+        title.setStyleSheet("color: #F2F3EA; font-size: 13px; font-weight: 600; background: transparent; border: none;")
         hdr.addWidget(title)
         hdr.addStretch(1)
 
@@ -60,9 +60,9 @@ class SettingsLicensePopover(QFrame):
         btn_import.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_import.setStyleSheet(
-            "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0070f3, stop:1 #00d2ff); "
-            "border: none; border-radius: 6px; color: #ffffff; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
-            "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0060df, stop:1 #00e0ff); }"
+            "QPushButton { background: #FFBE8C; "
+            "border: 1px solid #FFBE8C; border-radius: 3px; color: #2B211C; padding: 2px 8px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background: #FFD0AB; border-color: #FFD0AB; }"
         )
         btn_import.clicked.connect(self._on_import_clicked)
         hdr.addWidget(btn_import)
@@ -80,7 +80,7 @@ class SettingsLicensePopover(QFrame):
 
         grp_hdr = QLabel("核心功能与运维", self)
         grp_hdr.setStyleSheet(
-            "color: #6b7280; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; "
+            "color: #7F968C; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; "
             "padding-left: 4px; background: transparent; border: none;"
         )
         root.addWidget(grp_hdr)
@@ -90,16 +90,15 @@ class SettingsLicensePopover(QFrame):
         self._btn_ops.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_ops.setMinimumHeight(40)
         self._btn_ops.setStyleSheet(
-            "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(0, 210, 255, 89), stop:1 rgba(139, 92, 246, 89)); "
-            "border: 1px solid rgba(0, 210, 255, 128); border-radius: 6px; }"
-            "QPushButton:hover { border-color: #00f0ff; "
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(0, 210, 255, 120), stop:1 rgba(139, 92, 246, 120)); }"
+            "QPushButton { background: #293F3B; "
+            "border: 1px solid #A79474; border-radius: 3px; }"
+            "QPushButton:hover { border-color: #FFBE8C; background: #324C47; }"
         )
         ops_lay = QHBoxLayout(self._btn_ops)
         ops_lay.setContentsMargins(14, 8, 14, 8)
         lbl_ops_left = QLabel("运维与调试中心", self._btn_ops)
         lbl_ops_left.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lbl_ops_left.setStyleSheet("color: #f9fafb; font-size: 14px; font-weight: 700; background: transparent; border: none;")
+        lbl_ops_left.setStyleSheet("color: #F2F3EA; font-size: 14px; font-weight: 700; background: transparent; border: none;")
         lbl_ops_right = QLabel("进入", self._btn_ops)
         lbl_ops_right.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lbl_ops_right.setStyleSheet("color: rgba(249, 250, 251, 217); font-size: 12px; font-weight: 600; background: transparent; border: none;")
@@ -120,7 +119,7 @@ class SettingsLicensePopover(QFrame):
         self.openOpsTabRequested.emit("tab-robots")
 
     def _set_card_style(self, bg: str, border: str, margins: tuple[int, int, int, int]) -> None:
-        self._status_box.setStyleSheet(f"QFrame {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}")
+        self._status_box.setStyleSheet(f"QFrame {{ background-color: {bg}; border: 1px solid {border}; border-radius: 3px; }}")
         self._status_box.layout().setContentsMargins(*margins)
         self._status_lbl.setStyleSheet("background: transparent; border: none;")
 
@@ -128,10 +127,10 @@ class SettingsLicensePopover(QFrame):
         """Render the 4 License authorization states identically to app.js updateLicenseDisplay."""
         if res is None:
             self._set_card_style("transparent", "transparent", (0, 2, 0, 2))
-            self._status_lbl.setText("<div style='color:#6b7280;font-size:12px;'>暂未检测到授权信息</div>")
+            self._status_lbl.setText("<div style='color:#7F968C;font-size:12px;'>暂未检测到授权信息</div>")
         elif not res.get("connected"):
             self._set_card_style("transparent", "transparent", (0, 4, 0, 4))
-            self._status_lbl.setText("<div style='color:#6b7280;font-size:12px;'>暂未连接机器人</div>")
+            self._status_lbl.setText("<div style='color:#7F968C;font-size:12px;'>暂未连接机器人</div>")
         elif res.get("has_license"):
             p = res.get("license_data") if isinstance(res.get("license_data"), dict) else {}
             exp = html.escape(str(p.get("expire_date") or "永久授权"))
@@ -142,28 +141,28 @@ class SettingsLicensePopover(QFrame):
             customer = html.escape(str(p.get("customer") or "商业客户"))
             model = html.escape(str(p.get("model") or "G1"))
             if res.get("license_valid"):
-                self._set_card_style("rgba(16, 185, 129, 31)", "rgba(16, 185, 129, 89)", (10, 8, 10, 8))
+                self._set_card_style("rgba(143, 225, 190, 31)", "rgba(143, 225, 190, 89)", (10, 8, 10, 8))
                 self._status_lbl.setText(
-                    f"<div style='color:#34d399;font-weight:700;font-size:13px;margin-bottom:4px;'>"
-                    f"授权已生效 &nbsp;<span style='font-size:11px;color:#00f0ff;'>[{model}]</span></div>"
-                    f"<div style='color:#a7f3d0;font-size:12px;line-height:1.45;'>"
+                    f"<div style='color:#8FE1BE;font-weight:700;font-size:13px;margin-bottom:4px;'>"
+                    f"授权已生效 &nbsp;<span style='font-size:11px;color:#FFBE8C;'>[{model}]</span></div>"
+                    f"<div style='color:#8FE1BE;font-size:12px;line-height:1.45;'>"
                     f"<b>授权客户:</b> {customer}<br>"
-                    f"<b>有效期限:</b> <span style='color:#6ee7b7;font-weight:600;'>{exp}</span><br>"
-                    f"<b>包含舞蹈:</b> <span style='color:#6ee7b7;font-weight:600;'>{dances}</span> 首动作</div>"
+                    f"<b>有效期限:</b> <span style='color:#8FE1BE;font-weight:600;'>{exp}</span><br>"
+                    f"<b>包含舞蹈:</b> <span style='color:#8FE1BE;font-weight:600;'>{dances}</span> 首动作</div>"
                 )
             else:
                 reason = html.escape(str(res.get("msg"))) if res.get("msg") else "日志检测到 <code>[SKIP] not licensed</code>"
-                self._set_card_style("rgba(239, 68, 68, 31)", "rgba(239, 68, 68, 89)", (10, 8, 10, 8))
+                self._set_card_style("rgba(255, 150, 143, 31)", "rgba(255, 150, 143, 89)", (10, 8, 10, 8))
                 self._status_lbl.setText(
-                    f"<div style='color:#f87171;font-weight:700;font-size:13px;margin-bottom:4px;'>授权校验未通过</div>"
-                    f"<div style='color:#fca5a5;font-size:12px;line-height:1.4;'>{reason}"
-                    f"<div style='color:#f87171;margin-top:3px;'>请核对机器码或重新导入授权文件</div></div>"
+                    f"<div style='color:#FF968F;font-weight:700;font-size:13px;margin-bottom:4px;'>授权校验未通过</div>"
+                    f"<div style='color:#FF968F;font-size:12px;line-height:1.4;'>{reason}"
+                    f"<div style='color:#FF968F;margin-top:3px;'>请核对机器码或重新导入授权文件</div></div>"
                 )
         else:
-            self._set_card_style("rgba(245, 158, 11, 31)", "rgba(245, 158, 11, 89)", (10, 8, 10, 8))
+            self._set_card_style("rgba(240, 184, 90, 31)", "rgba(240, 184, 90, 89)", (10, 8, 10, 8))
             self._status_lbl.setText(
-                "<div style='color:#fbbf24;font-weight:700;font-size:13px;margin-bottom:2px;'>未检测到 License 文件</div>"
-                "<div style='color:#fde68a;font-size:12px;'>机器人机载缺少 license.json 授权文件</div>"
+                "<div style='color:#F0B85A;font-weight:700;font-size:13px;margin-bottom:2px;'>未检测到 License 文件</div>"
+                "<div style='color:#F3DCB2;font-size:12px;'>机器人机载缺少 license.json 授权文件</div>"
             )
         self.adjustSize()
 

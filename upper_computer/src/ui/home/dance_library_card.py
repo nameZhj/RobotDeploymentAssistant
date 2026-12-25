@@ -97,11 +97,11 @@ class DanceLibraryCard(QWidget):
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
         title = QLabel("动作库", self)
-        title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         self.count_tag = QLabel("待同步", self)
         self.count_tag.setStyleSheet(
-            "color: #00f0ff; background: rgba(0,210,255,31); border: 1px solid rgba(0,210,255,64); "
-            "border-radius: 4px; padding: 2px 7px; font-size: 11px;"
+            "color: #FFBE8C; background: rgba(255, 190, 140, 31); border: 1px solid rgba(255, 190, 140, 64); "
+            "border-radius: 3px; padding: 2px 7px; font-size: 11px;"
         )
         self.btn_refresh = QPushButton("刷新", self)
         self.btn_refresh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -119,7 +119,7 @@ class DanceLibraryCard(QWidget):
         self._scroll.setStyleSheet(
             "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }"
             "QScrollBar:vertical { width: 4px; background: transparent; }"
-            "QScrollBar::handle:vertical { background: rgba(139,92,246,100); border-radius: 2px; }"
+            "QScrollBar::handle:vertical { background: rgba(167, 148, 116, 100); border-radius: 2px; }"
             "QScrollBar::handle:vertical:hover { background: #a855f7; }"
         )
         self._host = QWidget(self._scroll)
@@ -138,14 +138,14 @@ class DanceLibraryCard(QWidget):
     def _set_status_card(self, title_txt: str, desc_txt: str = "") -> None:
         self._clear_cards()
         box = QFrame(self._host)
-        box.setStyleSheet("QFrame { background: rgba(15,23,42,102); border: 1px dashed rgba(148,163,184,51); border-radius: 8px; }")
+        box.setStyleSheet("QFrame { background: rgba(29, 48, 46, 102); border: 1px dashed rgba(148,163,184,51); border-radius: 3px; }")
         bl = QVBoxLayout(box); bl.setContentsMargins(16, 18, 16, 18); bl.setSpacing(6); bl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tl = QLabel(title_txt, box); tl.setWordWrap(True); tl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        tl.setStyleSheet("color: #cbd5e1; font-size: 13px; font-weight: 600; background: transparent; border: none;")
+        tl.setStyleSheet("color: #B2C4BC; font-size: 13px; font-weight: 600; background: transparent; border: none;")
         bl.addWidget(tl)
         if desc_txt:
             dl = QLabel(desc_txt, box); dl.setTextFormat(Qt.TextFormat.RichText); dl.setWordWrap(True); dl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            dl.setStyleSheet("color: #9ca3af; font-size: 12px; background: transparent; border: none;")
+            dl.setStyleSheet("color: #B2C4BC; font-size: 12px; background: transparent; border: none;")
             bl.addWidget(dl)
         self._lay.addWidget(box)
 
@@ -230,7 +230,7 @@ class DanceLibraryCard(QWidget):
         extra = ""
         if isinstance(per_robot_counts, dict) and per_robot_counts:
             parts = [f"<b>Robot {k}</b>: {v} 首" for k, v in per_robot_counts.items()]
-            extra = f"<div style='color:#00f0ff;margin-top:6px;'>{' &nbsp;|&nbsp; '.join(parts)}</div>"
+            extra = f"<div style='color:#FFBE8C;margin-top:6px;'>{' &nbsp;|&nbsp; '.join(parts)}</div>"
         self._set_status_card(f"[{target_str}] 无共有动作", f"所选设备动作交集为空。{extra}")
 
     def render_no_data_state(self) -> None:
@@ -243,7 +243,7 @@ class DanceLibraryCard(QWidget):
         for group in groups:
             cat = QWidget(self._host); cl = QVBoxLayout(cat); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(4)
             title = QLabel(str(group.get("title") or f"{group.get('group_id', '')} 动作组"), cat)
-            title.setStyleSheet("color: #9ca3af; font-size: 11px; font-weight: 700; padding-left: 2px;")
+            title.setStyleSheet("color: #B2C4BC; font-size: 11px; font-weight: 700; padding-left: 2px;")
             cl.addWidget(title)
             grid_host = QWidget(cat); flow = _FlowLayout(grid_host, spacing=6)
             for item in (group.get("items") or []):
@@ -257,10 +257,10 @@ class DanceLibraryCard(QWidget):
                 btn.setToolTip(f"{label} ({item.get('compatibility_detail') or '跨机版本差异'})" if warn else label)
                 btn.setProperty("keyActive", False)
                 btn.setStyleSheet(
-                    "QPushButton { background: rgba(139,92,246,38); border: 1px solid rgba(139,92,246,96); "
-                    "border-radius: 6px; padding: 6px 12px; min-height: 22px; color: #f1f5f9; font-size: 12px; font-weight: 600; }"
-                    "QPushButton:hover { background: rgba(139,92,246,72); border-color: #a855f7; }"
-                    "QPushButton[keyActive=\"true\"] { background: rgba(139,92,246,115); border-color: #c084fc; }"
+                    "QPushButton { background: rgba(167, 148, 116, 38); border: 1px solid rgba(167, 148, 116, 96); "
+                    "border-radius: 3px; padding: 6px 12px; min-height: 22px; color: #f1f5f9; font-size: 12px; font-weight: 600; }"
+                    "QPushButton:hover { background: rgba(167, 148, 116, 72); border-color: #a855f7; }"
+                    "QPushButton[keyActive=\"true\"] { background: rgba(167, 148, 116, 115); border-color: #c084fc; }"
                 )
                 btn.clicked.connect(lambda _=False, c=cmd, a=alias, lb=label, b=btn: self._on_dance_clicked(b, c, a, lb))
                 flow.addWidget(btn)

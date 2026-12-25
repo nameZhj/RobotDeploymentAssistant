@@ -17,7 +17,7 @@ from src.math.trajectory_sampler import sample_trajectory_50fps
 from src.network.fleet_selection_store import get_fleet_selection_store
 from src.services.studio_state_service import StudioStateService
 from src.ui.common.async_task import TaskHandle, run_in_background
-from src.ui.design_system.tokens import C_CARD, C_TEXT_2, FONT_MONO, LINE
+from src.ui.design_system.tokens import C_SHEET, C_SHEET_DIVIDER, C_SHEET_EMPHASIS, C_SHEET_TEXT_2, FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UButton, USegmented
 from src.ui.design_system.u_dialog import UDialog, show_confirm_dialog
 from src.ui.design_system.u_inputs import UInputNumber, USelect
@@ -61,7 +61,7 @@ class TrajectoryEditorModal(UDialog):
         self.tool_seg = USegmented(["点击落点", "拖拽调整"], default="点击落点", parent=self)
         self.tool_seg.currentChanged.connect(self._on_tool_changed)
         tools.addWidget(self.tool_seg)
-        self.teleop_btn = UButton("遥控打点", variant="default", size="xs", parent=self)
+        self.teleop_btn = UButton("遥控打点", variant="device", size="xs", parent=self)
         self.teleop_btn.setCheckable(True)
         self.teleop_btn.toggled.connect(self._on_teleop_toggled)
         undo_btn = UButton("撤销一点", variant="default", size="xs", icon_name="undo", parent=self)
@@ -78,8 +78,9 @@ class TrajectoryEditorModal(UDialog):
         row.addLayout(left_col, 1)
 
         right_card = QWidget(self)
-        right_card.setFixedWidth(306)
-        right_card.setStyleSheet(f"background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px;")
+        right_card.setProperty("paperSheet", True)
+        right_card.setObjectName("WaypointPaperCard"); right_card.setFixedWidth(306)
+        right_card.setStyleSheet(f"QWidget#WaypointPaperCard {{ background: {C_SHEET}; border: 1px solid {C_SHEET_DIVIDER}; border-radius: 3px; }}")
         rl = QVBoxLayout(right_card)
         rl.setContentsMargins(12, 10, 12, 10); rl.setSpacing(8)
 
@@ -92,30 +93,30 @@ class TrajectoryEditorModal(UDialog):
         self.group_sel.set_current_data(self.traj.group_id)
 
         self.sel_wp_lbl = QLabel("未选中航点", right_card)
-        self.sel_wp_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-family: {FONT_MONO}; font-size: 11px;")
-        self.wp_yaw_deg_spin = UInputNumber(0.0, -180.0, 180.0, 5.0, 1, unit="°", parent=right_card)
+        self.sel_wp_lbl.setStyleSheet(f"color: {C_SHEET_EMPHASIS}; font-family: {FONT_MONO}; font-size: 11px; font-weight: 700; border: none;")
+        self.wp_yaw_deg_spin = UInputNumber(0.0, -180.0, 180.0, 5.0, 1, unit="°", parent=right_card, paper=True)
         self.wp_yaw_deg_spin.valueChanged.connect(self._on_wp_yaw_deg_changed)
-        self.align_yaw_btn = UButton("沿路线方向", variant="ghost", size="xs", parent=right_card)
+        self.align_yaw_btn = UButton("沿路线方向", variant="ghost", size="xs", parent=right_card, paper=True)
         self.align_yaw_btn.clicked.connect(self._on_align_selected_yaw)
         yaw_row = QHBoxLayout(); yaw_row.setSpacing(6); yaw_row.addWidget(self.wp_yaw_deg_spin, 1); yaw_row.addWidget(self.align_yaw_btn)
 
         last_yaw = self.traj.control_points[-1].yaw if self.traj.control_points else self.traj.end_yaw
-        self.end_yaw_spin = UInputNumber(last_yaw, -6.28, 6.28, 0.1, 2, unit="rad", parent=right_card); self.end_yaw_spin.hide()
+        self.end_yaw_spin = UInputNumber(last_yaw, -6.28, 6.28, 0.1, 2, unit="rad", parent=right_card, paper=True); self.end_yaw_spin.hide()
         self.end_yaw_spin.valueChanged.connect(self._on_end_yaw_rad_changed)
-        self.dur_spin = UInputNumber(self.traj.duration, 0.5, 300.0, 0.5, 1, unit="s", parent=right_card)
+        self.dur_spin = UInputNumber(self.traj.duration, 0.5, 300.0, 0.5, 1, unit="s", parent=right_card, paper=True)
         self.dur_spin.setToolTip("仅用于舞台预演条比例参考；机器人实际按到达目标点切换")
         for lbl_txt, w in [("路线名称", self.name_edit), ("路线编号", self.no_edit), ("归属分组", self.group_sel), ("选中航点", self.sel_wp_lbl), ("航点朝向", yaw_row), ("预演参考时长", self.dur_spin)]:
             form.addRow(lbl_txt, w)
         rl.addLayout(form)
 
         self.metrics_lbl = QLabel("航点数: 0 | 总航程: 0.00m", right_card)
-        self.metrics_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-size: 11px; font-family: {FONT_MONO};")
+        self.metrics_lbl.setStyleSheet(f"color: {C_SHEET_TEXT_2}; font-size: 11px; font-family: {FONT_MONO}; border: none;")
         rl.addWidget(self.metrics_lbl)
-        self.csv_btn = UButton("查看航点数据", variant="default", size="xs", icon_name="file", parent=right_card); self.csv_btn.clicked.connect(self._show_waypoints_dialog)
+        self.csv_btn = UButton("查看航点数据", variant="default", size="xs", icon_name="file", parent=right_card, paper=True); self.csv_btn.clicked.connect(self._show_waypoints_dialog)
         rl.addWidget(self.csv_btn)
         btn_row2 = QHBoxLayout()
-        self.http_btn = UButton("发送任务链测试", variant="primary", size="xs", icon_name="upload", parent=right_card); self.http_btn.clicked.connect(self._upload_http)
-        self.del_btn = UButton("删除", variant="danger", size="xs", icon_name="trash", parent=right_card); self.del_btn.setVisible(self._is_existing); self.del_btn.clicked.connect(self._on_delete)
+        self.http_btn = UButton("发送任务链测试", variant="device", size="xs", icon_name="upload", parent=right_card, paper=True); self.http_btn.clicked.connect(self._upload_http)
+        self.del_btn = UButton("删除", variant="danger", size="xs", icon_name="trash", parent=right_card, paper=True); self.del_btn.setVisible(self._is_existing); self.del_btn.clicked.connect(self._on_delete)
         btn_row2.addWidget(self.http_btn); btn_row2.addWidget(self.del_btn)
         rl.addLayout(btn_row2)
 
@@ -155,7 +156,7 @@ class TrajectoryEditorModal(UDialog):
     def _sync_teleop_btn(self, active: bool) -> None:
         self.teleop_btn.blockSignals(True); self.teleop_btn.setChecked(active)
         self.teleop_btn.setText("退出遥控打点" if active else "遥控打点")
-        self.teleop_btn.set_variant("primary" if active else "default"); self.teleop_btn.blockSignals(False)
+        self.teleop_btn.set_variant("primary" if active else "device"); self.teleop_btn.blockSignals(False)
 
     def _on_teleop_mark(self, x: float, y: float, yaw: float) -> None:
         self.canvas.append_waypoint(x, y, yaw, leveled_z=self.teleop_panel.latest_leveled_z)

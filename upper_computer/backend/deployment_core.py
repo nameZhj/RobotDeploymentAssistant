@@ -1,10 +1,15 @@
+import argparse
+import inspect
 import os
 import re
 import shlex
+import sys
 import time
 import logging
 import threading
-from typing import Dict, Any, List, Tuple
+import traceback
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Tuple
 from backend.ssh_client import ssh_manager
 from backend.drivers import ch341_manager
 from backend.drivers.commands import (
@@ -15,6 +20,50 @@ from backend.drivers.commands import (
 logger = logging.getLogger("DeploymentCore")
 
 ROBOT_ID_REGEX = re.compile(r'^[A-Za-z0-9_-]{1,20}$')
+_CTRL_FATAL_MARKERS = (
+    "unsupported vsis version",
+    "vsis 加载失败",
+    "[failed] read header",
+    "hardware id mismatch",
+    "[skip] not licensed",
+    "segmentation fault",
+    "aborted",
+    "error while loading shared libraries",
+)
+
+
+def _has_live_process(ps_output: str, proc_name: str) -> bool:
+    """Return True only when proc_name matches a non-zombie, non-wrapper process line."""
+    target = (proc_name or "").strip()
+    if not target or not ps_output:
+        return False
+    for raw in ps_output.splitlines():
+        line = raw.strip()
+        if not line or "<defunct>" in line:
+            continue
+        low = line.lower()
+        if any(w in low for w in ("grep", "pgrep", "pkill", "bash -c", "sh -c")):
+            continue
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[0].isdigit():
+            if tokens[1].upper().startswith("Z"):
+                continue
+            cmd_tokens = tokens[2:]
+        else:
+            cmd_tokens = tokens
+        if any(os.path.basename(tok) == target for tok in cmd_tokens):
+            return True
+    return False
+
+
+def _detect_ctrl_fatal_error(log_text: str) -> str:
+    """Return first fatal startup error line found in sec_run.log, else empty string."""
+    for raw in (log_text or "").splitlines():
+        line = raw.strip()
+        low = line.lower()
+        if line and any(m in low for m in _CTRL_FATAL_MARKERS):
+            return line
+    return ""
 
 
 def validate_robot_id(robot_id: str) -> Tuple[bool, str, str]:
@@ -95,6 +144,55 @@ def build_docker_run_cmd(image_name: str = DEFAULT_DOCKER_IMAGE, container_name:
         "-v /etc/localtime:/etc/localtime:ro "
         "-v /etc/timezone:/etc/timezone:ro "
         f"{shlex.quote(clean_img)}"
+    )
+
+
+def resolve_lower_deploy_bundle(
+    frozen_meipass: str = "", exe_path: str = "", module_file: str = ""
+) -> Tuple[Optional[Path], Optional[Path], List[str]]:
+    """Locate bundled or workspace scripts/deploy_lower_computer.py and lower_computer/ directory."""
+    is_frozen = bool(frozen_meipass) or bool(getattr(sys, "frozen", False))
+    roots: List[Path] = []
+    if is_frozen:
+        meipass = frozen_meipass or str(getattr(sys, "_MEIPASS", "") or "")
+        if meipass:
+            roots.append(Path(meipass))
+        exe = exe_path or str(getattr(sys, "executable", "") or "")
+        if exe:
+            exe_dir = Path(exe).resolve().parent
+            roots.extend((exe_dir, exe_dir / "_internal"))
+    roots.append(Path(module_file or __file__).resolve().parents[2])
+
+    searched: List[str] = []
+    seen = set()
+    for root in roots:
+        key = str(root).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        script = root / "scripts" / "deploy_lower_computer.py"
+        lower_dir = root / "lower_computer"
+        searched.append(str(root))
+        if script.is_file() and (lower_dir / "main.py").is_file():
+            return script, lower_dir, searched
+    return None, None, searched
+
+
+def _build_lower_deploy_args(
+    mod: Any, host: str, ssh_port: int, user: str, password: str
+) -> argparse.Namespace:
+    fn = getattr(mod, "_default_deploy_args", None)
+    if callable(fn):
+        return fn(host=host, ssh_port=ssh_port, user=user, password=password)
+    return argparse.Namespace(
+        host=host, ssh_port=ssh_port, user=user, password=password,
+        container="vsis_g1", port=8090, bridge_port=8091,
+        install_dir="/opt/vsis_lower_computer", bridge_dir="/opt/vsis_lower_host_bridge",
+        motion_udp_host="127.0.0.1", motion_udp_port=8899,
+        motion_udp_source_ip="127.0.0.1", motion_udp_source_port=8900,
+        skip_host_bridge=False, install_autostart=True, ensure_only=False,
+        enable_auto_sync=False, auto_sync_interval=120,
+        auto_sync_repo="https://github.com/nameZhj/RobotDeploymentAssistant.git",
     )
 
 
@@ -205,39 +303,85 @@ class DeploymentCore:
             "docker": {"name": "Docker 运行环境", "status": docker_status, "version": docker_ver or "未安装", "msg": docker_msg, "can_fix": not docker_ok},
             "nvidia_runtime": {"name": "NVIDIA Container Runtime", "status": nv_status, "version": "nvidia-container-toolkit" if nv_ok else "缺失", "msg": nv_msg, "can_fix": False},
             "gpu": {"name": "GPU / CUDA 加速", "status": gpu_status, "version": gpu_ver, "msg": gpu_msg, "can_fix": False},
-            "serial_ch341": {"name": "LoRa CH341 串口", "status": ch341_status, "optional": True, "version": ch341_ver, "msg": ch341_msg, "can_fix": False},
+            "serial_ch341": {"name": "LingBridge 串口", "status": ch341_status, "optional": True, "version": ch341_ver, "msg": ch341_msg, "can_fix": False},
             "disk_space": {"name": "磁盘剩余空间", "status": "ok" if disk_ok else "warning", "version": disk_ver, "msg": disk_msg, "can_fix": False},
             "system_arch": {"name": "系统架构与内核", "status": "ok", "version": arch_str, "msg": "架构匹配", "can_fix": False},
         }
         return results
 
     def deploy_lower_runtime(self, stream_callback=None) -> Tuple[bool, str]:
-        """复用 scripts/deploy_lower_computer.py 在当前活跃高速 SSH 会话上自动部署 lower_computer + host_wifi_bridge + systemd + :8090 校验。"""
-        emit = (lambda msg: stream_callback(msg + "\n", False)) if stream_callback else (lambda msg: logger.info(msg))
+        """自动清理旧版残留并部署随包 lower_computer；正常仅输出“初始化主控程序”，失败时输出真实错误日志。"""
+        def _emit_err(text: str) -> None:
+            clean = (text or "").rstrip("\n")
+            if clean:
+                logger.error(clean)
+                if stream_callback:
+                    stream_callback(clean + "\n", True)
+
         if not ssh_manager.is_connected() or not ssh_manager.client:
-            return False, "SSH 未连接，无法注入下位机服务"
+            msg = "SSH 未连接，无法初始化主控程序"
+            _emit_err(f"[ERROR] {msg}")
+            return False, msg
         if not ssh_manager.is_high_speed:
-            return False, "当前处于低速 LoRa 串口 SSH，跳过下位机在线注入（请连入 Wi-Fi/有线后部署）"
+            msg = "当前处于 LingBridge 连接，跳过主控程序初始化（请连入 Wi-Fi 或有线后重试）"
+            _emit_err(f"[ERROR] {msg}")
+            return False, msg
+
+        if stream_callback:
+            stream_callback("初始化主控程序\n", False)
+        detail_logs: List[str] = []
+
+        def _record(msg: str) -> None:
+            text = str(msg or "").rstrip("\n")
+            if text:
+                detail_logs.append(text)
+                logger.info("[LowerInit] %s", text)
+
         try:
             import importlib.util
-            from pathlib import Path
 
-            script_path = Path(__file__).resolve().parents[2] / "scripts" / "deploy_lower_computer.py"
-            if not script_path.is_file():
-                return False, f"找不到部署脚本: {script_path}"
+            script_path, lower_dir, searched = resolve_lower_deploy_bundle()
+            if script_path is None or lower_dir is None:
+                err_msg = f"未找到内置主控部署包 (已搜索: {', '.join(searched)})"
+                _emit_err(f"[ERROR] 初始化主控程序失败: {err_msg}")
+                return False, f"初始化主控程序失败: {err_msg}"
+            _record(f"部署包路径: script={script_path}, lower_dir={lower_dir}")
             spec = importlib.util.spec_from_file_location("_vsis_deploy_lower_mod", str(script_path))
             if spec is None or spec.loader is None:
-                return False, "无法加载 deploy_lower_computer.py"
+                err_msg = f"无法加载部署脚本: {script_path}"
+                _emit_err(f"[ERROR] 初始化主控程序失败: {err_msg}")
+                return False, f"初始化主控程序失败: {err_msg}"
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            args = mod._default_deploy_args(host=ssh_manager.host, ssh_port=ssh_manager.port, user=ssh_manager.username, password=ssh_manager.password)
-            emit("[INFO] 正在向容器 vsis_g1 自动注入 lower_computer (:8090) 与 host_wifi_bridge (:8091) ...")
-            rc = mod.deploy_over_ssh_client(ssh_manager.client, ssh_manager.password, args=args, log_fn=emit)
+            deploy_fn = getattr(mod, "deploy_over_ssh_client", None)
+            if not callable(deploy_fn):
+                err_msg = f"部署脚本版本不兼容，缺少 deploy_over_ssh_client: {script_path}"
+                _emit_err(f"[ERROR] 初始化主控程序失败: {err_msg}")
+                return False, f"初始化主控程序失败: {err_msg}"
+            args = _build_lower_deploy_args(
+                mod, host=ssh_manager.host, ssh_port=ssh_manager.port, user=ssh_manager.username, password=ssh_manager.password
+            )
+            params = inspect.signature(deploy_fn).parameters
+            kwargs: Dict[str, Any] = {"args": args, "log_fn": _record}
+            if "lower_root" in params:
+                kwargs["lower_root"] = lower_dir
+            if "clean_legacy" in params:
+                kwargs["clean_legacy"] = True
+            rc = deploy_fn(ssh_manager.client, ssh_manager.password, **kwargs)
             if rc == 0:
-                return True, "lower_computer (:8090) 自动部署并自检健康"
-            return False, f"lower_computer 自动部署返回退出码 {rc}"
+                return True, "主控程序初始化完成"
+            err_lines = "\n".join(detail_logs[-40:]) if detail_logs else f"退出码 {rc}"
+            _emit_err(f"[ERROR] 初始化主控程序失败 (退出码 {rc}):\n{err_lines}")
+            err_tail = next((ln for ln in reversed(detail_logs) if "[ERROR]" in ln), f"退出码 {rc}")
+            return False, f"初始化主控程序失败: {err_tail}"
         except Exception as e:
-            return False, f"lower_computer 自动部署异常: {e}"
+            detail_tb = traceback.format_exc().strip()
+            parts = []
+            if detail_logs:
+                parts.append("\n".join(detail_logs[-20:]))
+            parts.append(detail_tb or str(e))
+            _emit_err("[ERROR] 初始化主控程序异常:\n" + "\n".join(parts))
+            return False, f"初始化主控程序失败: {e}"
 
     # ==========================
     # 2. 一键修复功能
@@ -259,7 +403,7 @@ class DeploymentCore:
                 stream_callback(msg, is_err)
 
         _cb("\n=======================================================\n", False)
-        _cb("🛠️ [LoRa 通信自愈修复] 正在全面检测并修复 LoRa 串口与群控通信环境...\n", False)
+        _cb("🛠️ [LingBridge 通信自愈修复] 正在全面检测并修复机载串口与群控通信环境...\n", False)
         _cb("=======================================================\n", False)
 
         if not ssh_manager.is_connected():
@@ -288,27 +432,14 @@ class DeploymentCore:
         ch341_manager.setup_udev_and_permissions(ssh_manager, _cb)
 
         # ----------------------------------------------------
-        # 步骤 3: 优化 lora_recv_group.yaml 参数 (关闭破坏性 USB 复位)
+        # 步骤 3~5: 保留镜像内置配置、接收程序与 run_bg.sh，严禁覆盖容器
         # ----------------------------------------------------
-        _cb("[STEP 3/6] ", False)
-        ch341_manager.disable_usb_reset(ssh_manager, _cb)
-
-        # ----------------------------------------------------
-        # 步骤 4: 检查 lora_serial.cpp 并自动应用多端口动态探测热补丁
-        # ----------------------------------------------------
-        _cb("[STEP 4/6] ", False)
-        ch341_manager.patch_and_recompile_lora_serial(ssh_manager, _cb)
-
-        # ----------------------------------------------------
-        # 步骤 5: 写入与更新开机守护脚本 run_bg.sh
-        # ----------------------------------------------------
-        _cb("[STEP 5/6] ", False)
-        ch341_manager.deploy_run_bg_script(ssh_manager, _cb)
+        _cb("[INFO] 保留镜像内置程序、群控配置与 run_bg.sh，跳过覆盖操作。\n", False)
 
         # ----------------------------------------------------
         # 步骤 6: 检查并守护拉起机载 LoRa 接收进程
         # ----------------------------------------------------
-        _cb("[STEP 6/6] 正在校验并拉起 LoRa 接收守护进程...\n", False)
+        _cb("[STEP 6/6] 正在校验并拉起 LingBridge 接收守护进程...\n", False)
         status = self.get_robot_process_status()
         if not status.get("lora_recv_running"):
             ssh_manager.execute_command(START_LORA_DAEMON_CONTAINER_CMD, sudo=True)
@@ -316,9 +447,9 @@ class DeploymentCore:
             status = self.get_robot_process_status()
 
         if status.get("lora_recv_running"):
-            _cb("[SUCCESS] 🎉 LoRa 接收守护进程 (lora_recv_group) 正在正常运行中！\n", False)
+            _cb("[SUCCESS] 🎉 LingBridge 接收守护进程正在正常运行中！\n", False)
         else:
-            _cb("[INFO] 🚀 LoRa 通信环境已全部修复并就绪！已注册为开机自启动守护。\n", False)
+            _cb("[INFO] 🚀 LingBridge 通信环境已全部修复并就绪！已注册为开机自启动守护。\n", False)
 
         _cb("=======================================================\n\n", False)
         return True
@@ -607,6 +738,14 @@ fi
                     stream_callback(f"[INFO] 检测到旧容器 [{c_name}] 占用 400 端口，正在停止以释放端口...\n", False)
                     ssh_manager.execute_command(f"docker stop {c_name} 2>/dev/null || true", sudo=True)
 
+            # 1.5. 重建前仅备份现有容器内的必要配置文件 (lora_robot_id.txt / license.json)，绝不备份二进制或脚本
+            ssh_manager.execute_command(
+                f"rm -rf /tmp/.vsis_redeploy_cfg && mkdir -p /tmp/.vsis_redeploy_cfg && "
+                f"docker cp {container_name}:/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt /tmp/.vsis_redeploy_cfg/lora_robot_id.txt 2>/dev/null || true ; "
+                f"docker cp {container_name}:/home/ubuntu/vsis_mimic_deploy/license.json /tmp/.vsis_redeploy_cfg/license.json 2>/dev/null || true",
+                sudo=True,
+            )
+
             # 2. 强制清理已存在的 vsis_g1 容器 (无论处于运行、停止还是创建状态)，确保新容器干净创建
             stream_callback(f"[INFO] 清理已存在的 [{container_name}] 容器以确保干净启动...\n", False)
             ssh_manager.execute_command(f"docker stop {container_name} 2>/dev/null || true", sudo=True)
@@ -635,10 +774,26 @@ fi
             if code_ps == 0 and container_name in ps_out:
                 stream_callback(f"\n[SUCCESS] 🎉 容器 {container_name} 固化启动成功并正常处于运行状态！\n{ps_out.strip()}\n", False)
 
-                # 自动同步宿主机 vsis_mimic_deploy 与 machine-id
-                stream_callback("[INFO] 正在同步部署包与硬件指纹至容器内部 ...\n", False)
-                ssh_manager.execute_command(f"docker cp /home/ubuntu/vsis_mimic_deploy/. {container_name}:/home/ubuntu/vsis_mimic_deploy/ 2>/dev/null || true", sudo=True)
+                # 仅同步必要配置（machine-id、Robot ID、License），严禁整体覆盖容器 vsis_mimic_deploy
+                stream_callback("[INFO] 正在同步必要配置与硬件指纹至容器内部（保留镜像原始程序）...\n", False)
                 ssh_manager.execute_command(f"docker cp /etc/machine-id {container_name}:/etc/machine-id 2>/dev/null || true", sudo=True)
+                ssh_manager.execute_command(
+                    f"if [ -s /tmp/.vsis_redeploy_cfg/lora_robot_id.txt ]; then "
+                    f"docker exec {container_name} mkdir -p /home/ubuntu/vsis_mimic_deploy/group && "
+                    f"docker cp /tmp/.vsis_redeploy_cfg/lora_robot_id.txt {container_name}:/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt; "
+                    f"elif [ -s /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt ]; then "
+                    f"docker exec {container_name} mkdir -p /home/ubuntu/vsis_mimic_deploy/group && "
+                    f"docker cp /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt {container_name}:/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt; fi",
+                    sudo=True,
+                )
+                ssh_manager.execute_command(
+                    f"if [ -s /tmp/.vsis_redeploy_cfg/license.json ]; then "
+                    f"docker cp /tmp/.vsis_redeploy_cfg/license.json {container_name}:/home/ubuntu/vsis_mimic_deploy/license.json; "
+                    f"elif [ -s /home/ubuntu/vsis_mimic_deploy/license.json ]; then "
+                    f"docker cp /home/ubuntu/vsis_mimic_deploy/license.json {container_name}:/home/ubuntu/vsis_mimic_deploy/license.json; fi",
+                    sudo=True,
+                )
+                ssh_manager.execute_command("rm -rf /tmp/.vsis_redeploy_cfg 2>/dev/null || true", sudo=True)
                 ssh_manager.execute_command(f"docker exec {container_name} chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group 2>/dev/null || true", sudo=True)
 
                 # 自动配置机器人系统开机自启动钩子 /docker_config/custom_startup.sh (同时联合拉起 lower_computer 与 mimic deploy)
@@ -654,13 +809,23 @@ fi
                 # 启动容器后自动执行环境巡检与权限修复
                 self.check_and_fix_robot_environment(stream_callback)
 
-                # 自动部署 lower_computer (:8090) + host_wifi_bridge (:8091) 并校验健康
+                # 自动清理旧版残留并初始化随包主控程序（仅在失败时输出真实错误日志）
                 dep_ok, dep_msg = self.deploy_lower_runtime(stream_callback)
                 if not dep_ok:
-                    stream_callback(f"[WARNING] lower_computer 自动注入告警: {dep_msg}\n", True)
-                    return False, f"容器已启动但下位机服务部署未通过: {dep_msg}"
+                    return False, dep_msg
 
-                return True, "容器启动且下位机 :8090 部署就绪"
+                # 若容器内已保留有效授权文件，自动启动并严格校验核心运控 g1_ctrl_vsis 存活
+                rc_lic, _, _ = ssh_manager.execute_command(
+                    f"docker exec {container_name} test -s /home/ubuntu/vsis_mimic_deploy/license.json", sudo=True
+                )
+                if rc_lic == 0:
+                    stream_callback("[INFO] 检测到容器内已保留授权文件，正在启动并校验核心运控 (g1_ctrl_vsis)...\n", False)
+                    ok_ctrl, msg_ctrl = self.start_robot_processes(stream_callback)
+                    if not ok_ctrl:
+                        return False, f"容器与主控程序已就绪，但核心运控启动失败: {msg_ctrl}"
+                    return True, "容器重建、主控程序初始化与核心运控启动完成"
+                stream_callback("[INFO] 容器内尚未配置 license.json，请前往下一步完成授权导入后启动运控。\n", False)
+                return True, "容器启动与主控程序初始化完成"
             else:
                 stream_callback(f"[WARNING] 容器已创建但未能处于 Up 状态，请检查镜像日志: docker logs {container_name}\n", True)
                 return False, "容器未处于运行状态"
@@ -689,28 +854,27 @@ fi
         # 确保 udev 规则存在并覆盖 /dev/bus/usb/*/*
         ch341_manager.setup_udev_and_permissions(ssh_manager, _cb)
 
-        # 确保 run_bg.sh 是最新的高可靠开机自启与守护版本并完成同步赋权
-        ch341_manager.deploy_run_bg_script(ssh_manager, _cb)
-
-        # 确保 g1_ctrl_vsis 为有效的 ARM aarch64 原生可执行二进制（仅在容器运行时检查）
+        # 仅保留串口权限与容器内既有程序执行权限，不覆盖 run_bg.sh，不自动重编译
+        ssh_manager.execute_command(
+            "docker exec vsis_g1 chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group 2>/dev/null || true",
+            sudo=True,
+        )
         rc_run, out_run, _ = ssh_manager.execute_command("docker inspect -f '{{.State.Running}}' vsis_g1 2>/dev/null || true", sudo=True)
         if rc_run == 0 and out_run.strip().lower() == "true":
-            chk_bin_cmd = "docker exec vsis_g1 file /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis 2>/dev/null || true"
-            code_b, out_b, _ = ssh_manager.execute_command(chk_bin_cmd, sudo=True)
-            if "aarch64" not in out_b.lower() or "not a dynamic executable" in out_b.lower() or "cannot open" in out_b.lower():
-                _cb("⚙️ [自动编译] 检测到机载主控二进制未就绪，正在容器内执行纯净编译 (make -j$(nproc))...\n", False)
-                compile_cmd = "docker exec vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && rm -rf build && mkdir -p build && cd build && cmake .. && make -j$(nproc)'"
-                rc_cmp = ssh_manager.execute_command_stream(compile_cmd, _cb, sudo=True)
-                if rc_cmp == 0:
-                    _cb("[INFO] ✅ 运控主程序 g1_ctrl_vsis 原生编译完成！\n", False)
-                else:
-                    _cb(f"[WARN] 运控主程序编译退出码 {rc_cmp}，请检查容器日志\n", True)
+            chk_cmd = "docker exec vsis_g1 test -x /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis && docker exec vsis_g1 test -f /home/ubuntu/vsis_mimic_deploy/run_bg.sh"
+            rc_chk, _, _ = ssh_manager.execute_command(chk_cmd, sudo=True)
+            if rc_chk != 0:
+                _cb("[WARN] 容器内缺少 g1_ctrl_vsis 或 run_bg.sh，请核对基础镜像完整性（不会自动覆盖或重编译）。\n", True)
 
-        _cb("[SUCCESS] ✅ run_bg.sh、守护逻辑与 USB/串口权限已自动完成检查与修复 (赋予 0666 与 +x)！\n", False)
+        _cb("[SUCCESS] ✅ 容器内脚本与 USB/串口权限校验完成（未覆盖镜像原始程序）。\n", False)
 
-        # 2. 检查 lora_robot_id.txt
-        _cb("[STEP 2/2] 正在检查 lora_robot_id.txt 中的群控标识 (Robot ID)...\n", False)
-        code_id, id_out, _ = ssh_manager.execute_command("cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null", sudo=True)
+        # 2. 检查 lora_robot_id.txt（优先读取容器内配置）
+        _cb("[STEP 2/2] 正在检查机载群控标识 (Robot ID)...\n", False)
+        code_id, id_out, _ = ssh_manager.execute_command(
+            "docker exec vsis_g1 cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null "
+            "|| cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null",
+            sudo=True,
+        )
         raw_robot_id = id_out.strip() if code_id == 0 else ""
         has_valid_id, robot_id, _ = validate_robot_id(raw_robot_id)
         if has_valid_id:
@@ -740,26 +904,28 @@ fi
                 "msg": "未连接"
             }
 
-        cmd = (
-            "ps aux | grep -E 'g1_ctrl_vsis|lora_recv_group' | grep -v grep ; "
-            "docker exec vsis_g1 ps aux 2>/dev/null | grep -E 'g1_ctrl_vsis|lora_recv_group' | grep -v grep || true"
-        )
+        cmd = "docker exec vsis_g1 ps -eo pid=,stat=,args= 2>/dev/null || ps -eo pid=,stat=,args= 2>/dev/null || true"
         code, out, _ = ssh_manager.execute_command(cmd, sudo=True)
-        g1_ctrl_running = "g1_ctrl_vsis" in out
-        lora_recv_running = "lora_recv_group" in out
+        g1_ctrl_running = _has_live_process(out, "g1_ctrl_vsis")
+        lora_recv_running = _has_live_process(out, "lora_recv_group")
 
         return {
             "connected": True,
             "g1_ctrl_running": g1_ctrl_running,
             "lora_recv_running": lora_recv_running,
-            "all_running": g1_ctrl_running and lora_recv_running,
+            "all_running": g1_ctrl_running,
             "output": out.strip()
         }
 
-    def start_robot_processes(self, stream_callback=None) -> Tuple[bool, str]:
+    def start_robot_processes(
+        self,
+        stream_callback=None,
+        max_wait_seconds: float = 45.0,
+        poll_interval: float = 0.8,
+        min_stable_seconds: float = 4.0,
+    ) -> Tuple[bool, str]:
         """
-        在机器人端启动机载程序 (run_bg.sh) 并实时监听/流式返回 sec_run.log 与 lora_recv.log 真实启动进度
-        只有在检测到 'all State_RLBase constructed' 且 lora_recv_group 正常运行后才判定为启动就绪。
+        启动容器内原始 run_bg.sh，监听 sec_run.log 并严格校验 g1_ctrl_vsis 真实存活且无致命启动错误。
         """
         def _cb(msg, is_err=False):
             if stream_callback:
@@ -769,8 +935,8 @@ fi
             _cb("[ERROR] 未连接至机器人！\n", True)
             return False, "未连接至机器人"
 
-        _cb("[PROGRESS 10%] [STEP 1/4] 正在对运行脚本、LoRa 设备与权限执行自愈检查与修复...\n", False)
-        self.fix_lora_environment(_cb)
+        _cb("[PROGRESS 10%] [STEP 1/4] 正在校验串口设备权限（保留镜像原始程序）...\n", False)
+        ch341_manager.setup_udev_and_permissions(ssh_manager, _cb)
 
         # 显式关闭机器人端所有历史旧进程并释放串口/DDS 通信
         _cb("[PROGRESS 20%] [KILL] 上位机正在发送命令安全停止历史残留进程 (pkill)...\n", False)
@@ -818,15 +984,17 @@ fi
 
         ssh_manager.execute_command(start_cmd, sudo=True)
 
-        _cb("[PROGRESS 35%] [STEP 3/4] 正在实时监听运控主程序 (g1_ctrl_vsis) 与 LoRa 启动日志...\n", False)
+        _cb("[PROGRESS 35%] [STEP 3/4] 正在实时监听运控主程序 (g1_ctrl_vsis) 与 LingBridge 启动日志...\n", False)
 
         seen_sec_lines = set()
         seen_lora_lines = set()
-        max_wait_seconds = 45
+        fatal_error = ""
+        model_ready = False
+        ctrl_alive_since: Optional[float] = None
         start_time = time.time()
 
         while (time.time() - start_time) < max_wait_seconds:
-            time.sleep(0.8)
+            time.sleep(poll_interval)
 
             # 读取 sec_run.log
             read_sec_cmd = (
@@ -840,6 +1008,8 @@ fi
                     if clean_line and clean_line not in seen_sec_lines:
                         seen_sec_lines.add(clean_line)
                         _cb(f"  [运控日志] {clean_line}\n", False)
+                        if not fatal_error:
+                            fatal_error = _detect_ctrl_fatal_error(clean_line)
 
                         # 根据运控真实日志内容推断并触发真实进度百分比
                         lower_l = clean_line.lower()
@@ -850,6 +1020,7 @@ fi
                             pct = 35 + int((cur_idx / max(total_idx, 1)) * 55)
                             _cb(f"[PROGRESS {pct}%] 正在加载动作策略网络模型 [{cur_idx}/{total_idx}]...\n", False)
                         elif "all state_rlbase constructed" in lower_l:
+                            model_ready = True
                             _cb("[PROGRESS 95%] ✅ 全部动作策略网络模型加载构建完成 (all State_RLBase constructed)！\n", False)
                         elif any(k in lower_l for k in ["building", "built target", "cmake", "make"]):
                             _cb("[PROGRESS 40%] 正在编译机载程序源码 (make.sh)...\n", False)
@@ -858,7 +1029,7 @@ fi
                         elif any(k in lower_l for k in ["channelfactory", "dds", "eth0", "joint", "domain"]):
                             _cb("[PROGRESS 92%] 正在初始化 29-DOF 关节通道与 DDS 通信...\n", False)
                         elif any(k in lower_l for k in ["switched to group controller", "groupcontroller"]):
-                            _cb("[PROGRESS 98%] 运控主程序已接入 LoRa 群控通道...\n", False)
+                            _cb("[PROGRESS 98%] 运控主程序已接入 LingBridge 群控通道...\n", False)
 
             # 读取 lora_recv.log
             read_lora_cmd = (
@@ -871,27 +1042,49 @@ fi
                     clean_line = line.strip()
                     if clean_line and clean_line not in seen_lora_lines:
                         seen_lora_lines.add(clean_line)
-                        _cb(f"  [LoRa日志] {clean_line}\n", False)
+                        _cb(f"  [LingBridge日志] {clean_line}\n", False)
                         if "opened successfully" in clean_line or "lora_recv" in clean_line:
-                            _cb("[PROGRESS 90%] LoRa 串口群控接收服务已打开并就绪...\n", False)
+                            _cb("[PROGRESS 90%] LingBridge 群控接收服务已打开并就绪...\n", False)
 
-            # 校验进程状态：运控与 LoRa 均处于运行状态
+            # 严格校验核心运控进程存活与致命错误
             status = self.get_robot_process_status()
-            if status.get("g1_ctrl_running") and status.get("lora_recv_running"):
-                _cb("[PROGRESS 100%] [STEP 4/4] [SUCCESS] 🎉 运控主程序 (g1_ctrl_vsis) 与 LoRa 接收程序均已完全拉起并处于正常就绪状态！\n", False)
-                return True, "机载程序已成功启动并就绪"
+            ctrl_alive = bool(status.get("g1_ctrl_running"))
+            if ctrl_alive:
+                if ctrl_alive_since is None:
+                    ctrl_alive_since = time.time()
+            else:
+                ctrl_alive_since = None
 
-        # 超时保护后最终校验一次
+            if fatal_error and (not ctrl_alive or (time.time() - start_time) >= min_stable_seconds):
+                _cb(f"[ERROR] 核心运控 g1_ctrl_vsis 启动失败并退出: {fatal_error}\n", True)
+                return False, f"核心运控启动失败: {fatal_error}"
+
+            if ctrl_alive and not fatal_error:
+                if model_ready:
+                    time.sleep(min(1.5, poll_interval * 2))
+                    re_sec_rc, re_sec_out, _ = ssh_manager.execute_command(read_sec_cmd, sudo=True)
+                    if re_sec_rc == 0 and re_sec_out:
+                        fatal_error = _detect_ctrl_fatal_error(re_sec_out)
+                    recheck = self.get_robot_process_status()
+                    if recheck.get("g1_ctrl_running") and not fatal_error:
+                        _cb("[PROGRESS 100%] [STEP 4/4] [SUCCESS] 🎉 核心运控 g1_ctrl_vsis 已稳定运行并就绪！\n", False)
+                        return True, "机载程序已成功启动并就绪"
+                    if fatal_error:
+                        _cb(f"[ERROR] 核心运控 g1_ctrl_vsis 启动失败并退出: {fatal_error}\n", True)
+                        return False, f"核心运控启动失败: {fatal_error}"
+                    ctrl_alive_since = None
+                elif ctrl_alive_since is not None and (time.time() - ctrl_alive_since) >= min_stable_seconds:
+                    _cb("[PROGRESS 100%] [STEP 4/4] [SUCCESS] 🎉 核心运控 g1_ctrl_vsis 已稳定运行！\n", False)
+                    return True, "机载程序已成功启动并就绪"
+
+        # 超时保护后最终校验：若核心运控未存活或有致命错误，一律判定失败
         final_status = self.get_robot_process_status()
-        if final_status.get("g1_ctrl_running") and final_status.get("lora_recv_running"):
-            _cb("[PROGRESS 100%] [SUCCESS] ✅ 运控主程序与 LoRa 接收程序均已完全就绪！\n", False)
-            return True, "机载服务启动成功"
-        elif final_status.get("g1_ctrl_running") or final_status.get("lora_recv_running"):
-            _cb(f"[PROGRESS 100%] [SUCCESS] ✅ 机载服务已拉起 (运控: {'🟢 运行中' if final_status.get('g1_ctrl_running') else '⚪ 未运行'}, LoRa: {'🟢 运行中' if final_status.get('lora_recv_running') else '⚪ 未运行'})！\n", False)
-            return True, "机载服务启动成功"
-
-        _cb("[PROGRESS 100%] [WARN] ⚠️ 机载程序启动指令已发送，但未在超时内检测到双进程活跃，请在【日志诊断】中查看详细输出。\n", True)
-        return False, "机载程序未能在预期时间内就绪"
+        if fatal_error or not final_status.get("g1_ctrl_running"):
+            detail = fatal_error or "请检查 sec_run.log"
+            _cb(f"[ERROR] 核心运控 g1_ctrl_vsis 未存活或已退出: {detail}\n", True)
+            return False, f"核心运控 g1_ctrl_vsis 未存活或已退出: {detail}"
+        _cb("[PROGRESS 100%] [SUCCESS] ✅ 核心运控 g1_ctrl_vsis 正在运行。\n", False)
+        return True, "机载服务启动成功"
 
 
     def stop_robot_processes(self, stream_callback=None) -> Tuple[bool, str]:
@@ -906,7 +1099,7 @@ fi
             _cb("[ERROR] 未连接至机器人！\n", True)
             return False, "未连接至机器人"
 
-        _cb("[INFO] 正在停止机载运控与群控进程 (pkill -f g1_ctrl_vsis ; pkill -f lora_recv_group) ...\n", False)
+        _cb("[INFO] 正在停止机载运控与群控进程...\n", False)
         cmd = (
             "pkill -f g1_ctrl_vsis 2>/dev/null || true ; "
             "pkill -f lora_recv_group 2>/dev/null || true ; "
@@ -915,7 +1108,7 @@ fi
         )
         ssh_manager.execute_command(cmd, sudo=True)
         time.sleep(1.0)
-        _cb("[SUCCESS] ✅ 机器人机载运控与 LoRa 接收进程已停止。\n", False)
+        _cb("[SUCCESS] ✅ 机器人机载运控与 LingBridge 接收进程已停止。\n", False)
         return True, "机载进程已成功停止"
 
 
@@ -1031,7 +1224,7 @@ fi
             }
 
         # 1. 检查名为 vsis_g1 的容器运行状态
-        code_ps, ps_out, _ = ssh_manager.execute_command("docker ps --filter name=^/vsis_g1$ --format '{{.Names}}\t{{.Image}}\t{{.Ports}}'", sudo=True)
+        code_ps, ps_out, _ = ssh_manager.execute_command("docker ps --filter 'name=^/vsis_g1$' --format '{{.Names}}\t{{.Image}}\t{{.Ports}}'", sudo=True)
         is_vsis_g1_running = bool(code_ps == 0 and "vsis_g1" in ps_out)
 
         # 2. 检查 400 端口占用情况
@@ -1067,12 +1260,19 @@ fi
         )
         lower_http_running = ("200" in (out_h or ""))
 
-        # 6. 检查 robot_id
-        ok_id, id_txt = ssh_manager.read_remote_text_file("/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
-        robot_id = id_txt.strip() if ok_id and id_txt.strip() else "A"
+        # 6. 优先读取容器内 robot_id，回退宿主机
+        _, c_id_out, _ = ssh_manager.execute_command(
+            "docker exec vsis_g1 cat /home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt 2>/dev/null || true",
+            sudo=True,
+        )
+        robot_id = c_id_out.strip()
+        if not robot_id:
+            ok_id, id_txt = ssh_manager.read_remote_text_file("/home/ubuntu/vsis_mimic_deploy/group/lora_robot_id.txt")
+            robot_id = id_txt.strip() if ok_id and id_txt.strip() else "A"
 
         return {
             "running": is_vsis_g1_running,
+            "is_container_running": is_vsis_g1_running,
             "has_port_400": has_port_400,
             "container_name": "vsis_g1" if is_vsis_g1_running else (p400_out.strip().split('\n')[0] if has_port_400 else ""),
             "container_exists": container_exists,
@@ -1126,7 +1326,17 @@ fi
                 "docker exec vsis_g1 bash -c 'if [ -x /opt/vsis_lower_computer/ensure_container_autostart.sh ]; then /opt/vsis_lower_computer/ensure_container_autostart.sh; elif [ -x /opt/vsis_lower_computer/start_in_container.sh ]; then /opt/vsis_lower_computer/start_in_container.sh --if-not-running; fi'",
                 sudo=True, timeout=25.0,
             )
-            actions.append("主动拉起容器内 lower_computer (:8090)")
+            _, out_re, _ = ssh_manager.execute_command(
+                "python3 -c \"import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:8090/api/v1/health', timeout=1.5); print(r.status)\" 2>/dev/null || true",
+                sudo=False,
+            )
+            if "200" in (out_re or ""):
+                actions.append("主动拉起容器内 lower_computer (:8090)")
+            else:
+                dep_ok, dep_msg = self.deploy_lower_runtime()
+                if not dep_ok:
+                    return {"success": False, "actions": actions, "status": status, "msg": dep_msg}
+                actions.append("初始化主控程序")
 
         if not status.get("g1_ctrl_running"):
             ssh_manager.execute_command("docker exec -d vsis_g1 bash -c 'cd /home/ubuntu/vsis_mimic_deploy && ./run_bg.sh'", sudo=True, timeout=15.0)

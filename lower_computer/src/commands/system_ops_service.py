@@ -12,7 +12,7 @@ import time
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.commands.autostart_helper import inspect_container_autostart, write_container_autostart
+from src.commands.autostart_helper import inspect_container_autostart, is_process_alive, verify_ctrl_startup, write_container_autostart
 from src.config.robot_config_reader import RobotConfigReader
 from src.config.ros_env_config import RosEnvConfig
 from src.config.shell_utils import run_shell_command
@@ -60,7 +60,7 @@ class SystemOpsService:
             "robot_id": {"name": "机器人唯一 ID", "status": "ok" if rid["configured"] else "warning", "version": rid["robot_id"], "msg": f"来源: {rid['source']}", "can_fix": False},
             "license": {"name": "商业授权 License", "status": "ok" if lic["present"] else "warning", "version": f"{lic.get('dance_count', len(lic.get('dances', [])))} 项授权" if lic["present"] else "未部署", "msg": lic.get("customer") or lic.get("reason", ""), "can_fix": False},
             "dance_registry": {"name": "机载动作映射表", "status": "ok" if reg["available"] else "warning", "version": f"{reg['total_count']} 项", "msg": reg.get("source", ""), "can_fix": False},
-            "serial_ch341": {"name": "机载 LoRa 配网串口", "status": "ok" if ch341_exists else "info", "optional": True, "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到（可选）", "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（不影响 Wi-Fi HTTP 控制）", "can_fix": False},
+            "serial_ch341": {"name": "机载 LingBridge 串口", "status": "ok" if ch341_exists else "info", "optional": True, "version": "/dev/ttyCH341USB0" if ch341_exists else "未检测到（可选）", "msg": "仅用于无线 Wi-Fi 配网通道" if ch341_exists else "未挂载 ttyCH341USB0（不影响 Wi-Fi HTTP 控制）", "can_fix": False},
             "deploy_root": {"name": "机载部署根目录", "status": "ok" if deploy_ok else "error", "version": str(self.cfg.deploy_root), "msg": "部署目录就绪" if deploy_ok else "未找到机载部署目录", "can_fix": False},
         }
         return {
@@ -168,10 +168,8 @@ class SystemOpsService:
 
     def get_process_status(self) -> Dict[str, Any]:
         targets = ("g1_ctrl_vsis", "lora_recv_group", "nav_gait_bridge", "nav_web_server.py", "roscore")
-        status_map: Dict[str, bool] = {}
-        rc, out, _ = self._shell("ps -ef", 3.0)
-        for name in targets:
-            status_map[name] = (rc == 0 and name in out)
+        rc, out, _ = self._shell("ps -eo pid=,stat=,args= 2>/dev/null || ps -ef", 3.0)
+        status_map = {name: (rc == 0 and is_process_alive(out, name)) for name in targets}
         g1_on, lora_on = status_map["g1_ctrl_vsis"], status_map["lora_recv_group"]
         return {
             "ok": True,
@@ -238,7 +236,10 @@ class SystemOpsService:
             if not run_bg.exists():
                 return {"ok": False, "message": f"启动脚本不存在: {run_bg}"}
             rc, out, err_s = self._shell(f"bash {run_bg}", 10.0)
-            return {"ok": rc == 0, "action": "start", "stdout": out, "stderr": err_s, "message": "已执行 run_bg.sh" if rc == 0 else err_s}
+            if rc != 0:
+                return {"ok": False, "action": "start", "g1_ctrl_running": False, "stdout": out, "stderr": err_s, "message": err_s or "run_bg.sh 执行失败"}
+            alive, v_msg = verify_ctrl_startup(self._shell, self.cfg.deploy_root)
+            return {"ok": alive, "action": "start", "g1_ctrl_running": alive, "stdout": out, "stderr": err_s, "message": v_msg}
         if act == "stop":
             rc, out, err_s = self._shell("pkill -f g1_ctrl_vsis ; pkill -f lora_recv_group", 5.0)
             return {"ok": True, "action": "stop", "returncode": rc, "stdout": out, "stderr": err_s, "message": "已发送进程停止信号"}

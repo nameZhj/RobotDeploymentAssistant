@@ -23,7 +23,7 @@ from src.ui.home.home_theme import copy_text_to_clipboard
 from src.ui.home.wizard_step4_license import is_json_license_path
 
 _PROGRESS_RE = re.compile(r"\[PROGRESS\s+(\d+)%\]\s*(.*)", re.IGNORECASE)
-_EMPTY_HTML = "<div style='color:#94a3b8;padding:10px;'>导入 <code>license.json</code> 后显示授权与校验结果。</div>"
+_EMPTY_HTML = "<div style='color:#B2C4BC;padding:10px;'>导入 <code>license.json</code> 后显示授权与校验结果。</div>"
 
 
 def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[[], Any]] = None) -> QPushButton:
@@ -41,12 +41,12 @@ class _OpsLicenseDropZone(QFrame):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True); self.setCursor(Qt.CursorShape.PointingHandCursor); self.setMinimumHeight(96)
-        self.setStyleSheet("QFrame { border: 1.5px dashed #334155; border-radius: 8px; background: rgba(15,23,42,140); } QFrame:hover { border-color: #00f0ff; background: rgba(0,240,255,14); }")
+        self.setStyleSheet("QFrame { border: 1.5px dashed #3D514D; border-radius: 3px; background: rgba(29, 48, 46, 140); } QFrame:hover { border-color: #FFBE8C; background: rgba(255, 190, 140, 14); }")
         vl = QVBoxLayout(self); vl.setAlignment(Qt.AlignmentFlag.AlignCenter); vl.setSpacing(4)
         t = QLabel("点击选择或拖入 license.json", self); t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        t.setStyleSheet("border:none;background:transparent;color:#e2e8f0;font-size:13px;font-weight:600;")
+        t.setStyleSheet("border:none;background:transparent;color:#F2F3EA;font-size:13px;font-weight:600;")
         self.lbl_filename = QLabel("未选择文件", self); self.lbl_filename.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_filename.setStyleSheet("border:none;background:transparent;color:#94a3b8;font-size:11px;")
+        self.lbl_filename.setStyleSheet("border:none;background:transparent;color:#B2C4BC;font-size:11px;")
         vl.addWidget(t); vl.addWidget(self.lbl_filename)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -95,7 +95,7 @@ class OpsTabLicense(QWidget):
         h1.addWidget(_btn("重新读取", c1, slot=self.fetch_machine_id)); l1.addLayout(h1)
         self.lbl_machine_id = QLabel("未读取", c1); self.lbl_machine_id.setWordWrap(True)
         self.lbl_machine_id.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_machine_id.setStyleSheet("background: rgba(15,23,42,160); border: 1px solid #1e293b; border-radius: 6px; padding: 10px; color: #38bdf8; font-family: Consolas, monospace; font-size: 12px;")
+        self.lbl_machine_id.setStyleSheet("background: rgba(29, 48, 46, 160); border: 1px solid #293F3B; border-radius: 3px; padding: 10px; color: #FFD3B0; font-family: Consolas, monospace; font-size: 12px;")
         l1.addWidget(self.lbl_machine_id); l1.addStretch(1); top.addWidget(c1, 1)
 
         # Card 2: Dropzone & manual Deploy button
@@ -120,14 +120,14 @@ class OpsTabLicense(QWidget):
             self.result_view.setMinimumHeight(80); self.result_view.setMaximumHeight(120)
         else:
             self.result_view.setMinimumHeight(130)
-        self.result_view.setStyleSheet("background: rgba(15,23,42,150); border: 1px solid #1e293b; border-radius: 6px; color: #e2e8f0; padding: 6px;")
+        self.result_view.setStyleSheet("background: rgba(29, 48, 46, 150); border: 1px solid #293F3B; border-radius: 3px; color: #F2F3EA; padding: 6px;")
         self.result_view.setHtml(_EMPTY_HTML); l3.addWidget(self.result_view, 1)
 
         self.proc_box = QFrame(c3); self.proc_box.hide()
-        self.proc_box.setStyleSheet("background: rgba(14,165,233,22); border: 1px solid rgba(56,189,248,90); border-radius: 8px;")
+        self.proc_box.setStyleSheet("background: rgba(14,165,233,22); border: 1px solid rgba(255, 190, 140, 90); border-radius: 3px;")
         pl = QVBoxLayout(self.proc_box); pl.setContentsMargins(12, 8, 12, 8); pl.setSpacing(4)
-        self.lbl_proc_title = QLabel("正在启动机载服务...", self.proc_box); self.lbl_proc_title.setStyleSheet("color: #38bdf8; font-weight: 700; font-size: 12px;")
-        self.lbl_proc_desc = QLabel("正在启动运控服务，请稍候...", self.proc_box); self.lbl_proc_desc.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.lbl_proc_title = QLabel("正在启动机载服务...", self.proc_box); self.lbl_proc_title.setStyleSheet("color: #FFD3B0; font-weight: 700; font-size: 12px;")
+        self.lbl_proc_desc = QLabel("正在启动运控服务，请稍候...", self.proc_box); self.lbl_proc_desc.setStyleSheet("color: #B2C4BC; font-size: 11px;")
         br = QHBoxLayout(); self.badge_ctrl = QLabel("运控: 启动中", self.proc_box); self.badge_http = QLabel("HTTP: 检测中", self.proc_box)
         self._style_badge(self.badge_ctrl, False); self._style_badge(self.badge_http, False)
         br.addWidget(self.badge_ctrl); br.addWidget(self.badge_http); br.addStretch(1)
@@ -136,12 +136,12 @@ class OpsTabLicense(QWidget):
 
     @staticmethod
     def _title(text: str, parent: QWidget) -> QLabel:
-        lbl = QLabel(text, parent); lbl.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;"); return lbl
+        lbl = QLabel(text, parent); lbl.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;"); return lbl
 
     @staticmethod
     def _style_badge(badge: QLabel, on: bool) -> None:
-        bg, fg = ("rgba(16,185,129,40)", "#34d399") if on else ("rgba(100,116,139,35)", "#94a3b8")
-        badge.setStyleSheet(f"background:{bg};color:{fg};border-radius:9px;padding:2px 8px;font-size:11px;font-weight:600;")
+        bg, fg = ("rgba(143, 225, 190, 40)", "#8FE1BE") if on else ("rgba(100,116,139,35)", "#B2C4BC")
+        badge.setStyleSheet(f"background:{bg};color:{fg};border-radius: 3px;padding:2px 8px;font-size:11px;font-weight:600;")
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
@@ -157,7 +157,7 @@ class OpsTabLicense(QWidget):
 
     def fetch_machine_id(self) -> None:
         if self._is_lora_mode():
-            self.lbl_machine_id.setText("当前通过 LoRa 串口连接，仅支持「网络管理」配网；请接有线网线或先配置 Wi-Fi")
+            self.lbl_machine_id.setText("当前通过 LingBridge 连接，仅支持「网络管理」配网；请接有线网线或先配置 Wi-Fi")
             return
         self.lbl_machine_id.setText("正在读取硬件机器码...")
         tip, seq = self._target_ip(), self._target_seq
@@ -197,24 +197,24 @@ class OpsTabLicense(QWidget):
         if self._closing: return
         p = (res or {}).get("parsed") if isinstance(res, dict) else None
         if isinstance(res, dict) and res.get("success") and isinstance(p, dict):
-            dances = "".join(f"<span style='background:#1e293b;padding:2px 6px;border-radius:4px;margin:2px;'>{escape(str(d))}</span> " for d in (p.get("dances") or []))
+            dances = "".join(f"<span style='background:#293F3B;padding:2px 6px;border-radius: 3px;margin:2px;'>{escape(str(d))}</span> " for d in (p.get("dances") or []))
             dcnt = int(p.get("dance_count") or len(p.get("dances") or []))
             self.result_view.setHtml(
-                "<div style='background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.3);padding:10px;border-radius:6px;color:#38bdf8;font-weight:600;margin-bottom:8px;'>"
+                "<div style='background:rgba(255, 190, 140, 0.1);border:1px solid rgba(255, 190, 140, 0.3);padding:10px;border-radius: 3px;color:#FFD3B0;font-weight:600;margin-bottom:8px;'>"
                 "License 文件已加载，点击上方「部署 License」开始写入并校验。</div>"
                 f"<div style='font-size:13px;line-height:1.6;'><b>授权客户:</b> {escape(str(p.get('customer') or '商业客户'))} | <b>适用机型:</b> {escape(str(p.get('model') or 'G1'))}<br>"
-                f"<b>有效期至:</b> <span style='color:#00f0ff;font-weight:600;'>{escape(str(p.get('expire_date') or p.get('expires_at') or '永久授权'))}</span><br>"
+                f"<b>有效期至:</b> <span style='color:#FFBE8C;font-weight:600;'>{escape(str(p.get('expire_date') or p.get('expires_at') or '永久授权'))}</span><br>"
                 + (f"<b>包含舞蹈清单 ({dcnt} 支):</b><div style='margin-top:4px;'>{dances}</div>" if dcnt > 0 else "") + "</div>"
             )
         else:
-            self.result_view.setHtml(f"<div style='color:#38bdf8;padding:10px;'><b>{escape(fname)}</b> 已就绪，点击「部署 License」写入并校验。</div>")
+            self.result_view.setHtml(f"<div style='color:#FFD3B0;padding:10px;'><b>{escape(fname)}</b> 已就绪，点击「部署 License」写入并校验。</div>")
 
     def clear_result(self) -> None:
         self.proc_box.hide(); self.result_view.setHtml(_EMPTY_HTML)
 
     def deploy(self) -> None:
         if self._is_lora_mode():
-            self._toast("当前通过 LoRa 串口连接，仅支持「网络管理」配网，请接有线网线或先配置 Wi-Fi", "warning"); return
+            self._toast("当前通过 LingBridge 连接，仅支持「网络管理」配网，请接有线网线或先配置 Wi-Fi", "warning"); return
         if not self._license_content.strip(): self._toast("请先选择或拖入 license.json 文件", "warning"); return
         self.btn_deploy.setEnabled(False); self.btn_deploy.setText("正在部署 License...")
         self._toast("正在写入 License 并校验授权...", "info")
@@ -229,13 +229,13 @@ class OpsTabLicense(QWidget):
         snip = escape(str((res or {}).get("log_snippet") or ""))
         if ok:
             self._toast("License 部署成功，正在检查并启动机载服务...", "success"); self.licenseDeployed.emit()
-            self.result_view.setHtml(f"<div style='background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:8px;padding:12px;'><div style='color:#34d399;font-weight:700;'>授权与生效校验成功</div><div style='color:#a7f3d0;margin-top:4px;'>{msg}</div>" + (f"<pre style='color:#a7f3d0;'>{snip}</pre>" if snip else "") + "</div>")
+            self.result_view.setHtml(f"<div style='background:rgba(143, 225, 190, 0.1);border:1px solid rgba(143, 225, 190, 0.3);border-radius: 3px;padding:12px;'><div style='color:#8FE1BE;font-weight:700;'>授权与生效校验成功</div><div style='color:#8FE1BE;margin-top:4px;'>{msg}</div>" + (f"<pre style='color:#8FE1BE;'>{snip}</pre>" if snip else "") + "</div>")
             self.proc_box.show(); self.lbl_proc_title.setText("正在启动机载服务..."); self.lbl_proc_desc.setText("正在启动运控服务，请稍候...")
             tip = self._target_ip()
             run_in_background(lambda: start_robot_processes_op(self._emitter, robot_ip=tip), on_done=lambda r, s=seq: (self._on_proc_started(r) if s == self._target_seq else None), on_error=lambda _e, s=seq: (self._refresh_proc_badges(False) if s == self._target_seq else None))
         else:
             self._toast(f"机器端校验失败: {msg}", "error"); self.proc_box.hide()
-            self.result_view.setHtml(f"<div style='background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:8px;padding:12px;'><div style='color:#f87171;font-weight:700;'>校验失败: {msg}</div>" + (f"<pre style='color:#fca5a5;'>{snip}</pre>" if snip else "") + "</div>")
+            self.result_view.setHtml(f"<div style='background:rgba(255, 150, 143, 0.1);border:1px solid rgba(255, 150, 143, 0.3);border-radius: 3px;padding:12px;'><div style='color:#FF968F;font-weight:700;'>校验失败: {msg}</div>" + (f"<pre style='color:#FF968F;'>{snip}</pre>" if snip else "") + "</div>")
 
     def _on_proc_started(self, res: Any) -> None:
         if self._closing: return
@@ -246,7 +246,7 @@ class OpsTabLicense(QWidget):
         if self._closing or tid != self._active_task: return
         if m := _PROGRESS_RE.search(line or ""): self.lbl_proc_title.setText(f"启动进度 [{m.group(1)}%]: {m.group(2) or ''}")
         elif "[运控日志]" in line: self.lbl_proc_desc.setText(f"[运控] {line.replace('[运控日志]', '').strip()}")
-        elif "[LoRa日志]" in line: self.lbl_proc_desc.setText(f"[LoRa] {line.replace('[LoRa日志]', '').strip()}")
+        elif "[LingBridge日志]" in line: self.lbl_proc_desc.setText(f"[LingBridge] {line.replace('[LingBridge日志]', '').strip()}")
 
     def _on_proc_finished(self, tid: str, ok: bool, _msg: str) -> None:
         if self._closing or tid != self._active_task: return
@@ -264,8 +264,8 @@ class OpsTabLicense(QWidget):
             ctrl_on, http_on = bool(st.get("g1_ctrl_running")), bool(st.get("http_agent_running") or st.get("lora_recv_running"))
         self.badge_ctrl.setText("运控: 运行中" if ctrl_on else "运控: 未运行"); self._style_badge(self.badge_ctrl, ctrl_on)
         self.badge_http.setText("HTTP: 运行中" if http_on else "HTTP: 未运行"); self._style_badge(self.badge_http, http_on)
-        self.lbl_proc_title.setText("机载程序已启动就绪" if (ok and (st.get("all_running") or ctrl_on)) else "启动指令已完成")
-        self.lbl_proc_desc.setText("运控与通信服务运行正常。" if (ok and (st.get("all_running") or ctrl_on)) else "服务已在后台处理，可刷新查看最新状态。")
+        self.lbl_proc_title.setText("机载程序已启动就绪" if (ok and ctrl_on) else "核心运控未运行")
+        self.lbl_proc_desc.setText("运控与通信服务运行正常。" if (ok and ctrl_on) else "核心运控未存活或已退出，请前往「实时日志」检查 sec_run.log。")
 
     def on_activated(self) -> None: self.fetch_machine_id()
     def on_deactivated(self) -> None: pass

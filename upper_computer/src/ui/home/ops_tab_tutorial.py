@@ -40,10 +40,10 @@ class OpsTabTutorial(QWidget):
         # Left card: SVG remote diagram
         c_left = QFrame(self); c_left.setProperty("homeCard", True)
         ll = QVBoxLayout(c_left); ll.setContentsMargins(16, 12, 16, 12); ll.setSpacing(10)
-        tl = QLabel("物理遥控器按键图解", c_left); tl.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        tl = QLabel("物理遥控器按键图解", c_left); tl.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         ll.addWidget(tl)
 
-        svg_wrap = QFrame(c_left); svg_wrap.setStyleSheet("background: rgba(0,0,0,102); border: 1px solid #1e293b; border-radius: 8px;")
+        svg_wrap = QFrame(c_left); svg_wrap.setStyleSheet("background: rgba(0,0,0,102); border: 1px solid #293F3B; border-radius: 3px;")
         sl = QVBoxLayout(svg_wrap); sl.setContentsMargins(12, 12, 12, 12); sl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         svg_path = resolve_home_asset("remote_guide.svg")
         if QSvgWidget is not None and svg_path is not None and svg_path.is_file():
@@ -56,15 +56,15 @@ class OpsTabTutorial(QWidget):
         else:
             self.svg_widget = None
             fb = QLabel("未能加载遥控器矢量图解 (assets/remote_guide.svg)", svg_wrap)
-            fb.setStyleSheet("color: #94a3b8; font-size: 13px;"); sl.addWidget(fb)
+            fb.setStyleSheet("color: #B2C4BC; font-size: 13px;"); sl.addWidget(fb)
         ll.addWidget(svg_wrap, 1)
 
         # Right card: Sequence + command table
         c_right = QFrame(self); c_right.setProperty("homeCard", True)
         rl = QVBoxLayout(c_right); rl.setContentsMargins(16, 12, 16, 12); rl.setSpacing(10)
-        tr = QLabel("操作顺序与 Wi-Fi HTTP 指令表", c_right); tr.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
-        seq = QLabel("<b>标准控制顺序：</b> 站立 (STAND) -&gt; 步态 (GAIT) -&gt; 移动 / 舞蹈 -&gt; 停止 (STOP)（日常控制走 Wi-Fi 局域网 HTTP :8090，无需 SSH 或 LoRa）", c_right)
-        seq.setWordWrap(True); seq.setStyleSheet("font-size: 12px; color: #93c5fd;")
+        tr = QLabel("操作顺序与 Wi-Fi HTTP 指令表", c_right); tr.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
+        seq = QLabel("<b>标准控制顺序：</b> 站立 (STAND) -&gt; 步态 (GAIT) -&gt; 移动 / 舞蹈 -&gt; 停止 (STOP)（日常控制走 Wi-Fi 局域网 HTTP :8090，无需 SSH 或 LingBridge）", c_right)
+        seq.setWordWrap(True); seq.setStyleSheet("font-size: 12px; color: #F3DCB2;")
         rl.addWidget(tr); rl.addWidget(seq)
 
         tbl = QTableWidget(len(_CMD_ROWS), 3, c_right)
@@ -76,9 +76,9 @@ class OpsTabTutorial(QWidget):
         tbl.setTextElideMode(Qt.TextElideMode.ElideNone)
         tbl.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         tbl.setStyleSheet(
-            "QTableWidget { background: rgba(15,23,42,140); border: 1px solid #1e293b; border-radius: 6px; gridline-color: #1e293b; color: #e2e8f0; }"
+            "QTableWidget { background: rgba(29, 48, 46, 140); border: 1px solid #293F3B; border-radius: 3px; gridline-color: #293F3B; color: #F2F3EA; }"
             "QTableWidget::item { padding: 6px 8px; }"
-            "QHeaderView::section { background: #1e293b; color: #94a3b8; border: none; padding: 6px; font-weight: 700; }"
+            "QHeaderView::section { background: #293F3B; color: #B2C4BC; border: none; padding: 6px; font-weight: 700; }"
         )
         vh = tbl.verticalHeader()
         vh.setVisible(False)

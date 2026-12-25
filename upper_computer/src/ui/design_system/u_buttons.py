@@ -12,8 +12,9 @@ from src.ui.design_system import tokens as _t
 
 from src.ui.design_system.svg_icons import render_svg_icon
 from src.ui.design_system.tokens import (
-    C_ACCENT, C_ACCENT_DIM, C_CONTROL, C_CONTROL_HOVER, C_DANGER, C_DANGER_DIM,
-    C_OK, C_OK_DIM, C_TEXT_1, C_TEXT_2, C_WARN, C_WARN_DIM, H_BTN, H_BTN_SM, H_BTN_XS, LINE, R_BTN,
+    C_ACCENT, C_ACCENT_BORDER, C_ACCENT_DIM, C_CONTROL, C_CONTROL_HOVER, C_DANGER, C_DANGER_DIM,
+    C_DEV_CMD, C_OK, C_OK_DIM, C_ON_ACCENT, C_SHEET_EMPHASIS, C_SHEET_TEXT, C_SHEET_TEXT_2,
+    C_TEXT_1, C_TEXT_2, C_TOOL_ACTIVE, C_WARN, C_WARN_DIM, H_BTN, H_BTN_SM, H_BTN_XS, LINE, R_BTN,
 )
 
 _SIZE_HEIGHTS = {"md": H_BTN, "sm": H_BTN_SM, "xs": H_BTN_XS}
@@ -30,17 +31,17 @@ class UButton(QPushButton):
         icon_name: Optional[str] = None,
         tooltip: str = "",
         parent: Optional[QWidget] = None,
+        paper: bool = False,
     ) -> None:
         super().__init__(text, parent)
+        self._icon_name = icon_name
+        self._paper = bool(paper)
         self.setProperty("uBtn", True)
         self.setProperty("variant", variant)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         height = _SIZE_HEIGHTS.get(size, H_BTN_SM)
         self.setFixedHeight(height)
-        if icon_name:
-            icon_color = "#ffffff" if variant == "primary" else (C_DANGER if variant == "danger" else C_TEXT_1)
-            self.setIcon(render_svg_icon(icon_name, color=icon_color, size=14))
-            self.setIconSize(QSize(14, 14))
+        self._apply_icon_for_variant(variant)
         self.setToolTip(tooltip or text)
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         # Account for QSS horizontal padding (20px) + icon (18px) so buttons never overlap or clip
@@ -48,8 +49,21 @@ class UButton(QPushButton):
         icon_w = 20 if icon_name else 0
         self.setMinimumWidth(max(height, self.sizeHint().width() + 8, text_w + icon_w + 24))
 
+    def _apply_icon_for_variant(self, variant: str) -> None:
+        if not self._icon_name: return
+        icon_color = (
+            C_ON_ACCENT if variant == "primary"
+            else (("#9A2B26" if self._paper else C_DANGER) if variant == "danger"
+            else ((C_SHEET_EMPHASIS if self._paper else C_DEV_CMD) if variant == "device"
+            else ((C_SHEET_TEXT_2 if variant == "ghost" else C_SHEET_TEXT) if self._paper
+            else (C_TEXT_2 if variant == "ghost" else C_TEXT_1))))
+        )
+        self.setIcon(render_svg_icon(self._icon_name, color=icon_color, size=14))
+        self.setIconSize(QSize(14, 14))
+
     def set_variant(self, variant: str) -> None:
         self.setProperty("variant", variant)
+        self._apply_icon_for_variant(variant)
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -132,13 +146,13 @@ class USegmented(QWidget):
         for b in self._buttons:
             if b.text() == self._current:
                 b.setStyleSheet(
-                    f"QPushButton {{ background: {C_ACCENT}; color: #ffffff; border: none; "
-                    f"border-radius: 4px; padding: 0 10px; font-size: 12px; font-weight: 600; }}"
+                    f"QPushButton {{ background: {C_TOOL_ACTIVE}; color: {C_TEXT_1}; border: none; "
+                    f"border-bottom: 2px solid {C_ACCENT}; border-radius: 2px; padding: 0 10px; font-size: 12px; font-weight: 600; }}"
                 )
             else:
                 b.setStyleSheet(
                     f"QPushButton {{ background: transparent; color: {C_TEXT_2}; border: none; "
-                    f"border-radius: 4px; padding: 0 10px; font-size: 12px; }} "
+                    f"border-radius: 2px; padding: 0 10px; font-size: 12px; }} "
                     f"QPushButton:hover {{ color: {C_TEXT_1}; background: {C_CONTROL_HOVER}; }}"
                 )
 
@@ -148,10 +162,10 @@ class UBadge(QLabel):
 
     _STYLES = {
         "neutral": (C_CONTROL, C_TEXT_2, LINE),
-        "accent": (C_ACCENT_DIM, C_ACCENT, "rgba(46, 123, 247, 0.45)"),
-        "ok": (C_OK_DIM, C_OK, "rgba(43, 182, 115, 0.45)"),
-        "warn": (C_WARN_DIM, C_WARN, "rgba(240, 162, 40, 0.45)"),
-        "danger": (C_DANGER_DIM, C_DANGER, "rgba(238, 77, 90, 0.45)"),
+        "accent": (C_ACCENT_DIM, C_ACCENT, C_ACCENT_BORDER),
+        "ok": (C_OK_DIM, C_OK, "rgba(143, 225, 190, 0.45)"),
+        "warn": (C_WARN_DIM, C_WARN, "rgba(240, 184, 90, 0.45)"),
+        "danger": (C_DANGER_DIM, C_DANGER, "rgba(255, 150, 143, 0.48)"),
     }
 
     def __init__(self, text: str = "", tone: str = "neutral", parent: Optional[QWidget] = None) -> None:
@@ -161,10 +175,7 @@ class UBadge(QLabel):
 
     def set_tone(self, tone: str) -> None:
         bg, fg, bd = self._STYLES.get(tone, self._STYLES["neutral"])
-        self.setStyleSheet(
-            f"QLabel {{ background: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 4px; padding: 1px 7px; font-size: 11px; font-weight: 600; }}"
-        )
+        self.setStyleSheet(f"QLabel {{ background: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 600; }}")
 
 
 class _HelpPopupCard(QFrame):
@@ -176,7 +187,7 @@ class _HelpPopupCard(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFixedWidth(320)
-        self.setStyleSheet(f"_HelpPopupCard {{ background: {_t.C_FLOAT_2}; border: 1px solid {_t.C_FLOAT_EDGE}; border-radius: 6px; }}")
+        self.setStyleSheet(f"_HelpPopupCard {{ background: {_t.C_FLOAT_2}; border: 1px solid {_t.C_FLOAT_EDGE}; border-radius: 3px; }}")
         lay = QVBoxLayout(self); lay.setContentsMargins(10, 8, 10, 8); lay.setSpacing(4)
         self._title_lbl = QLabel(self); self._title_lbl.setWordWrap(True)
         self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)

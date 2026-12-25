@@ -16,10 +16,10 @@ from src.ui.common.async_task import run_in_background
 from src.ui.home.home_theme import copy_text_to_clipboard
 
 _STATUS_MAP = {
-    "ok": ("[正常]", "#34d399"),
-    "error": ("[异常]", "#f87171"),
-    "warning": ("[警告]", "#fbbf24"),
-    "info": ("[可选]", "#94a3b8"),
+    "ok": ("[正常]", "#8FE1BE"),
+    "error": ("[异常]", "#FF968F"),
+    "warning": ("[警告]", "#F0B85A"),
+    "info": ("[可选]", "#B2C4BC"),
 }
 
 
@@ -51,7 +51,7 @@ class OpsTabPrecheck(QWidget):
         vl = QVBoxLayout(card); vl.setContentsMargins(16, 12, 16, 12); vl.setSpacing(10)
 
         hdr = QHBoxLayout()
-        title = QLabel("运行环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        title = QLabel("运行环境预检", card); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         self.btn_refresh = _btn("刷新预检", card, slot=self.run_precheck)
         hdr.addWidget(title); hdr.addStretch(1); hdr.addWidget(self.btn_refresh)
         vl.addLayout(hdr)
@@ -65,7 +65,7 @@ class OpsTabPrecheck(QWidget):
         self._grid_host.setStyleSheet("background: transparent;")
         self._grid = QGridLayout(self._grid_host); self._grid.setContentsMargins(0, 0, 0, 0); self._grid.setSpacing(10)
         hint = QLabel("点击「刷新预检」开始检测", self._grid_host); hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
+        hint.setStyleSheet("color: #B2C4BC; font-size: 13px; padding: 20px;")
         self._grid.addWidget(hint, 0, 0, 1, 2)
         if embedded:
             vl.addWidget(self._grid_host)
@@ -85,19 +85,19 @@ class OpsTabPrecheck(QWidget):
     def reset_for_target_change(self) -> None:
         self._target_seq += 1; _clear_grid(self._grid)
         lbl = QLabel("已切换单机目标，点击「刷新预检」或等待加载...", self._grid_host)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #9ca3af; font-size: 13px; padding: 20px;")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #B2C4BC; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
 
     def run_precheck(self) -> None:
         self._target_seq += 1; seq = self._target_seq
         if self._is_lora_mode():
             _clear_grid(self._grid)
-            lbl = QLabel("当前通过 LoRa 串口连接，仅支持「网络管理」配网；请接入有线网线或先配置 Wi-Fi 后再做环境预检。", self._grid_host)
-            lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #fbbf24; font-size: 13px; padding: 20px;")
+            lbl = QLabel("当前通过 LingBridge 连接，仅支持「网络管理」配网；请接入有线网线或先配置 Wi-Fi 后再做环境预检。", self._grid_host)
+            lbl.setWordWrap(True); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #F0B85A; font-size: 13px; padding: 20px;")
             self._grid.addWidget(lbl, 0, 0, 1, 2); return
         _clear_grid(self._grid)
         lbl = QLabel("正在执行环境预检，请稍候...", self._grid_host)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #00f0ff; font-size: 13px; padding: 20px;")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet("color: #FFBE8C; font-size: 13px; padding: 20px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
         tip = self._target_ip()
         run_in_background(lambda: run_precheck_op(robot_ip=tip), busy_widgets=[self.btn_refresh], on_done=lambda r, s=seq: self.render_precheck_result(r, s), on_error=lambda e, s=seq: self._show_error(f"预检异常: {e}", s))
@@ -105,7 +105,7 @@ class OpsTabPrecheck(QWidget):
     def _show_error(self, msg: str, seq: int = 0) -> None:
         if self._closing or (seq and seq != self._target_seq): return
         _clear_grid(self._grid)
-        lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #f87171; padding: 18px;")
+        lbl = QLabel(msg, self._grid_host); lbl.setWordWrap(True); lbl.setStyleSheet("color: #FF968F; padding: 18px;")
         self._grid.addWidget(lbl, 0, 0, 1, 2)
 
     def render_precheck_result(self, res: Any, seq: int = 0) -> None:
@@ -118,7 +118,7 @@ class OpsTabPrecheck(QWidget):
         _clear_grid(self._grid)
         valid_items = [(k, v) for k, v in items.items() if isinstance(v, dict)]
         if not valid_items:
-            empty = QLabel("没有预检数据", self._grid_host); empty.setStyleSheet("color: #9ca3af; padding: 20px;")
+            empty = QLabel("没有预检数据", self._grid_host); empty.setStyleSheet("color: #B2C4BC; padding: 20px;")
             self._grid.addWidget(empty, 0, 0, 1, 2); return
         for idx, (key, item) in enumerate(valid_items):
             self._grid.addWidget(self._build_item_card(key, item), idx // 2, idx % 2)
@@ -128,13 +128,13 @@ class OpsTabPrecheck(QWidget):
 
     def _build_item_card(self, key: str, item: Dict[str, Any]) -> QFrame:
         box = QFrame(self._grid_host)
-        box.setStyleSheet("QFrame { background: rgba(15,23,42,166); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }")
+        box.setStyleSheet("QFrame { background: rgba(29, 48, 46, 166); border: 1px solid rgba(255,255,255,20); border-radius: 3px; }")
         bl = QVBoxLayout(box); bl.setContentsMargins(12, 10, 12, 10); bl.setSpacing(4)
         top = QHBoxLayout(); top.setSpacing(6)
         s_txt, s_fg = _STATUS_MAP.get(str(item.get("status") or ""), _STATUS_MAP["ok"])
         slbl = QLabel(s_txt, box); slbl.setStyleSheet(f"color:{s_fg};font-size:11px;font-weight:700;background:transparent;border:none;")
         name = str(item.get("name") or key)
-        nlbl = QLabel(name, box); nlbl.setStyleSheet("font-size:13px;font-weight:700;color:#f8fafc;background:transparent;border:none;")
+        nlbl = QLabel(name, box); nlbl.setStyleSheet("font-size:13px;font-weight:700;color:#F2F3EA;background:transparent;border:none;")
         copy_txt = f"【{name}】状态: {item.get('status')}\n指标/版本: {item.get('version')}\n说明: {item.get('msg')}"
         b_cp = _btn("复制", box, slot=lambda _c=False, t=copy_txt: copy_text_to_clipboard(t, self._toast_mgr, "指标信息已复制"))
         b_cp.setStyleSheet("padding: 1px 6px; font-size: 11px;")
@@ -146,10 +146,10 @@ class OpsTabPrecheck(QWidget):
 
         ver = QLabel(str(item.get("version") or "已就绪"), box); ver.setToolTip(str(item.get("version") or ""))
         ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        ver.setStyleSheet("color: #00f0ff; font-family: Consolas, monospace; font-size: 12px; background: transparent; border: none;")
+        ver.setStyleSheet("color: #FFBE8C; font-family: Consolas, monospace; font-size: 12px; background: transparent; border: none;")
         msg = QLabel(str(item.get("msg") or ""), box); msg.setWordWrap(True); msg.setToolTip(str(item.get("msg") or ""))
         msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); msg.setMaximumHeight(38)
-        msg.setStyleSheet("color: #9ca3af; font-size: 11px; background: transparent; border: none;")
+        msg.setStyleSheet("color: #B2C4BC; font-size: 11px; background: transparent; border: none;")
         bl.addWidget(ver); bl.addWidget(msg)
         return box
 

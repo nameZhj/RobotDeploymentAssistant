@@ -29,7 +29,7 @@ def _btn(text: str, parent: QWidget, variant: str = "", slot: Optional[Callable[
 
 def _pill(text: str, bg: str, fg: str, border: str, parent: QWidget) -> QLabel:
     lbl = QLabel(text, parent)
-    lbl.setStyleSheet(f"background: {bg}; color: {fg}; border: 1px solid {border}; border-radius: 9px; padding: 1px 7px; font-size: 11px; font-weight: 600;")
+    lbl.setStyleSheet(f"background: {bg}; color: {fg}; border: 1px solid {border}; border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 600;")
     return lbl
 
 
@@ -56,9 +56,9 @@ class OpsTabRobots(QWidget):
         card = QFrame(self); card.setProperty("homeCard", True)
         vl = QVBoxLayout(card); vl.setContentsMargins(16, 12, 16, 12); vl.setSpacing(8)
         hdr = QHBoxLayout()
-        t = QLabel("添加 / 替换机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("添加 / 替换机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         self.mode_badge = QLabel("自动识别 ID", card)
-        self.mode_badge.setStyleSheet("background: rgba(56,189,248,30); color: #38bdf8; border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;")
+        self.mode_badge.setStyleSheet("background: rgba(255, 190, 140, 30); color: #FFD3B0; border-radius: 3px; padding: 2px 9px; font-size: 11px; font-weight: 600;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(self.mode_badge); vl.addLayout(hdr)
 
         form = QHBoxLayout(); form.setSpacing(10)
@@ -77,7 +77,7 @@ class OpsTabRobots(QWidget):
         self.btn_save = _btn("添加机器人", card, "primary", self.submit_form)
         for col_lbl, w, st in (("IP 地址", self.ip_input, 2), ("端口", self.port_spin, 0)):
             c = QVBoxLayout(); c.setSpacing(3)
-            lb = QLabel(col_lbl, card); lb.setStyleSheet("color: #9ca3af; font-size: 11px;")
+            lb = QLabel(col_lbl, card); lb.setStyleSheet("color: #B2C4BC; font-size: 11px;")
             c.addWidget(lb); c.addWidget(w); form.addLayout(c, st)
         btn_col = QVBoxLayout(); btn_col.setSpacing(3); btn_col.addWidget(QLabel(" ", card))
         btn_col.addWidget(self.btn_save); form.addLayout(btn_col); vl.addLayout(form)
@@ -90,9 +90,9 @@ class OpsTabRobots(QWidget):
         card = QFrame(self); card.setProperty("homeCard", True)
         vl = QVBoxLayout(card); vl.setContentsMargins(16, 12, 16, 12); vl.setSpacing(8)
         hdr = QHBoxLayout()
-        t = QLabel("已配置机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("已配置机器人", card); t.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         self.count_badge = QLabel("0 台", card)
-        self.count_badge.setStyleSheet("background: rgba(148,163,184,30); color: #cbd5e1; border-radius: 10px; padding: 2px 8px; font-size: 11px;")
+        self.count_badge.setStyleSheet("background: rgba(148,163,184,30); color: #B2C4BC; border-radius: 3px; padding: 2px 8px; font-size: 11px;")
         self.btn_scan = _btn("扫描局域网", card, slot=self.scan_lan)
         self.btn_refresh = _btn("刷新状态", card, slot=self.refresh_status)
         hdr.addWidget(t); hdr.addWidget(self.count_badge); hdr.addStretch(1)
@@ -105,7 +105,7 @@ class OpsTabRobots(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.verticalHeader().setVisible(False)
-        self.table.setStyleSheet("QTableWidget { background: rgba(15,23,42,140); border: 1px solid #1e293b; border-radius: 6px; gridline-color: #1e293b; color: #e2e8f0; } QHeaderView::section { background: #1e293b; color: #94a3b8; border: none; padding: 6px; font-weight: 700; }")
+        self.table.setStyleSheet("QTableWidget { background: rgba(29, 48, 46, 140); border: 1px solid #293F3B; border-radius: 3px; gridline-color: #293F3B; color: #F2F3EA; } QHeaderView::section { background: #293F3B; color: #B2C4BC; border: none; padding: 6px; font-weight: 700; }")
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -129,7 +129,7 @@ class OpsTabRobots(QWidget):
             self.err_lbl.clear(); self.err_lbl.hide()
 
     def _set_status(self, msg: str, is_error: bool = False) -> None:
-        self.err_lbl.setStyleSheet(f"color: {'#f87171' if is_error else '#38bdf8'}; font-size: 11px;")
+        self.err_lbl.setStyleSheet(f"color: {'#FF968F' if is_error else '#FFD3B0'}; font-size: 11px;")
         self.err_lbl.setText(msg); self.err_lbl.setVisible(bool(msg))
 
     def _set_busy(self, busy: bool) -> None:
@@ -221,22 +221,22 @@ class OpsTabRobots(QWidget):
     def _status_widget(self, h: Optional[Dict[str, Any]]) -> QWidget:
         box = QWidget(self.table); hl = QHBoxLayout(box); hl.setContentsMargins(4, 2, 4, 2); hl.setSpacing(4)
         if not h:
-            hl.addWidget(_pill("检测中", "rgba(148,163,184,30)", "#94a3b8", "rgba(148,163,184,80)", box))
+            hl.addWidget(_pill("检测中", "rgba(148,163,184,30)", "#B2C4BC", "rgba(148,163,184,80)", box))
         elif not h.get("online"):
-            hl.addWidget(_pill("未连接", "rgba(239,68,68,38)", "#f87171", "rgba(239,68,68,120)", box))
+            hl.addWidget(_pill("未连接", "rgba(255, 150, 143, 38)", "#FF968F", "rgba(255, 150, 143, 120)", box))
         else:
-            hl.addWidget(_pill(f"已连接 · {h.get('latency_ms', 0)}ms", "rgba(16,185,129,38)", "#34d399", "rgba(16,185,129,120)", box))
+            hl.addWidget(_pill(f"已连接 · {h.get('latency_ms', 0)}ms", "rgba(143, 225, 190, 38)", "#8FE1BE", "rgba(143, 225, 190, 120)", box))
             if ms := h.get("motion_state"):
                 ok_s = ms in ("GAIT", "STAND")
-                hl.addWidget(_pill(str(ms), "rgba(16,185,129,30)" if ok_s else "rgba(245,158,11,30)", "#34d399" if ok_s else "#fbbf24", "#334155", box))
-            if ad := h.get("active_dance"): hl.addWidget(_pill(str(ad), "rgba(16,185,129,30)", "#34d399", "#334155", box))
+                hl.addWidget(_pill(str(ms), "rgba(143, 225, 190, 30)" if ok_s else "rgba(240, 184, 90, 30)", "#8FE1BE" if ok_s else "#F0B85A", "#3D514D", box))
+            if ad := h.get("active_dance"): hl.addWidget(_pill(str(ad), "rgba(143, 225, 190, 30)", "#8FE1BE", "#3D514D", box))
             if h.get("motion_udp_enabled"):
                 reach = bool((h.get("motion_udp") or {}).get("reachable"))
-                hl.addWidget(_pill("UDP 正常" if reach else "UDP 异常", "rgba(16,185,129,30)" if reach else "rgba(245,158,11,30)", "#34d399" if reach else "#fbbf24", "#334155", box))
-            if nav := h.get("nav_input"): hl.addWidget(_pill(str(nav), "rgba(56,189,248,25)", "#38bdf8", "#334155", box))
+                hl.addWidget(_pill("UDP 正常" if reach else "UDP 异常", "rgba(143, 225, 190, 30)" if reach else "rgba(240, 184, 90, 30)", "#8FE1BE" if reach else "#F0B85A", "#3D514D", box))
+            if nav := h.get("nav_input"): hl.addWidget(_pill(str(nav), "rgba(255, 190, 140, 25)", "#FFD3B0", "#3D514D", box))
             for f in (h.get("active_faults") or [])[:2]:
                 fatal = f.get("level") in ("ERROR", "FATAL")
-                hl.addWidget(_pill(str(f.get("code") or f.get("level") or "FAULT"), "rgba(239,68,68,38)" if fatal else "rgba(245,158,11,30)", "#f87171" if fatal else "#fbbf24", "#7f1d1d", box))
+                hl.addWidget(_pill(str(f.get("code") or f.get("level") or "FAULT"), "rgba(255, 150, 143, 38)" if fatal else "rgba(240, 184, 90, 30)", "#FF968F" if fatal else "#F0B85A", "#7f1d1d", box))
         hl.addStretch(1); return box
 
     def _safe_render(self) -> None:

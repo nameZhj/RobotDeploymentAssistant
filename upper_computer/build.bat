@@ -49,7 +49,7 @@ exit /b 1
 
 :show_help
 echo ========================================================
-echo   ChoreoNexus - 上位机打包与 GitHub Releases 发布脚本
+echo   LingCrew 灵伍 - 上位机打包与 GitHub Releases 发布脚本
 echo ========================================================
 echo 用法:
 echo   build.bat                     完整打包 + 生成安装向导 + 交互确认是否发布到 GitHub
@@ -63,7 +63,7 @@ exit /b 0
 
 :args_done
 echo ========================================================
-echo   ChoreoNexus - 机器人集群编排与部署助手打包发布工具
+echo   LingCrew 灵伍 - 上位机打包发布工具
 echo ========================================================
 echo.
 
@@ -73,7 +73,7 @@ if "%MODE_INSTALLER_ONLY%"=="1" goto :build_installer
 echo [步骤 1/3] 正在使用 PyInstaller 打包上位机程序...
 python -m PyInstaller --noconfirm --clean --windowed ^
     --name ChoreoNexus ^
-    --icon app_icon.ico ^
+    --icon assets\brand\LingCrew.ico ^
     --exclude-module PyQt5 ^
     --exclude-module PyQt6 ^
     --exclude-module PySide2 ^
@@ -88,6 +88,13 @@ python -m PyInstaller --noconfirm --clean --windowed ^
     --add-data "preview;preview" ^
     --add-data "assets;assets" ^
     --add-data "backend/models;backend/models" ^
+    --add-data "../lower_computer/src;lower_computer/src" ^
+    --add-data "../lower_computer/main.py;lower_computer" ^
+    --add-data "../lower_computer/host_wifi_bridge.py;lower_computer" ^
+    --add-data "../lower_computer/start_in_container.sh;lower_computer" ^
+    --add-data "../lower_computer/ensure_container_autostart.sh;lower_computer" ^
+    --add-data "../scripts/deploy_lower_computer.py;scripts" ^
+    --add-data "../scripts/robot_auto_deploy.sh;scripts" ^
     main.py
 if errorlevel 1 (
     echo.

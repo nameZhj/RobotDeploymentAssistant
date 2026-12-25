@@ -47,7 +47,7 @@ class OpsTargetBar(QWidget):
 
         lbl = QLabel(label_text, self)
         lbl.setToolTip("每次仅面向单台机器人操作，与主页/舞台编导多选状态完全隔离")
-        lbl.setStyleSheet("color: #94a3b8; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        lbl.setStyleSheet("color: #B2C4BC; font-size: 12px; font-weight: 600; border: none; background: transparent;")
         lay.addWidget(lbl)
 
         self.target_combo = QComboBox(self)
@@ -78,8 +78,8 @@ class OpsTargetBar(QWidget):
         self.btn_switch_wired.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_switch_wired.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_switch_wired.setStyleSheet(
-            "QPushButton { background: rgba(245,158,11,38); color: #fbbf24; border: 1px solid rgba(245,158,11,120); "
-            "border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 700; }"
+            "QPushButton { background: rgba(240, 184, 90, 38); color: #F0B85A; border: 1px solid rgba(240, 184, 90, 120); "
+            "border-radius: 3px; padding: 3px 8px; font-size: 11px; font-weight: 700; }"
         )
         self.btn_switch_wired.hide()
         self.btn_switch_wired.clicked.connect(self._on_switch_wired_clicked)
@@ -89,17 +89,17 @@ class OpsTargetBar(QWidget):
 
     def _set_badge(self, state: str, text: str) -> None:
         styles = {
-            "online": ("rgba(16,185,129,38)", "#34d399", "rgba(16,185,129,115)"),
-            "lora": ("rgba(245,158,11,38)", "#fbbf24", "rgba(245,158,11,125)"),
-            "offline": ("rgba(239,68,68,38)", "#f87171", "rgba(239,68,68,115)"),
-            "checking": ("rgba(245,158,11,34)", "#fbbf24", "rgba(245,158,11,115)"),
-            "idle": ("rgba(148,163,184,30)", "#94a3b8", "rgba(148,163,184,70)"),
+            "online": ("rgba(143, 225, 190, 38)", "#8FE1BE", "rgba(143, 225, 190, 115)"),
+            "lora": ("rgba(240, 184, 90, 38)", "#F0B85A", "rgba(240, 184, 90, 125)"),
+            "offline": ("rgba(255, 150, 143, 38)", "#FF968F", "rgba(255, 150, 143, 115)"),
+            "checking": ("rgba(240, 184, 90, 34)", "#F0B85A", "rgba(240, 184, 90, 115)"),
+            "idle": ("rgba(148,163,184,30)", "#B2C4BC", "rgba(148,163,184,70)"),
         }
         bg, fg, bd = styles.get(state, styles["idle"])
         self.status_badge.setText(text)
         self.status_badge.setStyleSheet(
             f"background: {bg}; color: {fg}; border: 1px solid {bd}; "
-            "border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+            "border-radius: 3px; padding: 3px 9px; font-size: 11px; font-weight: 600;"
         )
 
     def _selection_meta(self) -> Dict[str, Any]:

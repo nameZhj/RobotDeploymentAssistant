@@ -19,6 +19,7 @@ from src.core.event_bus import StudioEvent
 from src.domain.trajectory_entities import TrajectoryEntity, TrajectoryGroupEntity
 from src.services.studio_state_service import StudioStateService
 from src.ui.choreography.track_lib_row import TrajectoryRowWidget
+from src.ui.design_system.tokens import C_SHEET, C_SHEET_TEXT_2
 from src.ui.design_system.u_buttons import UIconButton
 from src.ui.design_system.u_dialog import show_confirm_dialog, show_text_input_dialog
 from src.ui.design_system.u_panels import UCollapsibleGroup, UEmpty, UPanel
@@ -32,17 +33,17 @@ class TrackLibPanel(UPanel):
     trajectorySelected = Signal(object)
 
     def __init__(self, state: StudioStateService, parent=None) -> None:
-        super().__init__(title="轨迹库", header_widgets=[], parent=parent)
+        super().__init__(title="轨迹库", header_widgets=[], parent=parent, paper=True)
         self.state = state
         self._selected_traj_id: Optional[int] = None
         self._row_widgets: Dict[int, TrajectoryRowWidget] = {}
-        self.body_layout.setContentsMargins(6, 6, 6, 6)
+        self.body_layout.setContentsMargins(0, 4, 0, 4)
 
-        add_b = UIconButton("plus", tooltip="新建 2D 轨迹", size=24, parent=self)
+        add_b = UIconButton("plus", tooltip="新建 2D 轨迹", size=24, color=C_SHEET_TEXT_2, parent=self)
         add_b.clicked.connect(self.open_new_trajectory)
-        grp_b = UIconButton("folder", tooltip="新建轨迹分组", size=24, parent=self)
+        grp_b = UIconButton("folder", tooltip="新建轨迹分组", size=24, color=C_SHEET_TEXT_2, parent=self)
         grp_b.clicked.connect(self._create_group)
-        imp_b = UIconButton("upload", tooltip="导入 JSON 工程", size=24, parent=self)
+        imp_b = UIconButton("upload", tooltip="导入 JSON 工程", size=24, color=C_SHEET_TEXT_2, parent=self)
         imp_b.clicked.connect(self._import_json)
 
         hdr = self.header_bar.layout()
@@ -54,9 +55,10 @@ class TrackLibPanel(UPanel):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.container = QWidget(self.scroll)
+        self.container.setStyleSheet(f"background: {C_SHEET}; border: none;")
         self.list_layout = QVBoxLayout(self.container)
-        self.list_layout.setContentsMargins(0, 0, 0, 0)
-        self.list_layout.setSpacing(6)
+        self.list_layout.setContentsMargins(4, 0, 4, 0)
+        self.list_layout.setSpacing(2)
         self.scroll.setWidget(self.container)
         self.body_layout.addWidget(self.scroll, 1)
 
@@ -90,6 +92,7 @@ class TrackLibPanel(UPanel):
                 item_count=len(items),
                 expanded=True,
                 parent=self.container,
+                paper=True,
             )
             card.renameClicked.connect(self._rename_group)
             card.deleteClicked.connect(self._delete_group)

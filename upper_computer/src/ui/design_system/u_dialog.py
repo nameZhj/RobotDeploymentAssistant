@@ -29,17 +29,17 @@ from src.ui.design_system.tokens import (
 )
 from src.ui.design_system.u_buttons import UButton, UHelpIcon, UIconButton
 from src.ui.design_system.u_message_dialog import (
-    UMessageDialog,
-    show_alert_dialog,
-    show_choice_dialog,
-    show_confirm_dialog,
-    show_item_select_dialog,
-    show_text_input_dialog,
+    UMessageDialog as UMessageDialog,
+    show_alert_dialog as show_alert_dialog,
+    show_choice_dialog as show_choice_dialog,
+    show_confirm_dialog as show_confirm_dialog,
+    show_item_select_dialog as show_item_select_dialog,
+    show_text_input_dialog as show_text_input_dialog,
 )
 
 
 class UDialog(QDialog):
-    """Consistent floating modal dialog with #0e0f12 surface and [Cancel / Confirm] footer."""
+    """Consistent floating modal dialog with deep ink-green surface and [Cancel / Confirm] footer."""
 
     def __init__(
         self,
@@ -64,8 +64,9 @@ class UDialog(QDialog):
         root.setSpacing(0)
 
         head = QFrame(self)
+        head.setObjectName("uDialogHeader")
         head.setFixedHeight(40)
-        head.setStyleSheet(f"background: {C_CARD}; border-bottom: 1px solid {LINE};")
+        head.setStyleSheet(f"QFrame#uDialogHeader {{ background: {C_CARD}; border-bottom: 1px solid {LINE}; }}")
         hl = QHBoxLayout(head)
         hl.setContentsMargins(14, 0, 12, 0)
         self.header_title = QLabel(title, head)
@@ -86,8 +87,9 @@ class UDialog(QDialog):
         self.confirm_btn: Optional[UButton] = None
         if show_footer:
             foot = QFrame(self)
+            foot.setObjectName("uDialogFooter")
             foot.setFixedHeight(50)
-            foot.setStyleSheet(f"background: {C_PANEL}; border-top: 1px solid {LINE};")
+            foot.setStyleSheet(f"QFrame#uDialogFooter {{ background: {C_PANEL}; border-top: 1px solid {LINE}; }}")
             fl = QHBoxLayout(foot)
             fl.setContentsMargins(14, 0, 14, 0)
             fl.setSpacing(8)
@@ -143,7 +145,7 @@ class UDrawer(QFrame):
             self.close_btn = UIconButton("close", tooltip="关闭", size=22, color=C_TEXT_2, variant="ghost", parent=head)
             self.close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.close_btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; border-radius: 4px; padding: 0px; }} "
+                f"QPushButton {{ background: transparent; border: none; border-radius: 3px; padding: 0px; }} "
                 f"QPushButton:hover {{ background: {C_CONTROL_HOVER}; }}"
             )
             self.close_btn.clicked.connect(self._on_close_clicked)
@@ -167,7 +169,7 @@ class UFloatBar(QFrame):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setStyleSheet(
-            f"UFloatBar {{ background: rgba(14, 15, 18, 0.88); "
+            f"UFloatBar {{ background: rgba(23, 39, 37, 0.94); "
             f"border: 1px solid {C_FLOAT_EDGE}; border-radius: {R_CARD}px; }}"
         )
         self.bar_layout = QHBoxLayout(self)

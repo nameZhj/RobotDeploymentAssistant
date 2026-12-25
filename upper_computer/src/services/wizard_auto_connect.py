@@ -63,16 +63,16 @@ def connect_wizard_auto_op(
             ports = probe_ports_fn() or []
             use_com = str(ports[0].get("port") or "").strip() if ports else ""
         if not use_com:
-            hints.append("未检测到可用 LoRa 串口")
+            hints.append("未检测到可用 LingBridge 串口")
             return None
         res = connect_ssh_fn(
             host=WIRED_DEFAULT_ROBOT_IP, port=use_port, username=clean_user, password=clean_pw,
             transport_mode="lora_serial", serial_port=use_com,
         )
         if res.get("success") or res.get("connected"):
-            res["channel_label"] = "LoRa 串口 SSH"
+            res["channel_label"] = "LingBridge"
             return res
-        hints.append(str(res.get("msg") or f"LoRa 串口 {use_com} 握手失败"))
+        hints.append(str(res.get("msg") or f"LingBridge ({use_com}) 握手失败"))
         return None
 
     # 1. Explicit non-wired (Wi-Fi/LAN) host selected or entered by user

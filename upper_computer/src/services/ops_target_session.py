@@ -46,9 +46,9 @@ def format_target_badge(res: Optional[Dict[str, Any]]) -> Tuple[str, str]:
     if transport == "wired_ssh":
         return "online", f"有线SSH · {host}"
     if transport == "lora_serial":
-        port_s = str(res.get("lora_port") or "LoRa").strip()
+        port_s = str(res.get("lora_port") or "LingBridge").strip()
         id_seg = f"{rid} · " if rid else ""
-        return "lora", f"串口 · {id_seg}{port_s}"
+        return "lora", f"LingBridge · {id_seg}{port_s}"
     if transport == "wifi_http":
         id_seg = f"{rid} · " if rid else ""
         return "online", f"无线 · {id_seg}{host} · {ms}ms"
@@ -164,7 +164,7 @@ def _resolve_auto(
             online=True, transport="lora_serial", host="", port=0,
             robot_id=str(lora.get("robot_id") or ""),
             lora_port=lport,
-            message=f"已通过物理 LoRa 串口 ({lport}) 连接单机（仅支持网络管理配网）",
+            message=f"已通过 LingBridge ({lport}) 连接单机，仅支持网络管理配网",
         )
 
     clean_ip = (target_ip or "").strip()
@@ -181,7 +181,7 @@ def _resolve_auto(
     return _base_result(
         OPS_MODE_AUTO, expected_rid,
         online=False, transport="none", host="", port=use_port,
-        message="有线(192.168.123.x)、LoRa 物理串口与无线通道均未检测到在线单机",
+        message="有线(192.168.123.x)、LingBridge 与无线通道均未检测到在线单机",
     )
 
 
@@ -229,7 +229,7 @@ def _resolve_fleet(
             online=True, transport="lora_serial", host="", port=0,
             robot_id=str(lora.get("robot_id") or expected_rid), lora_port=lport,
             wired_conflict_id=conflict_id, wired_conflict_ip=conflict_ip,
-            message=f"已通过 CH32 LoRa HTTP (:8090) 定向连接 Robot {expected_rid} ({lport})",
+            message=f"已通过 LingBridge 定向连接 Robot {expected_rid} ({lport})",
         )
 
     fail_msg = f"Robot {expected_rid} 有线/串口/无线 ({clean_ip or '无IP'}) 均不可达"

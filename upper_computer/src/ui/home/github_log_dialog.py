@@ -26,7 +26,7 @@ class GitHubLogConfigDialog(QDialog):
         self.setWindowTitle("云端自动日志上传配置 (Gitea / Git)")
         self.setModal(True)
         self.resize(540, 425)
-        self.setStyleSheet("QDialog { background: #0b1120; color: #e2e8f0; } QLabel { color: #cbd5e1; }")
+        self.setStyleSheet("QDialog { background: #132120; color: #F2F3EA; } QLabel { color: #B2C4BC; }")
 
         root = QVBoxLayout(self); root.setContentsMargins(18, 16, 18, 16); root.setSpacing(12)
         intro = QLabel(
@@ -36,7 +36,7 @@ class GitHubLogConfigDialog(QDialog):
             self,
         )
         intro.setWordWrap(True)
-        intro.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        intro.setStyleSheet("color: #B2C4BC; font-size: 12px;")
         root.addWidget(intro)
 
         card = QFrame(self); card.setProperty("homeCard", True)
@@ -70,8 +70,8 @@ class GitHubLogConfigDialog(QDialog):
         self.status_lbl = QLabel("", self)
         self.status_lbl.setWordWrap(True)
         self.status_lbl.setStyleSheet(
-            "background: #050912; border: 1px solid #1e293b; border-radius: 6px; "
-            "padding: 8px 10px; font-size: 12px; color: #93c5fd;"
+            "background: #0E1A19; border: 1px solid #293F3B; border-radius: 3px; "
+            "padding: 8px 10px; font-size: 12px; color: #F3DCB2;"
         )
         root.addWidget(self.status_lbl)
 

@@ -49,7 +49,7 @@ def _setup_modal(dlg: QDialog, title: str, width: int, spacing: int = 12) -> Tup
     root.setSpacing(spacing)
     hdr = QHBoxLayout()
     lbl = QLabel(title, dlg)
-    lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb;")
+    lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #F2F3EA;")
     hdr.addWidget(lbl)
     hdr.addStretch(1)
     root.addLayout(hdr)
@@ -59,7 +59,7 @@ def _setup_modal(dlg: QDialog, title: str, width: int, spacing: int = 12) -> Tup
 def _make_close_btn(parent: QWidget, slot: Any) -> QPushButton:
     btn = _mk_btn(
         parent, "✕", slot,
-        css="QPushButton { background: transparent; border: none; color: #9ca3af; font-size: 14px; border-radius: 6px; padding: 0; } QPushButton:hover { background: rgba(255,255,255,24); color: #ffffff; }",
+        css="QPushButton { background: transparent; border: none; color: #B2C4BC; font-size: 14px; border-radius: 3px; padding: 0; } QPushButton:hover { background: rgba(255,255,255,24); color: #ffffff; }",
     )
     btn.setFixedSize(28, 28)
     btn.setToolTip("关闭 (Esc)")
@@ -84,18 +84,18 @@ class FixStreamModal(QDialog):
         self._toast_mgr, self._bound_emitter, self._bound_task_id = toast_mgr, None, None
         root, hdr, self._title_lbl = _setup_modal(self, "正在执行机器人端驱动编译与修复", 720, spacing=12)
         self.setWindowTitle("实时执行日志")
-        self._title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #f9fafb;")
+        self._title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #F2F3EA;")
         hdr.addWidget(_mk_btn(self, "复制日志", lambda: copy_text_to_clipboard(self._console.toPlainText(), self._toast_mgr, "任务执行日志已复制")))
         hdr.addWidget(_mk_btn(self, "关闭", self.close))
 
         prog_card = QFrame(self)
-        prog_card.setStyleSheet("QFrame { background: rgba(0, 0, 0, 76); border: 1px solid rgba(255, 255, 255, 16); border-radius: 8px; }")
+        prog_card.setStyleSheet("QFrame { background: rgba(0, 0, 0, 76); border: 1px solid rgba(255, 255, 255, 16); border-radius: 3px; }")
         p_lay = QVBoxLayout(prog_card)
         p_lay.setContentsMargins(14, 12, 14, 12)
         p_lay.setSpacing(6)
         top_p = QHBoxLayout()
         self._step_lbl = QLabel("正在初始化编译环境...", prog_card)
-        self._step_lbl.setStyleSheet("color: #00f0ff; font-size: 13px; font-weight: 600; background: transparent; border: none;")
+        self._step_lbl.setStyleSheet("color: #FFBE8C; font-size: 13px; font-weight: 600; background: transparent; border: none;")
         self._pct_lbl = QLabel("10%", prog_card)
         self._pct_lbl.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
         top_p.addWidget(self._step_lbl); top_p.addStretch(1); top_p.addWidget(self._pct_lbl)
@@ -103,7 +103,7 @@ class FixStreamModal(QDialog):
 
         self._bar = QProgressBar(prog_card)
         self._bar.setRange(0, 100); self._bar.setValue(10); self._bar.setTextVisible(False); self._bar.setFixedHeight(8)
-        self._bar.setStyleSheet("QProgressBar { background: rgba(255,255,255,20); border: none; border-radius: 4px; } QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #00d2ff,stop:1 #00ff88); border-radius: 4px; }")
+        self._bar.setStyleSheet("QProgressBar { background: #293F3B; border: none; border-radius: 2px; } QProgressBar::chunk { background: #FFBE8C; border-radius: 2px; }")
         p_lay.addWidget(self._bar)
         root.addWidget(prog_card)
 
@@ -206,7 +206,7 @@ class HomeAddRobotModal(QDialog):
         self.ip_edit.setProperty("invalid", False); self.ip_edit.style().polish(self.ip_edit)
 
     def _set_status(self, msg: str, is_error: bool = False) -> None:
-        self._status_lbl.setStyleSheet(f"color: {'#f87171' if is_error else '#38bdf8'}; font-size: 12px;")
+        self._status_lbl.setStyleSheet(f"color: {'#FF968F' if is_error else '#FFD3B0'}; font-size: 12px;")
         self._status_lbl.setText(msg); self._status_lbl.setVisible(bool(msg))
         self.ip_edit.setProperty("invalid", is_error); self.ip_edit.style().polish(self.ip_edit)
 
@@ -267,7 +267,7 @@ class PassiveConfirmModal(QDialog):
         hdr.addWidget(_make_close_btn(self, self.reject))
         body = QLabel("请确保机器人处于可以卸力的状态。是否卸力？", self)
         body.setWordWrap(True)
-        body.setStyleSheet("font-size: 14px; color: #f9fafb;")
+        body.setStyleSheet("font-size: 14px; color: #F2F3EA;")
         root.addWidget(body)
         footer = QHBoxLayout()
         footer.setSpacing(10)

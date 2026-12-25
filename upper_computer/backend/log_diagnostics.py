@@ -12,7 +12,7 @@ DIAGNOSTIC_RULES = [
         "regex": r"(/dev/ttyCH341USB0.*(?:No such file|not found|cannot open)|open serial error|CH341.*failed)",
         "title": "CH341 串口驱动缺失或硬件未插",
         "severity": "warning",
-        "description": "未检测到 /dev/ttyCH341USB0 串口设备（仅影响 LoRa 串口配网，不影响 Wi-Fi HTTP 控制）。",
+        "description": "未检测到 /dev/ttyCH341USB0 串口设备（仅影响 LingBridge 配网，不影响 Wi-Fi HTTP 控制）。",
         "fix_title": "一键修复 CH341 驱动",
         "fix_action": "fix_ch341"
     },
@@ -165,14 +165,14 @@ class LogDiagnostics:
                 "|| echo '[提示] 尚未分配 Robot ID' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '[3. LoRa 群控接收进程状态 (lora_recv_group)]' && "
+                "echo '[3. LingBridge 接收进程状态]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} ps aux 2>/dev/null | grep -E 'lora_recv_group|lora_send' | grep -v grep "
                 "|| ps aux | grep -E 'lora_recv_group|lora_send' | grep -v grep "
                 "|| echo '[OFFLINE] 容器与宿主机均未运行 lora_recv_group 接收进程' && "
                 "echo '' && "
                 "echo '=========================================' && "
-                "echo '[4. LoRa 无线通信接收实时日志 (最新 {lines} 行)]' && "
+                "echo '[4. LingBridge 无线通信接收实时日志 (最新 {lines} 行)]' && "
                 "echo '=========================================' && "
                 "docker exec {c_name} tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log 2>/dev/null "
                 "|| ( [ -f /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log ] && tail -n {lines} /home/ubuntu/vsis_mimic_deploy/log/lora_recv.log ) "

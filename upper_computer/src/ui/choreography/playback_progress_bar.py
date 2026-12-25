@@ -13,7 +13,7 @@ from src.core.event_bus import StudioEvent
 from src.services.playback_coordinator import PlaybackCoordinator
 from src.services.studio_state_service import StudioStateService
 from src.services.task_chain_normalizer import active_chain_node_label
-from src.ui.design_system.tokens import C_ACCENT, C_DANGER, C_FLOAT, C_FLOAT_EDGE, C_TEXT_1, C_TEXT_2, FONT_MONO
+from src.ui.design_system.tokens import C_ACCENT, C_CONTROL, C_DANGER, C_FLOAT, C_FLOAT_EDGE, C_ON_ACCENT, C_TEXT_1, C_TEXT_2, FONT_MONO
 from src.ui.design_system.u_buttons import UBadge, UIconButton, UButton
 
 
@@ -42,7 +42,7 @@ class _ScrubRail(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, cy = max(1, self.width()), self.height() // 2
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#262b34"))
+        p.setBrush(QColor(C_CONTROL))
         p.drawRoundedRect(0, cy - 3, w, 6, 3, 3)
 
         p.setBrush(QColor(C_DANGER))
@@ -54,7 +54,7 @@ class _ScrubRail(QWidget):
         px = int(self._progress * w)
         p.setBrush(QColor(C_ACCENT))
         p.drawRoundedRect(0, cy - 3, px, 6, 3, 3)
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(QColor(C_TEXT_1))
         p.drawEllipse(max(4, min(w - 5, px)) - 4, cy - 4, 9, 9)
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
@@ -78,7 +78,7 @@ class PlaybackProgressBar(QWidget):
         self.playback = playback
         self.setFixedHeight(36)
         self.setStyleSheet(
-            f"PlaybackProgressBar {{ background: {C_FLOAT}; border: 1px solid {C_FLOAT_EDGE}; border-radius: 8px; }}"
+            f"PlaybackProgressBar {{ background: {C_FLOAT}; border: 1px solid {C_FLOAT_EDGE}; border-radius: 3px; }}"
         )
         hl = QHBoxLayout(self)
         hl.setContentsMargins(8, 0, 8, 0)
@@ -130,7 +130,7 @@ class PlaybackProgressBar(QWidget):
     def _on_play_state(self, playing: bool) -> None:
         from src.ui.design_system.svg_icons import render_svg_icon
         self.play_btn.setText("暂停" if playing else "播放")
-        self.play_btn.setIcon(render_svg_icon("pause" if playing else "play", color="#ffffff", size=12))
+        self.play_btn.setIcon(render_svg_icon("pause" if playing else "play", color=C_ON_ACCENT, size=12))
 
     def _refresh(self) -> None:
         t = self.state.playhead_s

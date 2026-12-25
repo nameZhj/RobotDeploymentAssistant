@@ -1,5 +1,5 @@
 # @file: src/ui/choreography/stage_draw_overlay.py
-# @brief: Inline stage drawing toolbar (选择/移动, 轨迹绘制, 草图笔, 清空草图, 清空轨迹, 保存轨迹) and coord HUD.
+# @brief: Inline stage drawing toolbar (选择/移动, 轨迹绘制, 清空轨迹, 保存轨迹) and coord HUD.
 # @exports: StageDrawToolbar, StageHintFooter
 
 from __future__ import annotations
@@ -12,10 +12,9 @@ from src.ui.design_system.u_buttons import UButton, UIconButton
 
 
 class StageDrawToolbar(QFrame):
-    """Inline 2D trajectory & sketch drawing control bar mounted above StageCanvas2D."""
+    """Inline 2D trajectory drawing control bar mounted above StageCanvas2D."""
 
-    modeChanged = Signal(str)  # "view" | "draw_traj" | "sketch"
-    clearSketchClicked = Signal()
+    modeChanged = Signal(str)  # "view" | "draw_traj"
     clearDraftClicked = Signal()
     saveDraftClicked = Signal()
 
@@ -28,21 +27,14 @@ class StageDrawToolbar(QFrame):
         hl.setContentsMargins(8, 2, 8, 2)
         hl.setSpacing(6)
 
-        self.select_btn = UButton("选择/移动", variant="primary", size="xs", parent=self)
+        self.select_btn = UButton("选择/移动", variant="tool_active", size="xs", icon_name="pointer", parent=self)
         self.select_btn.setCheckable(True)
         self.select_btn.setChecked(True)
         self.select_btn.clicked.connect(lambda: self._set_mode("view"))
 
-        self.draw_btn = UButton("轨迹绘制", variant="default", size="xs", icon_name="edit", parent=self)
+        self.draw_btn = UButton("轨迹绘制", variant="ghost", size="xs", icon_name="curve", parent=self)
         self.draw_btn.setCheckable(True)
         self.draw_btn.clicked.connect(lambda checked: self._set_mode("draw_traj" if checked else "view"))
-
-        self.sketch_btn = UButton("草图笔", variant="default", size="xs", icon_name="sliders", parent=self)
-        self.sketch_btn.setCheckable(True)
-        self.sketch_btn.clicked.connect(lambda checked: self._set_mode("sketch" if checked else "view"))
-
-        self.clr_sketch_btn = UButton("清空草图", variant="ghost", size="xs", parent=self)
-        self.clr_sketch_btn.clicked.connect(self.clearSketchClicked.emit)
 
         self.clr_traj_btn = UButton("清空轨迹", variant="ghost", size="xs", parent=self)
         self.clr_traj_btn.clicked.connect(self.clearDraftClicked.emit)
@@ -51,7 +43,7 @@ class StageDrawToolbar(QFrame):
         self.save_traj_btn.setEnabled(False)
         self.save_traj_btn.clicked.connect(self.saveDraftClicked.emit)
 
-        for b in (self.select_btn, self.draw_btn, self.sketch_btn, self.clr_sketch_btn, self.clr_traj_btn, self.save_traj_btn):
+        for b in (self.select_btn, self.draw_btn, self.clr_traj_btn, self.save_traj_btn):
             hl.addWidget(b)
 
         hl.addStretch(1)
@@ -63,16 +55,14 @@ class StageDrawToolbar(QFrame):
         hl.addWidget(self.coord_lbl)
 
     def _set_mode(self, mode: str, emit: bool = True) -> None:
-        m = mode if mode in ("view", "draw_traj", "sketch") else "view"
-        btn_map = {"view": self.select_btn, "draw_traj": self.draw_btn, "sketch": self.sketch_btn}
+        m = mode if mode in ("view", "draw_traj") else "view"
+        btn_map = {"view": self.select_btn, "draw_traj": self.draw_btn}
         for key, btn in btn_map.items():
             active = key == m
             btn.setChecked(active)
-            btn.set_variant("primary" if active else "default")
+            btn.set_variant("tool_active" if active else "ghost")
         if m == "draw_traj":
             self.count_lbl.setText("左键落点 · 右键保存 · Esc退出")
-        elif m == "sketch":
-            self.count_lbl.setText("左键手绘草图 · Esc退出")
         else:
             self.count_lbl.setText("左键拖拽机器人起点")
         if emit:

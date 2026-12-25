@@ -1,6 +1,6 @@
 # Stage Choreography & Swarm Control Settings
 app_info:
-  app_title: "舞台编导与群控工作台"
+  app_title: "LingCrew 灵伍 - 舞台编导与群控工作台"
   version: "3.2.0"
   target_os: ["Windows 10", "Windows 11"]
 

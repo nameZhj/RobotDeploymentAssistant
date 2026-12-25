@@ -31,11 +31,11 @@ class _DanceDropZone(QFrame):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True); self.setCursor(Qt.CursorShape.PointingHandCursor); self.setMinimumHeight(70)
-        self.setStyleSheet("QFrame { border: 1.5px dashed rgba(56,189,248,110); border-radius: 6px; background: rgba(14,165,233,12); } QFrame:hover { border-color: #00f0ff; background: rgba(14,165,233,30); }")
+        self.setStyleSheet("QFrame { border: 1.5px dashed rgba(255, 190, 140, 110); border-radius: 3px; background: rgba(14,165,233,12); } QFrame:hover { border-color: #FFBE8C; background: rgba(14,165,233,30); }")
         hl = QHBoxLayout(self); hl.setContentsMargins(12, 8, 10, 8); hl.setSpacing(8)
         tl = QVBoxLayout(); tl.setSpacing(2)
         self.lbl_name = QLabel("点击选择或拖拽动作包", self); self.lbl_name.setStyleSheet("border:none;background:transparent;color:#f1f5f9;font-size:12px;font-weight:600;")
-        self.lbl_size = QLabel("支持文件夹或 .zip", self); self.lbl_size.setStyleSheet("border:none;background:transparent;color:#94a3b8;font-size:11px;")
+        self.lbl_size = QLabel("支持文件夹或 .zip", self); self.lbl_size.setStyleSheet("border:none;background:transparent;color:#B2C4BC;font-size:11px;")
         tl.addWidget(self.lbl_name); tl.addWidget(self.lbl_size); hl.addLayout(tl, 1)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -71,7 +71,7 @@ class OpsDanceHotUpdateCard(QFrame):
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
         hdr = QHBoxLayout(); hdr.setSpacing(6)
-        t = QLabel("动作导入与热更新", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("动作导入与热更新", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         hdr.addWidget(t); hdr.addStretch(1)
         hdr.addWidget(HelpBubbleIcon("动作包导入说明\n选择动作文件夹或 .zip 包上传后，将自动解压并重启运控程序。", align_right=True, parent=self))
         vl.addLayout(hdr)

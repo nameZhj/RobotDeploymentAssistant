@@ -16,7 +16,7 @@ from src.ui.choreography.batch_choreo_drawer import BatchChoreoDrawer
 from src.ui.choreography.preview_map_panel import PreviewMapPanel
 from src.ui.choreography.task_editor_widget import TaskEditorWidget
 from src.ui.choreography.track_lib_panel import TrackLibPanel
-from src.ui.design_system.tokens import W_RIGHT_LIB
+from src.ui.design_system.tokens import C_SHEET_DIVIDER, LINE, W_RIGHT_LIB
 from src.ui.modals import (
     AddTrackDialog,
     FragmentSaveDialog,
@@ -40,9 +40,22 @@ class ChoreographyPage(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
 
-        # Left column (flex 1): top PreviewMapPanel (70%) + bottom TaskEditorWidget (30%)
+        # Layout A: Left column (fixed 340px ash-paper libraries): TrackLib + splitter + ActionLib
+        right_split = QSplitter(Qt.Orientation.Vertical, self)
+        right_split.setFixedWidth(W_RIGHT_LIB)
+        right_split.setChildrenCollapsible(False)
+        right_split.setStyleSheet(f"QSplitter::handle {{ background: {C_SHEET_DIVIDER}; height: 2px; }}")
+        self.track_lib = TrackLibPanel(state, right_split)
+        self.action_lib = ActionLibPanel(state, right_split)
+        right_split.addWidget(self.track_lib)
+        right_split.addWidget(self.action_lib)
+        right_split.setSizes([340, 360])
+        root.addWidget(right_split)
+
+        # Right column (flex 1 dark workspace): top PreviewMapPanel (70%) + bottom TaskEditorWidget (30%)
         left_split = QSplitter(Qt.Orientation.Vertical, self)
         left_split.setChildrenCollapsible(False)
+        left_split.setStyleSheet(f"QSplitter::handle {{ background: {LINE}; height: 2px; }}")
         self.preview_panel = PreviewMapPanel(state, playback, left_split)
         self.task_editor = TaskEditorWidget(state, playback, left_split)
         self.preview_panel.setMinimumHeight(360)
@@ -55,20 +68,9 @@ class ChoreographyPage(QWidget):
         self.left_split = left_split
         root.addWidget(left_split, 1)
 
-        # Optional push drawer between center and right libraries
+        # Optional push drawer on far right
         self.batch_drawer = BatchChoreoDrawer(state, self)
         root.addWidget(self.batch_drawer)
-
-        # Right column (fixed 330px): top TrackLibPanel + bottom ActionLibPanel
-        right_split = QSplitter(Qt.Orientation.Vertical, self)
-        right_split.setFixedWidth(W_RIGHT_LIB)
-        right_split.setChildrenCollapsible(False)
-        self.track_lib = TrackLibPanel(state, right_split)
-        self.action_lib = ActionLibPanel(state, right_split)
-        right_split.addWidget(self.track_lib)
-        right_split.addWidget(self.action_lib)
-        right_split.setSizes([340, 360])
-        root.addWidget(right_split)
 
         self._ratio_applied = False
         self._wire_modals()

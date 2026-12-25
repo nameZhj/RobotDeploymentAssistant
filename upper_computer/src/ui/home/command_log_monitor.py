@@ -14,10 +14,10 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPush
 from src.ui.home.home_console_strip import ConsoleCopyOverlay
 
 LOG_LEVEL_COLORS: Dict[str, str] = {
-    "tx": "#38bdf8",
-    "rx": "#4ade80",
-    "system": "#94a3b8",
-    "error": "#f87171",
+    "tx": "#FFD3B0",
+    "rx": "#8FE1BE",
+    "system": "#B2C4BC",
+    "error": "#FF968F",
 }
 
 
@@ -31,7 +31,7 @@ class CommandLogMonitor(QFrame):
         self.setObjectName("CommandLogMonitor")
         self.setStyleSheet(
             "QFrame#CommandLogMonitor { background-color: #050811; "
-            "border: 1px solid rgba(59, 130, 246, 51); border-radius: 8px; }"
+            "border: 1px solid rgba(130, 150, 141, 51); border-radius: 3px; }"
         )
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -39,7 +39,7 @@ class CommandLogMonitor(QFrame):
 
         hdr = QFrame(self)
         hdr.setStyleSheet(
-            "QFrame { background: rgba(15, 23, 42, 180); "
+            "QFrame { background: rgba(29, 48, 46, 180); "
             "border: none; border-bottom: 1px solid rgba(255, 255, 255, 20); "
             "border-top-left-radius: 8px; border-top-right-radius: 8px; }"
         )
@@ -53,8 +53,8 @@ class CommandLogMonitor(QFrame):
         btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clear.setStyleSheet(
             "QPushButton { background: rgba(255,255,255,18); border: 1px solid rgba(255,255,255,36); "
-            "color: #9ca3af; font-size: 11px; padding: 2px 10px; border-radius: 4px; }"
-            "QPushButton:hover { color: #f87171; border-color: rgba(239,68,68,140); }"
+            "color: #B2C4BC; font-size: 11px; padding: 2px 10px; border-radius: 3px; }"
+            "QPushButton:hover { color: #FF968F; border-color: rgba(255, 150, 143, 140); }"
         )
         btn_clear.clicked.connect(self.clear_logs)
         hl.addWidget(title)
@@ -67,9 +67,9 @@ class CommandLogMonitor(QFrame):
         self._editor.setMaximumBlockCount(self.MAX_LINES)
         self._editor.setMinimumHeight(90)
         self._editor.setStyleSheet(
-            "QPlainTextEdit { background: #050811; border: none; color: #94a3b8; "
+            "QPlainTextEdit { background: #050811; border: none; color: #B2C4BC; "
             "font-family: Consolas, 'Courier New', monospace; font-size: 11.5px; padding: 6px 8px; "
-            "selection-background-color: rgba(0, 240, 255, 97); selection-color: #ffffff; }"
+            "selection-background-color: rgba(255, 190, 140, 97); selection-color: #ffffff; }"
         )
         self._overlay = ConsoleCopyOverlay(self._editor, toast_mgr=toast_mgr, parent=self)
         root.addWidget(self._overlay, 1)
@@ -79,7 +79,7 @@ class CommandLogMonitor(QFrame):
         color = LOG_LEVEL_COLORS.get(str(level or "").lower(), LOG_LEVEL_COLORS["system"])
         safe_msg = html.escape(str(text or ""))
         self._editor.appendHtml(
-            f"<span style='color:#64748b;font-size:11px;'>[{ts}]</span>&nbsp;"
+            f"<span style='color:#7F968C;font-size:11px;'>[{ts}]</span>&nbsp;"
             f"<span style='color:{color};'>{safe_msg}</span>"
         )
         sb = self._editor.verticalScrollBar()

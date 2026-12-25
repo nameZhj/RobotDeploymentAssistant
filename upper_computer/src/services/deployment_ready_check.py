@@ -91,7 +91,7 @@ def verify_deployment_ready_op(robot_ip: str = "", allow_ssh: bool = True) -> Di
         snap["http_online"] = False
         if ssh_on_target:
             if not ssh_manager.is_high_speed:
-                snap["http_error"] = "当前为 LoRa 串口连接，请先完成 Wi-Fi 配网与部署"
+                snap["http_error"] = "当前为 LingBridge 连接，请先完成 Wi-Fi 配网与部署"
             else:
                 c_st = deployment_core.check_container_and_autostart_status()
                 l_st = license_service.check_remote_license_status()

@@ -38,8 +38,8 @@ def parse_docker_load_stage(line: str) -> Optional[Tuple[float, str, str]]:
     if "解压完成" in t: return (50.0, "TAR 归档解压完成，准备导入 Docker...", "已落盘，正在导入镜像")
     if "[STEP 3/" in t or "docker import" in t or "docker load" in t: return (65.0, "步骤 3/5: 正在向 Docker 导入镜像...", "写入镜像元数据与文件层")
     if "[STEP 4/" in t or "固化" in t: return (80.0, "步骤 4/5: 镜像导入成功，正在启动容器 vsis_g1...", "配置宿主网络、共享内存与硬件直通")
-    if "[STEP 5/" in t or "自动编译" in t or "编译" in t: return (90.0, "步骤 5/5: 容器已启动，正在自动编译运控与通信程序...", "执行 make.sh / cmake 编译")
-    if "[READY]" in t: return (98.0, "基础镜像重刷与下位机 (:8090) 注入就绪！", "vsis_g1 容器已启动并健康")
+    if "[STEP 5/" in t or "初始化主控程序" in t: return (90.0, "步骤 5/5: 初始化主控程序", "清理旧版残留并初始化主控程序")
+    if "[READY]" in t: return (98.0, "镜像部署与主控程序初始化完成", "vsis_g1 容器已启动并健康")
     return None
 
 
@@ -57,9 +57,9 @@ class OpsProcessStatusCard(QFrame):
         self._stop_refresh_timer = QTimer(self); self._stop_refresh_timer.setSingleShot(True); self._stop_refresh_timer.timeout.connect(self.check_process_status)
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
-        hdr = QHBoxLayout(); t = QLabel("机载服务状态", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
-        self.dot_lbl = QLabel("●", self); self.dot_lbl.setStyleSheet("color: #94a3b8; font-size: 10px;")
-        self.lbl_status_text = QLabel("检测中...", self); self.lbl_status_text.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+        hdr = QHBoxLayout(); t = QLabel("机载服务状态", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
+        self.dot_lbl = QLabel("●", self); self.dot_lbl.setStyleSheet("color: #B2C4BC; font-size: 10px;")
+        self.lbl_status_text = QLabel("检测中...", self); self.lbl_status_text.setStyleSheet("color: #B2C4BC; font-size: 11px; font-weight: 600;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(self.dot_lbl); hdr.addWidget(self.lbl_status_text)
         hdr.addWidget(_btn("刷新", self, slot=self.check_process_status)); vl.addLayout(hdr)
 
@@ -73,8 +73,8 @@ class OpsProcessStatusCard(QFrame):
 
     @staticmethod
     def _style_sub(lbl: QLabel, on: bool) -> None:
-        bg, fg = ("rgba(16,185,129,36)", "#34d399") if on else ("rgba(15,23,42,150)", "#94a3b8")
-        lbl.setStyleSheet(f"background: {bg}; color: {fg}; border: 1px solid rgba(255,255,255,20); border-radius: 6px; padding: 5px 8px; font-size: 11px; font-weight: 600;")
+        bg, fg = ("rgba(143, 225, 190, 36)", "#8FE1BE") if on else ("rgba(29, 48, 46, 150)", "#B2C4BC")
+        lbl.setStyleSheet(f"background: {bg}; color: {fg}; border: 1px solid rgba(255,255,255,20); border-radius: 3px; padding: 5px 8px; font-size: 11px; font-weight: 600;")
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 
@@ -89,17 +89,17 @@ class OpsProcessStatusCard(QFrame):
     def apply_process_status(self, res: Any, seq: int = 0) -> None:
         if self._closing or (seq and seq != self._target_seq): return
         if not isinstance(res, dict) or not res.get("connected"):
-            self.dot_lbl.setStyleSheet("color: #94a3b8; font-size: 10px;"); self.lbl_status_text.setText("未连接")
+            self.dot_lbl.setStyleSheet("color: #B2C4BC; font-size: 10px;"); self.lbl_status_text.setText("未连接")
             self.badge_ctrl.setText("运控：未连接"); self.badge_http.setText("HTTP：未连接")
             self._style_sub(self.badge_ctrl, False); self._style_sub(self.badge_http, False); return
         ctrl_on = bool(res.get("g1_ctrl_running"))
         http_on = bool(res["http_agent_running"]) if res.get("http_agent_running") is not None else bool(res.get("http_used") or res.get("lora_recv_running"))
         self.badge_ctrl.setText(f"运控：{'运行中' if ctrl_on else '未运行'}"); self._style_sub(self.badge_ctrl, ctrl_on)
         self.badge_http.setText(f"HTTP：{'运行中' if http_on else '未运行'}"); self._style_sub(self.badge_http, http_on)
-        if res.get("all_running") or (ctrl_on and http_on): col, txt = "#34d399", "运行中"
-        elif ctrl_on: col, txt = "#fbbf24", "仅运控"
-        elif http_on: col, txt = "#fbbf24", "仅通信"
-        else: col, txt = "#f87171", "未运行"
+        if res.get("all_running") or (ctrl_on and http_on): col, txt = "#8FE1BE", "运行中"
+        elif ctrl_on: col, txt = "#F0B85A", "仅运控"
+        elif http_on: col, txt = "#F0B85A", "仅通信"
+        else: col, txt = "#FF968F", "未运行"
         self.dot_lbl.setStyleSheet(f"color: {col}; font-size: 10px;"); self.lbl_status_text.setText(txt); self.lbl_status_text.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: 700;")
 
     def start_processes(self) -> None:
@@ -145,25 +145,25 @@ class OpsDockerImageCard(QFrame):
         self._chain_timer = QTimer(self); self._chain_timer.setSingleShot(True); self._chain_timer.timeout.connect(self.docker_load)
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(6)
-        hdr = QHBoxLayout(); t = QLabel("基础 Docker 镜像", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        hdr = QHBoxLayout(); t = QLabel("基础 Docker 镜像", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         hdr.addWidget(t); hdr.addStretch(1); hdr.addWidget(_btn("刷新列表", self, slot=self.refreshRequested.emit)); vl.addLayout(hdr)
 
-        self.lbl_file = QLabel("未选择文件", self); self.lbl_file.setStyleSheet("color: #38bdf8; font-size: 11px;"); vl.addWidget(self.lbl_file)
+        self.lbl_file = QLabel("未选择文件", self); self.lbl_file.setStyleSheet("color: #FFD3B0; font-size: 11px;"); vl.addWidget(self.lbl_file)
         pr = QHBoxLayout()
         self.local_tar_input = QLineEdit(self); self.local_tar_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus); self.local_tar_input.setPlaceholderText("选择 .tar / .tar.gz 镜像文件")
         self.btn_upload = _btn("上传", self, "primary", self.upload_image); self.btn_cancel = _btn("取消", self, "danger", self.cancel_upload); self.btn_cancel.hide()
         pr.addWidget(self.local_tar_input, 1); pr.addWidget(_btn("浏览", self, slot=self.browse_tar)); pr.addWidget(self.btn_upload); pr.addWidget(self.btn_cancel); vl.addLayout(pr)
 
-        self.upload_box, self.upload_bar, self.lbl_upload = self._mk_prog_box("#38bdf8", "等待上传..."); vl.addWidget(self.upload_box)
-        self.load_box, self.load_bar, self.lbl_load = self._mk_prog_box("#10b981", "准备解压与导入..."); vl.addWidget(self.load_box)
+        self.upload_box, self.upload_bar, self.lbl_upload = self._mk_prog_box("#FFD3B0", "等待上传..."); vl.addWidget(self.upload_box)
+        self.load_box, self.load_bar, self.lbl_load = self._mk_prog_box("#8FE1BE", "准备解压与导入..."); vl.addWidget(self.load_box)
         self.btn_load = _btn("导入镜像", self, slot=self.docker_load); vl.addWidget(self.btn_load)
 
     def _mk_prog_box(self, color: str, text: str) -> Tuple[QFrame, QProgressBar, QLabel]:
-        f = QFrame(self); f.hide(); f.setStyleSheet("background: rgba(0,0,0,76); border: 1px solid rgba(56,189,248,60); border-radius: 6px;")
+        f = QFrame(self); f.hide(); f.setStyleSheet("background: rgba(0,0,0,76); border: 1px solid rgba(255, 190, 140, 60); border-radius: 3px;")
         fl = QVBoxLayout(f); fl.setContentsMargins(8, 5, 8, 5); fl.setSpacing(3)
         bar = QProgressBar(f); bar.setRange(0, 100); bar.setTextVisible(False); bar.setFixedHeight(5)
         bar.setStyleSheet(f"QProgressBar::chunk {{ background: {color}; }}")
-        lb = QLabel(text, f); lb.setStyleSheet("color: #cbd5e1; font-size: 10px;"); fl.addWidget(bar); fl.addWidget(lb); return f, bar, lb
+        lb = QLabel(text, f); lb.setStyleSheet("color: #B2C4BC; font-size: 10px;"); fl.addWidget(bar); fl.addWidget(lb); return f, bar, lb
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None: self._toast_mgr.show_toast(msg, kind)
@@ -179,7 +179,7 @@ class OpsDockerImageCard(QFrame):
         lp = self.local_tar_input.text().strip()
         if not lp: self._toast("请点击「浏览」选取镜像文件，或输入本机文件绝对路径", "warning"); return
         tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
-        if not tip: self._toast("禁止通过 LoRa 上传基础镜像，请连接有线或 Wi-Fi", "warning"); return
+        if not tip: self._toast("禁止通过 LingBridge 上传基础镜像，请连接有线或 Wi-Fi", "warning"); return
         creds = prompt_temp_ssh_credentials(self, default_ip=tip, action_label="基础镜像重刷")
         if creds is None: return
         ssh_ip, ssh_port, ssh_user, ssh_pw, auto_restart = creds
@@ -241,7 +241,7 @@ class OpsDockerImageCard(QFrame):
             if getattr(self, "_pending_ssh_ctx", None) is not None: self._release_temp_ssh()
             return
         tip = str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
-        if not tip: self._release_temp_ssh(); self._toast("严禁通过 LoRa 串口重刷基础镜像！请先选择高速 IP 目标（有线/Wi-Fi）", "warning"); return
+        if not tip: self._release_temp_ssh(); self._toast("禁止通过 LingBridge 重刷基础镜像，请先选择有线或 Wi-Fi 目标", "warning"); return
         ctx = getattr(self, "_pending_ssh_ctx", None)
         if ctx is None:
             ctx = prompt_temp_ssh_credentials(self, default_ip=tip, action_label="镜像导入与重刷")
@@ -273,9 +273,9 @@ class OpsDockerImageCard(QFrame):
         self._active_load_task = None; self._pending_ssh_ctx = None; self._load_ticker.stop(); self.btn_load.setEnabled(True); self.btn_load.setText("导入镜像")
         if ok:
             self._load_pct = 100.0; self.load_bar.setValue(100)
-            done_msg = "100% · 镜像重刷、容器启动与下位机注入完成 (临时 SSH 已断开)" if getattr(self, "_last_auto_restart", True) else "100% · 镜像加载完成 (未重启容器，临时 SSH 已断开)"
+            done_msg = "100% · 镜像部署与主控程序初始化完成 (临时 SSH 已断开)" if getattr(self, "_last_auto_restart", True) else "100% · 镜像加载完成 (未重启容器，临时 SSH 已断开)"
             self.lbl_load.setText(done_msg)
-            self._toast("基础镜像重刷与下位机 (:8090) 自动注入成功！" if getattr(self, "_last_auto_restart", True) else "Docker 镜像导入成功！", "success"); self.loadCompleted.emit()
+            self._toast("镜像部署与主控程序初始化完成" if getattr(self, "_last_auto_restart", True) else "Docker 镜像导入成功！", "success"); self.loadCompleted.emit()
         else:
             self._toast("镜像导入异常，请查看执行日志", "error")
 

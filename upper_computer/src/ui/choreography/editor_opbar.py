@@ -17,9 +17,9 @@ class EditorOpbar(QFrame):
     toolClicked = Signal(str)
 
     _TOOLS = (
-        ("undo", "撤销上一步 (Ctrl+Z)", "undo", "default", C_TEXT_1),
-        ("redo", "重做 (Ctrl+Y)", "redo", "default", C_TEXT_1),
-        ("layers", "批量任务链动作编排", "batch", "default", C_TEXT_1),
+        ("undo", "撤销上一步 (Ctrl+Z)", "undo", "ghost", C_TEXT_1),
+        ("redo", "重做 (Ctrl+Y)", "redo", "ghost", C_TEXT_1),
+        ("layers", "批量任务链动作编排", "batch", "ghost", C_TEXT_1),
         ("delete", "删除选中任务节点 (Del)", "delete", "danger", C_DANGER),
     )
 

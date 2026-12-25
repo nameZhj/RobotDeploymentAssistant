@@ -152,7 +152,7 @@ class WizardSshWifiCard(QWidget):
             self.ssid_input.setText(ssid)
             self.ap_list.set_selected_ssid(ssid)
 
-    def _set_status(self, text: str, color: str = "#94a3b8", bold: bool = False) -> None:
+    def _set_status(self, text: str, color: str = "#B2C4BC", bold: bool = False) -> None:
         w = " font-weight: 600;" if bold else ""
         self._lbl_status.setText(text)
         self._lbl_status.setStyleSheet(f"color: {color}; font-size: 11px;{w}")
@@ -173,7 +173,7 @@ class WizardSshWifiCard(QWidget):
         if ssh_manager.is_high_speed:
             self.scan_wifi(silent_toast=True)
         else:
-            self._set_status("LoRa SSH 已连，点击「刷新」扫描 Wi-Fi", "#ddd6fe")
+            self._set_status("LingBridge 已连，点击「刷新」扫描 Wi-Fi", "#F3DCB2")
 
     def _on_probed(self, res: Any) -> None:
         if self._closing or not isinstance(res, dict) or not res.get("ok"):
@@ -183,9 +183,9 @@ class WizardSshWifiCard(QWidget):
         conn = str(st.get("connection") or "").strip()
         band = str(st.get("band") or "").strip()
         if ip_s:
-            self._set_status(f"wlan0: {conn or '已连'} ({ip_s} {band})".strip(), "#34d399", bold=True)
+            self._set_status(f"wlan0: {conn or '已连'} ({ip_s} {band})".strip(), "#8FE1BE", bold=True)
         else:
-            self._set_status("wlan0 未分配无线 IP", "#fbbf24")
+            self._set_status("wlan0 未分配无线 IP", "#F0B85A")
 
     def scan_wifi(self, silent_toast: bool = False) -> None:
         if not ssh_manager.is_connected():
@@ -278,16 +278,16 @@ class WizardSshWifiCard(QWidget):
             return
         if not res.get("ok"):
             msg = str(res.get("message") or "Wi-Fi 配置失败")
-            self._set_status(msg, "#f87171")
+            self._set_status(msg, "#FF968F")
             return self._toast(msg, "error")
         wifi_ip = str(res.get("ip_address") or "").strip()
         if res.get("upgraded_ssh") and wifi_ip:
             up_port = int(res.get("upgraded_port") or 22)
-            self._set_status(f"已切至 Wi-Fi SSH ({wifi_ip}:{up_port})", "#34d399", bold=True)
+            self._set_status(f"已切至 Wi-Fi SSH ({wifi_ip}:{up_port})", "#8FE1BE", bold=True)
             self._toast(f"Wi-Fi 配网成功，已自动切换至 Wi-Fi SSH ({wifi_ip}:{up_port})", "success")
             self.wifiUpgraded.emit(wifi_ip, up_port)
         else:
-            self._set_status(f"Wi-Fi 已就绪 ({wifi_ip or '已连接'})", "#34d399", bold=True)
+            self._set_status(f"Wi-Fi 已就绪 ({wifi_ip or '已连接'})", "#8FE1BE", bold=True)
             self._toast(str(res.get("message") or "Wi-Fi 配置成功"), "success")
 
     def cleanup(self) -> None:

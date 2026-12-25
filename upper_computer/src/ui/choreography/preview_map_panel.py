@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
@@ -43,14 +43,14 @@ class PreviewMapPanel(UPanel):
             tooltip="点击修改舞台区尺寸 (Length × Width)", parent=self,
         )
         self.live_loc_toggle = UButton(
-            "显示定位", variant="primary", size="xs",
+            "显示定位", variant="tool_active", size="xs", icon_name="eye",
             tooltip="在舞蹈编排舞台叠加显示机器人实际定位位置与朝向", parent=self,
         )
         self.live_loc_toggle.setCheckable(True)
         self.live_loc_toggle.setChecked(True)
         self.live_loc_toggle.toggled.connect(self._on_toggle_live_loc)
 
-        self.traj_toggle = UButton("预览轨迹", variant="default", size="xs", tooltip="显示 / 隐藏 2D 样条轨迹", parent=self)
+        self.traj_toggle = UButton("预览轨迹", variant="ghost", size="xs", tooltip="显示 / 隐藏 2D 样条轨迹", parent=self)
         self.traj_toggle.setCheckable(True)
         self.traj_toggle.setChecked(True)
         self.traj_toggle.toggled.connect(self._on_toggle_traj)
@@ -91,7 +91,6 @@ class PreviewMapPanel(UPanel):
         self.body_layout.addWidget(holder, 1)
 
         self.draw_toolbar.modeChanged.connect(self._on_draw_mode)
-        self.draw_toolbar.clearSketchClicked.connect(self.canvas_2d.clear_sketches)
         self.draw_toolbar.clearDraftClicked.connect(self._on_clear_draft)
         self.draw_toolbar.saveDraftClicked.connect(lambda: self._open_save_drawn(self.canvas_2d.draft_points))
         self.canvas_2d.hoverCoordChanged.connect(self.draw_toolbar.update_coord)
@@ -184,7 +183,7 @@ class PreviewMapPanel(UPanel):
             self.viewport_3d.set_live_nav_pose(None)
 
     def _on_toggle_live_loc(self, checked: bool) -> None:
-        self.live_loc_toggle.set_variant("primary" if checked else "default")
+        self.live_loc_toggle.set_variant("tool_active" if checked else "ghost")
         if not checked:
             self.stop_live_localization(clear_overlay=True)
             return

@@ -74,16 +74,16 @@ class OpsContainerIdCard(QFrame):
         self._emitter.taskFinished.connect(self._on_start_finished)
 
         vl = QVBoxLayout(self); vl.setContentsMargins(14, 10, 14, 10); vl.setSpacing(8)
-        t = QLabel("Robot ID 与容器", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;")
+        t = QLabel("Robot ID 与容器", self); t.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;")
         vl.addWidget(t)
         cw = QWidget(self); self._containers_lay = QVBoxLayout(cw); self._containers_lay.setContentsMargins(0, 0, 0, 0); self._containers_lay.setSpacing(4)
         vl.addWidget(cw)
 
-        cr = QHBoxLayout(); cr.setSpacing(4); lb = QLabel("分配 Robot ID", self); lb.setStyleSheet("color: #cbd5e1; font-size: 11px; font-weight: 600;")
+        cr = QHBoxLayout(); cr.setSpacing(4); lb = QLabel("分配 Robot ID", self); lb.setStyleSheet("color: #B2C4BC; font-size: 11px; font-weight: 600;")
         cr.addWidget(lb); cr.addStretch(1)
         for v in _CHIPS:
             c = _btn(v, self, slot=lambda _c=False, x=v: self.set_robot_id(x))
-            c.setStyleSheet("padding: 1px 6px; font-size: 11px; border-radius: 8px;"); cr.addWidget(c)
+            c.setStyleSheet("padding: 1px 6px; font-size: 11px; border-radius: 3px;"); cr.addWidget(c)
         vl.addLayout(cr)
 
         ir = QHBoxLayout(); self.robot_id_input = QLineEdit("A", self); self.robot_id_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -91,7 +91,7 @@ class OpsContainerIdCard(QFrame):
         self.robot_id_input.textChanged.connect(lambda _t: self.update_write_id_button())
         self.btn_write_id = _btn("写入 ID [A]", self, "success", self.write_autostart)
         ir.addWidget(self.robot_id_input, 1); ir.addWidget(self.btn_write_id); vl.addLayout(ir)
-        self.err_lbl = QLabel("", self); self.err_lbl.setStyleSheet("color: #f87171; font-size: 11px;"); self.err_lbl.hide(); vl.addWidget(self.err_lbl)
+        self.err_lbl = QLabel("", self); self.err_lbl.setStyleSheet("color: #FF968F; font-size: 11px;"); self.err_lbl.hide(); vl.addWidget(self.err_lbl)
 
         sr = QHBoxLayout(); self.image_combo = QComboBox(self); self.image_combo.addItem(DEFAULT_DOCKER_IMAGE, DEFAULT_DOCKER_IMAGE)
         self.btn_start_container = _btn("启动容器", self, "primary", self.start_container)
@@ -118,16 +118,16 @@ class OpsContainerIdCard(QFrame):
     def set_images_and_containers(self, images: List[Dict[str, Any]], running_containers: List[Dict[str, Any]]) -> None:
         _clear_lay(self._containers_lay)
         if not running_containers:
-            lb = QLabel("暂无运行中容器", self); lb.setStyleSheet("color: #94a3b8; font-size: 11px;")
+            lb = QLabel("暂无运行中容器", self); lb.setStyleSheet("color: #B2C4BC; font-size: 11px;")
             self._containers_lay.addWidget(lb)
         else:
             for c in running_containers:
                 name = str(c.get("name") or ""); is_up = bool(c["is_running"]) if "is_running" in c else str(c.get("status") or "").lower().startswith("up")
-                row = QFrame(self); row.setStyleSheet("background: rgba(0,0,0,70); border: 1px solid rgba(255,255,255,18); border-radius: 6px;")
+                row = QFrame(self); row.setStyleSheet("background: rgba(0,0,0,70); border: 1px solid rgba(255,255,255,18); border-radius: 3px;")
                 rl = QHBoxLayout(row); rl.setContentsMargins(8, 4, 8, 4); rl.setSpacing(6)
                 rl.addWidget(QLabel(f"{name} [{c.get('image') or ''}]", row), 1)
                 st = QLabel("运行中" if is_up else str(c.get("status") or "已停止"), row)
-                st.setStyleSheet("color: #34d399; font-size: 11px;" if is_up else "color: #94a3b8; font-size: 11px;")
+                st.setStyleSheet("color: #8FE1BE; font-size: 11px;" if is_up else "color: #B2C4BC; font-size: 11px;")
                 rl.addWidget(st)
                 if is_up: rl.addWidget(_btn("关闭容器", row, "danger", lambda _c=False, n=name: self.stop_container(n)))
                 self._containers_lay.addWidget(row)

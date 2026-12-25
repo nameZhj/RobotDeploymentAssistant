@@ -61,7 +61,7 @@ class UiLayoutSettings:
 class StudioSettings:
     """Top-level settings aggregate loaded from YAML."""
 
-    app_title: str = "舞台编导与群控工作台"
+    app_title: str = "LingCrew 灵伍 - 舞台编导与群控工作台"
     version: str = "3.2.0"
     stage_defaults: StageDefaults = field(default_factory=StageDefaults)
     virtual_interfaces: VirtualInterfaceSettings = field(default_factory=VirtualInterfaceSettings)

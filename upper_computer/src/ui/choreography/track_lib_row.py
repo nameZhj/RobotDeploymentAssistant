@@ -18,14 +18,13 @@ from PySide6.QtWidgets import (
 
 from src.domain.trajectory_entities import TrajectoryEntity
 from src.ui.design_system.tokens import (
-    C_ACCENT,
-    C_ACCENT_DIM,
-    C_CARD,
-    C_CONTROL_HOVER,
-    C_TEXT_1,
-    C_TEXT_2,
+    C_SHEET_DIVIDER,
+    C_SHEET_EMPHASIS,
+    C_SHEET_HOVER,
+    C_SHEET_SELECT,
+    C_SHEET_TEXT,
+    C_SHEET_TEXT_2,
     FONT_MONO,
-    LINE,
 )
 from src.ui.design_system.u_buttons import UIconButton
 
@@ -63,29 +62,29 @@ class TrajectoryRowWidget(QFrame):
         hl.addWidget(self.vis_chk)
 
         no_lbl = QLabel(f"#{traj.no}", self)
-        no_lbl.setStyleSheet(f"font-family: {FONT_MONO}; font-size: 11px; color: {C_TEXT_2}; border: none;")
+        no_lbl.setStyleSheet(f"font-family: {FONT_MONO}; font-size: 11px; color: {C_SHEET_TEXT_2}; border: none;")
         hl.addWidget(no_lbl)
 
         name_lbl = QLabel(traj.name, self)
-        name_lbl.setStyleSheet(f"font-size: 12px; color: {C_TEXT_1}; border: none;")
+        name_lbl.setStyleSheet(f"font-size: 12px; color: {C_SHEET_TEXT}; border: none;")
         hl.addWidget(name_lbl, 1)
 
-        edit_b = UIconButton("edit", tooltip="编辑 2D 样条", size=20, color=C_TEXT_2, parent=self)
+        edit_b = UIconButton("edit", tooltip="编辑 2D 样条", size=20, color=C_SHEET_TEXT_2, parent=self)
         edit_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         edit_b.clicked.connect(lambda: self.editRequested.emit(self.traj.id or 0))
         hl.addWidget(edit_b)
 
-        del_b = UIconButton("trash", tooltip="删除轨迹", size=20, color=C_TEXT_2, parent=self)
+        del_b = UIconButton("trash", tooltip="删除轨迹", size=20, color=C_SHEET_TEXT_2, parent=self)
         del_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         del_b.clicked.connect(lambda: self.deleteRequested.emit(self.traj.id or 0))
         hl.addWidget(del_b)
 
     def set_selected(self, selected: bool) -> None:
-        bg = C_ACCENT_DIM if selected else C_CARD
-        border = C_ACCENT if selected else LINE
+        bg = C_SHEET_SELECT if selected else "transparent"
+        left_bd = f"2px solid {C_SHEET_EMPHASIS}" if selected else "2px solid transparent"
         self.setStyleSheet(
-            f"TrajectoryRowWidget {{ background: {bg}; border: 1px solid {border}; border-radius: 4px; }}"
-            f"TrajectoryRowWidget:hover {{ background: {C_ACCENT_DIM if selected else C_CONTROL_HOVER}; }}"
+            f"TrajectoryRowWidget {{ background: {bg}; border: none; border-left: {left_bd}; border-bottom: 1px solid {C_SHEET_DIVIDER}; border-radius: 0px; }}"
+            f"TrajectoryRowWidget:hover {{ background: {C_SHEET_SELECT if selected else C_SHEET_HOVER}; }}"
         )
 
     def mousePressEvent(self, e) -> None:

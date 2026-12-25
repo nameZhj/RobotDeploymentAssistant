@@ -1,6 +1,6 @@
 # @file: src/ui/choreography/stage_painters.py
-# @brief: Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, sketches, and robots.
-# @exports: G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_sketches, paint_empty_stage_hint
+# @brief: Modular QPainter render helpers for 2D stage grid, occupancy PNGs, splines, draft drawing, and robots.
+# @exports: G1_ROBOT_WIDTH_M, G1_ROBOT_RADIUS_M, robot_marker_radius_px, world_to_screen, screen_to_world, paint_grid_and_stage, paint_occupancy_map, paint_trajectories, paint_robots_and_collisions, paint_draft_trajectory, paint_empty_stage_hint
 
 from __future__ import annotations
 
@@ -202,23 +202,6 @@ def paint_robots_and_collisions(
     else:
         from src.services.task_chain_normalizer import active_chain_node_label
         p.drawText(12, 22, f"{active_chain_node_label(state.blocks, t)} | {len(state.tracks)} 轨 · {len(live_map)} 实机")
-
-
-def paint_sketches(
-    p: QPainter,
-    origin: QPointF,
-    ppm: float,
-    strokes: List[List[Tuple[float, float]]],
-    active_stroke: List[Tuple[float, float]],
-) -> None:
-    """Render freehand reference sketch strokes on 2D stage."""
-    pen = QPen(QColor("#a78bfa"), 2.0, Qt.PenStyle.DashDotLine)
-    p.setPen(pen)
-    for stroke in list(strokes) + ([active_stroke] if len(active_stroke) >= 2 else []):
-        if len(stroke) < 2:
-            continue
-        poly = QPolygonF([world_to_screen(x, y, origin, ppm) for x, y in stroke])
-        p.drawPolyline(poly)
 
 
 def paint_draft_trajectory(

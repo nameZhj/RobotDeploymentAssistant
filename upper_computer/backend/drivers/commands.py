@@ -288,7 +288,6 @@ CUSTOM_STARTUP_SCRIPT_TEMPLATE = "#!/bin/bash\nsleep 3\n/home/ubuntu/vsis_mimic_
 RUN_BG_SYNC_AND_CHMOD_CMD = (
     "chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group /docker_config/custom_startup.sh 2>/dev/null || true ; "
     "chmod 666 /dev/ttyCH341* /dev/ttyUSB* /dev/ttyACM* /dev/bus/usb/*/* 2>/dev/null || true ; "
-    "docker cp /home/ubuntu/vsis_mimic_deploy/. vsis_g1:/home/ubuntu/vsis_mimic_deploy/ 2>/dev/null || true ; "
     "docker exec vsis_g1 chmod +x /home/ubuntu/vsis_mimic_deploy/run_bg.sh /home/ubuntu/vsis_mimic_deploy/sec_run.sh /home/ubuntu/vsis_mimic_deploy/g1_ctrl_vsis /home/ubuntu/vsis_mimic_deploy/lora_recv_group /docker_config/custom_startup.sh 2>/dev/null || true ; "
     "docker exec vsis_g1 chmod 666 /dev/ttyCH341* /dev/ttyUSB* /dev/ttyACM* /dev/bus/usb/*/* 2>/dev/null || true"
 )

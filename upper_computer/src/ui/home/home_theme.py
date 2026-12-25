@@ -1,5 +1,5 @@
 # @file: src/ui/home/home_theme.py
-# @brief: Cyber-dark Home CSS token parity, scoped QSS stylesheet, robot ID validator, and clipboard helper.
+# @brief: Unified deep ink-green + apricot Home/Wizard/Ops palette tokens, scoped QSS, robot ID validator, and clipboard helper.
 # @exports: HOME_PALETTE, HOME_RADIUS, build_home_stylesheet, validate_robot_id, copy_text_to_clipboard, resolve_home_asset
 
 from __future__ import annotations
@@ -15,25 +15,28 @@ from PySide6.QtWidgets import QApplication
 _logger = logging.getLogger(__name__)
 
 HOME_PALETTE: Dict[str, str] = {
-    "bg_primary": "#0a0e17",
-    "bg_secondary": "#111827",
-    "bg_card": "rgba(17, 24, 39, 191)",
-    "bg_card_hover": "rgba(31, 41, 55, 217)",
-    "border_color": "rgba(59, 130, 246, 51)",
-    "border_active": "#3b82f6",
-    "text_primary": "#f9fafb",
-    "text_secondary": "#9ca3af",
-    "text_muted": "#6b7280",
-    "accent_blue": "#00d2ff",
-    "accent_cyan": "#00f0ff",
-    "accent_green": "#10b981",
-    "accent_yellow": "#f59e0b",
-    "accent_red": "#ef4444",
-    "accent_purple": "#8b5cf6",
-    "console_bg": "#060910",
+    "bg_primary": "#132120",
+    "bg_secondary": "#1D302E",
+    "bg_card": "#1D302E",
+    "bg_card_hover": "#293F3B",
+    "border_color": "#3D514D",
+    "border_active": "#82968D",
+    "text_primary": "#F2F3EA",
+    "text_secondary": "#B2C4BC",
+    "text_muted": "#7F968C",
+    "accent_blue": "#FFBE8C",
+    "accent_cyan": "#FFBE8C",
+    "accent_green": "#8FE1BE",
+    "accent_yellow": "#F0B85A",
+    "accent_red": "#FF968F",
+    "accent_purple": "#F3DCB2",
+    "console_bg": "#0E1A19",
+    "on_accent": "#2B211C",
+    "tool_active": "#3B4236",
+    "device_edge": "#A79474",
 }
 
-HOME_RADIUS: Dict[str, int] = {"sm": 6, "md": 10, "lg": 16}
+HOME_RADIUS: Dict[str, int] = {"sm": 3, "md": 3, "lg": 3}
 
 _SCOPES = ("#HomeRoot", "#WizardModal", "#OpsModal", "#OpsCenterModal", "#HomeDialog")
 _ROBOT_ID_RE = re.compile(r"^[A-Z0-9_-]{1,20}$")
@@ -44,7 +47,7 @@ def _scoped(sel: str) -> str:
 
 
 def build_home_stylesheet() -> str:
-    """Return scoped QSS mirroring web/css/style.css without leaking into MainStudioWindow."""
+    """Return scoped QSS for Home, Deployment Wizard, and Ops Center aligned with the deep ink-green palette."""
     p = HOME_PALETTE
     roots = ", ".join(_SCOPES)
     return f"""
@@ -66,15 +69,15 @@ def build_home_stylesheet() -> str:
     border-radius: {HOME_RADIUS['md']}px;
 }}
 {_scoped('QFrame[homeCard="true"]:hover')} {{
-    border-color: rgba(0, 210, 255, 102);
+    border-color: {p['border_active']};
 }}
 {_scoped('QLabel[homeBadge="true"]')} {{
     font-size: 12px;
     padding: 2px 8px;
-    border-radius: 10px;
-    background-color: rgba(0, 210, 255, 38);
+    border-radius: 3px;
+    background-color: rgba(255, 190, 140, 36);
     color: {p['accent_cyan']};
-    border: 1px solid rgba(0, 210, 255, 76);
+    border: 1px solid rgba(255, 190, 140, 115);
 }}
 {_scoped('QPushButton')} {{
     border-radius: {HOME_RADIUS['sm']}px;
@@ -82,37 +85,53 @@ def build_home_stylesheet() -> str:
     font-size: 13px;
     font-weight: 600;
     color: {p['text_primary']};
-    background-color: rgba(255, 255, 255, 20);
-    border: 1px solid rgba(255, 255, 255, 38);
+    background-color: {p['bg_card_hover']};
+    border: 1px solid {p['border_color']};
 }}
 {_scoped('QPushButton:hover')} {{
-    background-color: rgba(255, 255, 255, 38);
+    background-color: #324C47;
+    border-color: {p['border_active']};
+}}
+{_scoped('QPushButton:pressed')} {{
+    background-color: {p['bg_secondary']};
 }}
 {_scoped('QPushButton:disabled')} {{
     color: {p['text_muted']};
-    background-color: rgba(255, 255, 255, 10);
-    border-color: rgba(255, 255, 255, 20);
+    background-color: {p['bg_secondary']};
+    border-color: {p['border_color']};
 }}
 {_scoped('QPushButton[homeBtn="primary"]')} {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0070f3, stop:1 #00d2ff);
-    border: none;
-    color: #ffffff;
+    background-color: {p['accent_cyan']};
+    border: 1px solid {p['accent_cyan']};
+    color: {p['on_accent']};
 }}
 {_scoped('QPushButton[homeBtn="primary"]:hover')} {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0060df, stop:1 #00e0ff);
+    background-color: #FFD0AB;
+    border-color: #FFD0AB;
+}}
+{_scoped('QPushButton[homeBtn="primary"]:disabled')} {{
+    background-color: #5C574D;
+    border-color: #5C574D;
+    color: {p['text_secondary']};
 }}
 {_scoped('QPushButton[homeBtn="success"]')} {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #059669, stop:1 #10b981);
-    border: none;
-    color: #ffffff;
+    background-color: rgba(143, 225, 190, 36);
+    border: 1px solid {p['accent_green']};
+    color: {p['accent_green']};
+}}
+{_scoped('QPushButton[homeBtn="success"]:hover')} {{
+    background-color: rgba(143, 225, 190, 56);
 }}
 {_scoped('QPushButton[homeBtn="danger"]')} {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #dc2626, stop:1 #ef4444);
-    border: none;
-    color: #ffffff;
+    background-color: rgba(255, 150, 143, 38);
+    border: 1px solid {p['accent_red']};
+    color: {p['accent_red']};
+}}
+{_scoped('QPushButton[homeBtn="danger"]:hover')} {{
+    background-color: rgba(255, 150, 143, 64);
 }}
 {_scoped('QPushButton[active="true"]')} {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(0, 210, 255, 64), stop:1 rgba(139, 92, 246, 64));
+    background-color: {p['tool_active']};
     border: 1px solid {p['accent_cyan']};
     color: {p['accent_cyan']};
     font-weight: 700;
@@ -120,14 +139,14 @@ def build_home_stylesheet() -> str:
 {_scoped('QLineEdit, QComboBox, QSpinBox')} {{
     padding: 6px 10px;
     min-height: 20px;
-    background-color: rgba(0, 0, 0, 90);
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: {p['console_bg']};
+    border: 1px solid {p['border_color']};
     border-radius: {HOME_RADIUS['sm']}px;
-    color: #ffffff;
+    color: {p['text_primary']};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 13px;
-    selection-background-color: rgba(0, 240, 255, 97);
-    selection-color: #ffffff;
+    selection-background-color: {p['accent_cyan']};
+    selection-color: {p['on_accent']};
 }}
 {_scoped('QLineEdit:focus, QComboBox:focus, QSpinBox:focus')} {{
     border-color: {p['accent_cyan']};
@@ -137,26 +156,26 @@ def build_home_stylesheet() -> str:
 }}
 {_scoped('QPlainTextEdit[homeConsole="true"]')} {{
     background-color: {p['console_bg']};
-    border: 1px solid rgba(255, 255, 255, 20);
+    border: 1px solid {p['border_color']};
     border-radius: {HOME_RADIUS['sm']}px;
-    color: #cbd5e1;
+    color: {p['text_secondary']};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
     padding: 6px 10px;
-    selection-background-color: rgba(0, 240, 255, 97);
-    selection-color: #ffffff;
+    selection-background-color: {p['accent_cyan']};
+    selection-color: {p['on_accent']};
 }}
 {_scoped('QScrollBar:vertical')} {{
-    width: 5px;
+    width: 6px;
     background: transparent;
 }}
 {_scoped('QScrollBar::handle:vertical')} {{
-    background: rgba(0, 210, 255, 76);
-    border-radius: 2px;
+    background: {p['border_active']};
+    border-radius: 3px;
     min-height: 24px;
 }}
 {_scoped('QScrollBar::handle:vertical:hover')} {{
-    background: rgba(0, 210, 255, 128);
+    background: {p['text_secondary']};
 }}
 {_scoped('QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical')} {{
     height: 0px;

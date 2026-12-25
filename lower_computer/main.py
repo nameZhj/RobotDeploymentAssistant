@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("VSIS_LORA_SERIAL_PORT", "none"),
         help="Optional legacy USB serial Wi-Fi listener ('none' by default to avoid hijacking onboard CH340/UART devices)",
     )
-    parser.add_argument("--lora-baud", type=int, default=9600, help="LoRa serial baudrate")
+    parser.add_argument("--lora-baud", type=int, default=9600, help="LingBridge serial baudrate")
     parser.add_argument("--motion-udp-host", default="127.0.0.1", help="G1 motion UDP target IP (default: 127.0.0.1)")
     parser.add_argument("--motion-udp-port", type=int, default=8899, help="G1 motion UDP target port (default: 8899)")
     parser.add_argument("--motion-udp-source-ip", default="127.0.0.1", help="Local bind IP for motion UDP socket")
@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     if port_arg and port_arg.lower() not in ("none", "off", "false", "disabled"):
         lora_daemon = LoraSerialWifiDaemon(ctx.lora_wifi, ctx.config_reader, port_arg, args.lora_baud)
         if lora_daemon.start():
-            print(f"[LowerComputer] LoRa Wi-Fi provisioning listener active on {lora_daemon.serial_port}@{args.lora_baud}")
+            print(f"[LowerComputer] LingBridge Wi-Fi provisioning listener active on {lora_daemon.serial_port}@{args.lora_baud}")
     srv = LowerComputerHttpServer(ctx, host=args.host, port=args.port)
     ctx.safety.schedule_startup_auto_relocalize()
     if not ctx.ros_bridge.is_ros_master_reachable() and ctx.navctl.is_available():

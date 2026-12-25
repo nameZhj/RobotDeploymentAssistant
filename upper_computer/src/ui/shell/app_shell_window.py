@@ -17,6 +17,7 @@ from src.services import PlaybackCoordinator, StudioStateService
 from src.ui.common.async_task import run_in_background
 from src.ui.common.teleop_key_filter import _is_text_input_widget
 from src.ui.design_system.tokens import C_TEXT_2
+from src.ui.design_system.brand_assets import load_brand_app_icon
 from src.ui.design_system.u_dialog import show_alert_dialog
 from src.ui.design_system.ugc_v3_qss import build_ugc_v3_stylesheet
 from src.ui.shell.fleet_live_pose_coordinator import FleetLivePoseCoordinator
@@ -61,6 +62,7 @@ class StudioAppShell(QMainWindow):
         self.setObjectName("StudioAppShell")
         cfg = get_settings()
         self.setWindowTitle(cfg.app_title)
+        if not (icon := load_brand_app_icon()).isNull(): self.setWindowIcon(icon)
         self.resize(cfg.ui_layout.default_width, cfg.ui_layout.default_height)
         self.setMinimumSize(cfg.ui_layout.min_width, cfg.ui_layout.min_height)
         self.setStyleSheet(build_ugc_v3_stylesheet())

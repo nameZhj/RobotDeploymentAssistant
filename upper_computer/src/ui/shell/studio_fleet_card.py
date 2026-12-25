@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from src.ui.design_system.tokens import C_ACCENT, C_DANGER, C_TEXT_1, C_TEXT_2, C_TEXT_3
+from src.ui.design_system.tokens import C_ACCENT, C_BASE, C_CONTROL, C_CONTROL_HOVER, C_DANGER, C_PANEL, C_TEXT_1, C_TEXT_2, C_TEXT_3, LINE, LINE_STRONG
 from src.ui.mapping.nav_relocalize_helper import format_motion_state_cn
 
 
@@ -46,7 +46,7 @@ class StudioFleetCard(QFrame):
         self.chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.chk.setStyleSheet(
             "QCheckBox { spacing: 0px; background: transparent; }"
-            "QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(236,239,243,0.34); background: #0e1015; }"
+            f"QCheckBox::indicator {{ width: 13px; height: 13px; border-radius: 2px; border: 1px solid {LINE_STRONG}; background: {C_BASE}; }}"
             f"QCheckBox::indicator:checked {{ background: {C_ACCENT}; border-color: {C_ACCENT}; }}"
         )
         self.chk.clicked.connect(lambda _c: self.toggled.emit(self.robot_id))
@@ -59,7 +59,7 @@ class StudioFleetCard(QFrame):
 
         self._model_lbl = QLabel("", info_wrap)
         self._ip_lbl = QLabel("", info_wrap)
-        self._ip_lbl.setStyleSheet("color: #94a3b8; font-size: 9px; font-family: Consolas, monospace; background: transparent;")
+        self._ip_lbl.setStyleSheet(f"color: {C_TEXT_2}; font-size: 9px; font-family: Consolas, monospace; background: transparent;")
         info_lay.addWidget(self._model_lbl)
         info_lay.addWidget(self._ip_lbl)
 
@@ -89,17 +89,18 @@ class StudioFleetCard(QFrame):
         self._estop_locked = bool(h.get("estop_locked"))
         alert = bool(h.get("safety_locked")) or self._estop_locked or self._has_conflict
 
-        bg = "rgba(46, 123, 247, 0.20)" if selected else "#16181f"
-        bg_hover = "rgba(46, 123, 247, 0.28)" if selected else "#1d212b"
-        border = C_DANGER if alert else (C_ACCENT if selected else "rgba(236, 239, 243, 0.14)")
-        hover_border = C_DANGER if alert else ("#6fa3ff" if selected else "rgba(236, 239, 243, 0.30)")
+        bg = C_CONTROL if selected else C_PANEL
+        bg_hover = C_CONTROL_HOVER if selected else C_CONTROL
+        border = C_DANGER if alert else (LINE_STRONG if selected else LINE)
+        left_bd = C_DANGER if alert else (C_ACCENT if selected else border)
+        hover_border = C_DANGER if alert else (C_ACCENT if selected else LINE_STRONG)
         self.setStyleSheet(
-            f"#StudioFleetPill {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+            f"#StudioFleetPill {{ background: {bg}; border: 1px solid {border}; border-left: 2px solid {left_bd}; border-radius: 3px; }}"
             f"#StudioFleetPill:hover {{ background: {bg_hover}; border-color: {hover_border}; }}"
         )
         self.chk.blockSignals(True); self.chk.setChecked(selected); self.chk.blockSignals(False)
         self._model_lbl.setText(f"G1-{self.robot_id}")
-        self._model_lbl.setStyleSheet(f"color: {'#f4f7fb' if selected else C_TEXT_1}; font-size: 11px; font-weight: {'600' if selected else '500'}; background: transparent;")
+        self._model_lbl.setStyleSheet(f"color: {C_TEXT_1}; font-size: 11px; font-weight: {'700' if selected else '500'}; background: transparent;")
         self._ip_lbl.setText(self.robot_ip or "未配置 IP")
 
         online = bool(h.get("online"))

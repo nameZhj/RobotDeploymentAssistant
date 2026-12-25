@@ -55,10 +55,10 @@ class WizardStep5Ready(QWidget):
         self._icon_lbl.setFixedSize(48, 48)
         tbox = QVBoxLayout(); tbox.setSpacing(3)
         self._title_lbl = QLabel("等待部署就绪校验", card)
-        self._title_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #f9fafb;")
+        self._title_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #F2F3EA;")
         self._desc_lbl = QLabel("将核对下位机通信、容器、自启、License 与核心运控状态。", card)
         self._desc_lbl.setWordWrap(True)
-        self._desc_lbl.setStyleSheet("font-size: 12px; color: #9ca3af;")
+        self._desc_lbl.setStyleSheet("font-size: 12px; color: #B2C4BC;")
         tbox.addWidget(self._title_lbl); tbox.addWidget(self._desc_lbl)
         hdr.addWidget(self._icon_lbl); hdr.addLayout(tbox, 1)
         cl.addLayout(hdr)
@@ -112,16 +112,16 @@ class WizardStep5Ready(QWidget):
         for item in checks:
             row = QFrame(self)
             ok = bool(item.get("ok"))
-            border = "rgba(56,189,248,60)" if pending else ("rgba(16,185,129,85)" if ok else "rgba(239,68,68,95)")
-            bg = "rgba(15,23,42,155)"
-            row.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}")
+            border = "rgba(255, 190, 140, 60)" if pending else ("rgba(143, 225, 190, 85)" if ok else "rgba(255, 150, 143, 95)")
+            bg = "rgba(29, 48, 46, 155)"
+            row.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 3px; }}")
             rl = QHBoxLayout(row); rl.setContentsMargins(14, 10, 14, 10); rl.setSpacing(10)
             name = QLabel(str(item.get("name") or ""), row)
-            name.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc; border: none; background: transparent;")
+            name.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA; border: none; background: transparent;")
             detail = QLabel(str(item.get("detail") or ""), row)
-            detail.setStyleSheet("font-size: 12px; color: #9ca3af; border: none; background: transparent;")
+            detail.setStyleSheet("font-size: 12px; color: #B2C4BC; border: none; background: transparent;")
             st_txt = "检测中" if pending else ("通过" if ok else "未通过")
-            st_fg = "#38bdf8" if pending else ("#34d399" if ok else "#f87171")
+            st_fg = "#FFD3B0" if pending else ("#8FE1BE" if ok else "#FF968F")
             st_lbl = QLabel(st_txt, row)
             st_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {st_fg}; border: none; background: transparent;")
             rl.addWidget(name); rl.addWidget(detail, 1); rl.addWidget(st_lbl)
@@ -131,7 +131,7 @@ class WizardStep5Ready(QWidget):
         self._first_fix_step = 0
         self.btn_enter.setEnabled(False)
         self.btn_goto_fix.hide()
-        self._style_icon("...", "#38bdf8", "rgba(56,189,248,28)", "#38bdf8")
+        self._style_icon("...", "#FFD3B0", "rgba(255, 190, 140, 28)", "#FFD3B0")
         self._title_lbl.setText("等待部署就绪校验")
         self._desc_lbl.setText("进入本页后自动执行 5 项实机校验，全部通过后可进入控制台。")
         self._render_checks(_IDLE_CHECKS, pending=True)
@@ -151,7 +151,7 @@ class WizardStep5Ready(QWidget):
         gen = self._check_gen
         self.btn_enter.setEnabled(False)
         self.btn_goto_fix.hide()
-        self._style_icon("...", "#38bdf8", "rgba(56,189,248,28)", "#38bdf8")
+        self._style_icon("...", "#FFD3B0", "rgba(255, 190, 140, 28)", "#FFD3B0")
         self._title_lbl.setText("正在校验部署状态...")
         self._desc_lbl.setText("正在实机核对通信、容器、自启、License 与核心运控...")
         self._render_checks(_IDLE_CHECKS, pending=True)
@@ -182,11 +182,11 @@ class WizardStep5Ready(QWidget):
         self._render_checks(checks, pending=False)
         self.btn_enter.setEnabled(ready)
         if ready:
-            self._style_icon("✓", "#34d399", "rgba(16,185,129,40)", "#10b981")
+            self._style_icon("✓", "#8FE1BE", "rgba(143, 225, 190, 40)", "#8FE1BE")
             self._title_lbl.setText("机器人环境部署就绪")
             self.btn_goto_fix.hide()
         else:
-            self._style_icon("!", "#f87171", "rgba(239,68,68,36)", "#ef4444")
+            self._style_icon("!", "#FF968F", "rgba(255, 150, 143, 36)", "#FF968F")
             self._title_lbl.setText("部署尚未就绪")
             if self._first_fix_step > 0:
                 self.btn_goto_fix.setText(f"返回第 {self._first_fix_step} 步处理")

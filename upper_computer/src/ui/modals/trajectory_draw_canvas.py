@@ -1,5 +1,5 @@
 # @file: src/ui/modals/trajectory_draw_canvas.py
-# @brief: Interactive 2D spline & freehand sketch canvas inside TrajectoryEditorModal with per-waypoint heading arrows & handles.
+# @brief: Interactive 2D waypoint canvas inside TrajectoryEditorModal with per-waypoint heading arrows & handles.
 # @exports: TrajectoryDrawCanvas
 
 from __future__ import annotations
@@ -23,24 +23,8 @@ from src.ui.design_system.tokens import C_ACCENT, C_OK, C_WARN
 _HEADING_LEN_M = 0.55
 
 
-def _rdp_simplify(pts: List[Tuple[float, float]], eps: float = 0.22) -> List[Tuple[float, float]]:
-    """Reduce freehand stroke samples into smooth sparse spline control points."""
-    if len(pts) < 3:
-        return pts
-    ax, ay = pts[0]; bx, by = pts[-1]; dx, dy = bx - ax, by - ay
-    denom = math.hypot(dx, dy); max_d, idx = -1.0, 0
-    for i in range(1, len(pts) - 1):
-        px, py = pts[i]
-        d = math.hypot(px - ax, py - ay) if denom < 1e-6 else abs(dy * px - dx * py + bx * ay - by * ax) / denom
-        if d > max_d:
-            max_d, idx = d, i
-    if max_d > eps:
-        return _rdp_simplify(pts[: idx + 1], eps)[:-1] + _rdp_simplify(pts[idx:], eps)
-    return [pts[0], pts[-1]]
-
-
 class TrajectoryDrawCanvas(QWidget):
-    """2D stage sketchpad supporting click-point placement, freehand brush, waypoint drag, and per-waypoint heading control."""
+    """2D waypoint canvas supporting click-point placement, waypoint drag, and per-waypoint heading control."""
 
     pointsChanged = Signal()
     pointSelected = Signal(int)
@@ -49,14 +33,13 @@ class TrajectoryDrawCanvas(QWidget):
         super().__init__(parent)
         self.state = state
         self.traj = traj
-        self.tool_mode: str = "click"  # "click" | "brush" | "move"
+        self.tool_mode: str = "click"  # "click" | "move"
         self.ppm: float = 42.0
         self.pan_offset = QPointF(0.0, 0.0)
         self.selected_idx: Optional[int] = len(traj.control_points) - 1 if traj.control_points else None
         self._drag_idx: Optional[int] = None
         self._drag_mode: str = ""  # "pos" | "yaw"
         self._pan_last: Optional[QPointF] = None
-        self._stroke_pts: List[Tuple[float, float]] = []
         self._preview_pts = []
         self.live_robot_pose: Optional[Tuple[float, float, float]] = None
         self.live_robot_label: str = ""; self._only_target_id: Optional[str] = None
@@ -172,10 +155,6 @@ class TrajectoryDrawCanvas(QWidget):
             poly.append(world_to_screen(float(self._preview_pts[-1, 1]), float(self._preview_pts[-1, 2]), origin, self.ppm))
             p.drawPolyline(poly)
 
-        if len(self._stroke_pts) >= 2:
-            p.setPen(QPen(QColor(C_WARN), 1.6, Qt.PenStyle.DashLine))
-            p.drawPolyline(QPolygonF([world_to_screen(x, y, origin, self.ppm) for x, y in self._stroke_pts]))
-
         for idx, cp in enumerate(self.traj.control_points):
             sc = world_to_screen(cp.x, cp.y, origin, self.ppm)
             is_sel = idx == self.selected_idx
@@ -235,9 +214,7 @@ class TrajectoryDrawCanvas(QWidget):
                 self.pointSelected.emit(idx)
                 self.update()
                 return
-        if self.tool_mode == "brush":
-            self._stroke_pts = [(round(wx, 3), round(wy, 3))]
-        elif self.tool_mode == "click":
+        if self.tool_mode == "click":
             yaw = 0.0
             if pts:
                 prev = pts[-1]
@@ -269,26 +246,9 @@ class TrajectoryDrawCanvas(QWidget):
                 cp.x, cp.y = round(wx, 3), round(wy, 3)
                 if cp.leveled_z is None: cp.leveled_z = self.state.live_poses.get_robot_leveled_z(default=None)
                 self.refresh_preview(); self.pointsChanged.emit()
-        elif self.tool_mode == "brush" and (e.buttons() & Qt.MouseButton.LeftButton):
-            self._stroke_pts.append((round(wx, 3), round(wy, 3)))
-            self.update()
 
     def mouseReleaseEvent(self, _e: QMouseEvent) -> None:
         self._drag_idx, self._drag_mode, self._pan_last = None, "", None
-        if self.tool_mode == "brush" and len(self._stroke_pts) >= 2:
-            simp = _rdp_simplify(self._stroke_pts, eps=0.25)
-            self._stroke_pts.clear()
-            new_cps: List[ControlPoint2D] = []
-            for i, (x, y) in enumerate(simp):
-                nx, ny = simp[i + 1] if i + 1 < len(simp) else simp[i]
-                px, py = simp[i - 1] if i > 0 else simp[i]
-                yaw = math.atan2(ny - y, nx - x) if i + 1 < len(simp) else (math.atan2(y - py, x - px) if i > 0 else 0.0)
-                new_cps.append(ControlPoint2D(x, y, round(yaw, 4), self.state.live_poses.get_robot_leveled_z(default=None)))
-            self.traj.control_points = new_cps
-            self.selected_idx = len(new_cps) - 1 if new_cps else None
-            self.refresh_preview()
-            self.pointsChanged.emit()
-            self.pointSelected.emit(self.selected_idx if self.selected_idx is not None else -1)
 
     def wheelEvent(self, e: QWheelEvent) -> None:
         factor = 1.12 if e.angleDelta().y() > 0 else 0.89

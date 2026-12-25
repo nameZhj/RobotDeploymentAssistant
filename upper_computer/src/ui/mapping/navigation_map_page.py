@@ -65,10 +65,10 @@ class NavigationMapPage(QWidget):
         self.center_panel.body_layout.addWidget(self.stack, 1)
 
         right_split = QSplitter(Qt.Orientation.Vertical, self)
-        right_split.setFixedWidth(296); right_split.setChildrenCollapsible(False)
+        right_split.setFixedWidth(340); right_split.setChildrenCollapsible(False)
         self.teleop_dock = TeleopMappingDock(state, right_split); self.teleop_dock.set_raw_cloud_provider(self._mapping_cloud_acc.get_raw_points)
         self.receipt_console = ReceiptConsoleWidget(right_split)
-        right_split.addWidget(self.teleop_dock); right_split.addWidget(self.receipt_console); right_split.setSizes([460, 220])
+        right_split.addWidget(self.teleop_dock); right_split.addWidget(self.receipt_console); right_split.setStretchFactor(0, 0); right_split.setStretchFactor(1, 1); right_split.setSizes([self.teleop_dock.sizeHint().height(), 480])
         lay.addWidget(self.lib_dock); lay.addWidget(self.center_panel, 1); lay.addWidget(right_split)
 
         self.mode_switch.currentChanged.connect(self._on_view_mode_changed)

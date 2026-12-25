@@ -67,16 +67,16 @@ class FleetTargetBanner(QFrame):
 
         self.setObjectName("FleetTargetBanner")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet("QFrame#FleetTargetBanner { background-color: #111827; border: 1px solid rgba(59, 130, 246, 51); border-radius: 10px; }")
+        self.setStyleSheet("QFrame#FleetTargetBanner { background-color: #1D302E; border: 1px solid rgba(130, 150, 141, 51); border-radius: 3px; }")
         root = QVBoxLayout(self); root.setContentsMargins(14, 10, 14, 10); root.setSpacing(10)
         hdr = QHBoxLayout(); hdr.setSpacing(10)
-        title = QLabel("控制目标与编队", self); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f9fafb;")
+        title = QLabel("控制目标与编队", self); title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F2F3EA;")
         hdr.addWidget(title); hdr.addStretch(1)
 
-        pill = QFrame(self); pill.setStyleSheet("QFrame { background: rgba(15, 23, 42, 184); border: 1px solid rgba(255, 255, 255, 26); border-radius: 14px; }")
+        pill = QFrame(self); pill.setStyleSheet("QFrame { background: rgba(29, 48, 46, 184); border: 1px solid rgba(255, 255, 255, 26); border-radius: 3px; }")
         p_lay = QHBoxLayout(pill); p_lay.setContentsMargins(10, 4, 10, 4); p_lay.setSpacing(6)
-        dot = QFrame(pill); dot.setFixedSize(8, 8); dot.setStyleSheet("QFrame { background: #10b981; border: none; border-radius: 4px; }")
-        self._summary_lbl = QLabel("已选: 无", pill); self._summary_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; background: transparent; border: none;")
+        dot = QFrame(pill); dot.setFixedSize(8, 8); dot.setStyleSheet("QFrame { background: #8FE1BE; border: none; border-radius: 4px; }")
+        self._summary_lbl = QLabel("已选: 无", pill); self._summary_lbl.setStyleSheet("color: #B2C4BC; font-size: 12px; background: transparent; border: none;")
         p_lay.addWidget(dot); p_lay.addWidget(self._summary_lbl)
 
         self._btn_select_all = _mk_btn(self, "全选", "全选 (Ctrl+A)", self.toggle_select_all)
@@ -249,7 +249,7 @@ class FleetTargetBanner(QFrame):
         _clear_layout(self._flow_lay)
         if not self._state.fleet:
             empty = QWidget(self._flow_host); el = QVBoxLayout(empty); el.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            for txt, css in (("暂无在线机器人", "color: #f9fafb; font-size: 13px; font-weight: 600;"), ("点击扫描、添加机器人，或在运维中心管理设备", "color: #6b7280; font-size: 12px;")):
+            for txt, css in (("暂无在线机器人", "color: #F2F3EA; font-size: 13px; font-weight: 600;"), ("点击扫描、添加机器人，或在运维中心管理设备", "color: #7F968C; font-size: 12px;")):
                 lbl = QLabel(txt, empty); lbl.setAlignment(Qt.AlignmentFlag.AlignCenter); lbl.setStyleSheet(css); el.addWidget(lbl)
             self._flow_lay.addWidget(empty, 1); self._set_select_all_ui(False, False); self._summary_lbl.setText("已选: 无")
         else:

@@ -54,7 +54,7 @@ class UMessageDialog(QDialog):
         card = QFrame(self)
         card.setObjectName("msgCard")
         card.setStyleSheet(
-            f"QFrame#msgCard {{ background-color: {C_FLOAT}; border: 1px solid {C_FLOAT_EDGE}; border-radius: 10px; }}"
+            f"QFrame#msgCard {{ background-color: {C_FLOAT}; border: 1px solid {C_FLOAT_EDGE}; border-radius: 3px; }}"
         )
         outer.addWidget(card)
 
@@ -207,7 +207,7 @@ def show_choice_dialog(
 
 
 _FIELD_CSS = (
-    f"background: {C_CARD}; color: {C_TEXT_1}; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 10px; font-size: 13px;"
+    f"background: {C_CARD}; color: {C_TEXT_1}; border: 1px solid {LINE}; border-radius: 3px; padding: 6px 10px; font-size: 13px;"
 )
 
 

@@ -57,7 +57,7 @@ class WizardStep1Connect(QWidget):
         ll.addWidget(QLabel("连接机器人", left))
 
         ll.addWidget(QLabel("机器人 IP", left))
-        self.host_input = _mk_edit(left, "192.168.123.164"); ll.addWidget(self.host_input)
+        self.host_input = _mk_edit(left, "192.168.123.164", "有线或同网段 Wi-Fi IP"); ll.addWidget(self.host_input)
 
         row_pu = QHBoxLayout(); row_pu.setSpacing(10)
         c_p = QVBoxLayout(); c_p.setSpacing(4); c_p.addWidget(QLabel("SSH 端口", left))
@@ -90,7 +90,7 @@ class WizardStep1Connect(QWidget):
         rl.addWidget(QLabel("本机网卡与扫描", right))
 
         nic_box = QFrame(right); nic_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        nic_box.setStyleSheet("QFrame { background: rgba(15,23,42,140); border: 1px solid rgba(56,189,248,51); border-radius: 8px; }")
+        nic_box.setStyleSheet("QFrame { background: rgba(29, 48, 46, 140); border: 1px solid rgba(255, 190, 140, 51); border-radius: 3px; }")
         nl = QVBoxLayout(nic_box); nl.setContentsMargins(12, 10, 12, 10); nl.setSpacing(8)
         nh = QHBoxLayout(); nh.addWidget(QLabel("以太网卡", nic_box)); nh.addStretch(1)
         nh.addWidget(_mk_btn(nic_box, "刷新", self.refresh_interfaces, css="padding: 4px 10px; font-size: 11px;", min_h=26))
@@ -100,16 +100,16 @@ class WizardStep1Connect(QWidget):
         self.nic_combo = QComboBox(nic_box); self.nic_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.nic_combo.setMinimumHeight(34)
         self.nic_combo.addItem("正在检测网卡...", ""); self.nic_combo.currentIndexChanged.connect(self._on_nic_selected); nl.addWidget(self.nic_combo)
         self.nic_badge = QLabel("正在读取网卡状态...", nic_box); self.nic_badge.setMinimumHeight(28)
-        self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 4px; background: rgba(255,255,255,10); color: #9ca3af;")
+        self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 3px; background: rgba(255,255,255,10); color: #B2C4BC;")
         nl.addWidget(self.nic_badge)
         self._btn_static = _mk_btn(
             nic_box, "设为 192.168.123.200", self.set_selected_nic_static,
-            css="QPushButton { padding: 6px 12px; background: rgba(245,158,11,41); border: 1px solid rgba(251,191,36,140); color: #fcd34d; font-size: 12px; font-weight: 700; }", min_h=34,
+            css="QPushButton { padding: 6px 12px; background: rgba(240, 184, 90, 41); border: 1px solid rgba(251,191,36,140); color: #F3DCB2; font-size: 12px; font-weight: 700; }", min_h=34,
         )
         nl.addWidget(self._btn_static); rl.addWidget(nic_box)
 
         sh = QHBoxLayout(); sh.addWidget(QLabel("设备扫描", right)); sh.addStretch(1)
-        self._lbl_scan_status = QLabel("未扫描", right); self._lbl_scan_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self._lbl_scan_status = QLabel("未扫描", right); self._lbl_scan_status.setStyleSheet("color: #B2C4BC; font-size: 11px;")
         self._btn_scan = _mk_btn(right, "扫描", self.run_network_scan, home_btn="primary", css="padding: 4px 12px; font-size: 12px;", min_h=28)
         sh.addWidget(self._lbl_scan_status); sh.addWidget(self._btn_scan); rl.addLayout(sh)
 
@@ -165,7 +165,7 @@ class WizardStep1Connect(QWidget):
             if real_host: self.host_input.setText(real_host)
             self.port_spin.setValue(real_port)
             self.targetConnected.emit(real_host, real_port)
-            ch = str(r.get("channel_label") or ("LoRa 串口 SSH" if r.get("transport_mode") == "lora_serial" else "SSH"))
+            ch = str(r.get("channel_label") or ("LingBridge" if r.get("transport_mode") == "lora_serial" else "SSH"))
             self._toast(f"{ch} 已连接 ({real_host})", "success")
             self.statusChanged.emit()
         else:
@@ -197,13 +197,13 @@ class WizardStep1Connect(QWidget):
     def _update_nic_badge(self, nic: Optional[Dict[str, Any]]) -> None:
         if not nic:
             self.nic_badge.setText("未检测到网卡")
-            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 4px; background: rgba(255,255,255,10); color: #6b7280;")
+            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 3px; background: rgba(255,255,255,10); color: #7F968C;")
         elif nic.get("is_robot_subnet"):
             self.nic_badge.setText(f"网卡就绪：{nic.get('ip') or ''}")
-            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 4px; background: rgba(16,185,129,31); border: 1px solid rgba(16,185,129,76); color: #10b981; font-weight: 600;")
+            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 3px; background: rgba(143, 225, 190, 31); border: 1px solid rgba(143, 225, 190, 76); color: #8FE1BE; font-weight: 600;")
         else:
             self.nic_badge.setText(f"当前 IP：{nic.get('ip') or '未分配'}，连接时将自动配置或走串口")
-            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 4px; background: rgba(245,158,11,31); border: 1px solid rgba(245,158,11,76); color: #f59e0b; font-weight: 600;")
+            self.nic_badge.setStyleSheet("font-size: 12px; padding: 5px 8px; border-radius: 3px; background: rgba(240, 184, 90, 31); border: 1px solid rgba(240, 184, 90, 76); color: #F0B85A; font-weight: 600;")
 
     def set_selected_nic_static(self) -> None:
         if not (nic_name := str(self.nic_combo.currentData() or "")):
@@ -217,7 +217,7 @@ class WizardStep1Connect(QWidget):
         if self._closing: return
         if isinstance(res, dict) and res.get("success"):
             self.refresh_interfaces(); self.nic_badge.setText(f"网卡 [{html.escape(nic_name)}] 已设为 192.168.123.200")
-            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 4px; background: rgba(16,185,129,31); color: #34d399; font-weight: 600;")
+            self.nic_badge.setStyleSheet("font-size: 11px; padding: 4px 8px; border-radius: 3px; background: rgba(143, 225, 190, 31); color: #8FE1BE; font-weight: 600;")
         else: self._toast((res.get("msg") if isinstance(res, dict) else "") or "设置本机网卡 IP 失败（可能需要管理员权限）", "error")
 
     def restore_nic_dhcp(self) -> None:
@@ -241,14 +241,14 @@ class WizardStep1Connect(QWidget):
                 self._last_wifi_scan_ip = ip
 
     def run_network_scan(self) -> None:
-        self._set_scan_combo([("正在扫描同网段设备...", "")], "扫描中...", "#00f0ff")
+        self._set_scan_combo([("正在扫描同网段设备...", "")], "扫描中...", "#FFBE8C")
         ips = [self.host_input.text().strip()] + [str(n.get("ip") or "") for n in self._cached_nics if n.get("is_up")]
         run_in_background(lambda: scan_multi_subnet_op(ips, include_ssh=True), busy_widgets=[self._btn_scan], on_done=lambda r: self.render_scan_results((r or {}).get("devices") if isinstance(r, dict) else []), on_error=lambda e: self.render_scan_results(None, error_msg=f"扫描失败: {e}"))
 
     def render_scan_results(self, devices: Optional[List[Dict[str, Any]]], error_msg: str = "") -> None:
         if self._closing: return
         if error_msg or not devices:
-            self._set_scan_combo([(error_msg or "未发现活跃设备", "")], "扫描失败" if error_msg else "未发现设备", "#f87171" if error_msg else "#fbbf24")
+            self._set_scan_combo([(error_msg or "未发现活跃设备", "")], "扫描失败" if error_msg else "未发现设备", "#FF968F" if error_msg else "#F0B85A")
             return self._toast(error_msg or "未发现活跃设备，请检查网线或网段", "error" if error_msg else "warning")
         items = []
         for d in devices:
@@ -260,7 +260,7 @@ class WizardStep1Connect(QWidget):
             items.append((" · ".join(parts), ip))
             if ip and not is_wired_mgmt_ip(ip) and not self._last_wifi_scan_ip:
                 self._last_wifi_scan_ip = ip
-        self._set_scan_combo(items, f"发现 {len(devices)} 台", "#34d399")
+        self._set_scan_combo(items, f"发现 {len(devices)} 台", "#8FE1BE")
         self._on_scan_device_selected()
 
     def cleanup(self) -> None:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from src.network.network_constants import WIRED_DEFAULT_ROBOT_IP
 from src.services.home_deploy_ops import config_autostart_op
 from src.ui.common.async_task import run_in_background
+from src.ui.design_system.brand_assets import BRAND_NAME, BRAND_SYMBOL_APRICOT, load_brand_app_icon, make_brand_label
 from src.ui.home.home_theme import build_home_stylesheet
 from src.ui.home.ops_tab_env_license import OpsTabEnvLicense
 from src.ui.home.ops_tab_image import OpsTabImage
@@ -59,7 +60,9 @@ class OpsCenterModal(QDialog):
         self.active_tab = "tab-robots"
 
         self.setObjectName("OpsCenterModal")
-        self.setWindowTitle("VSISLAB 机器人运维与调试中心")
+        self.setWindowTitle(f"{BRAND_NAME} - 运维与调试中心")
+        if not (icon := load_brand_app_icon()).isNull():
+            self.setWindowIcon(icon)
         self.setModal(True)
         self.setWindowFlags(
             self.windowFlags()
@@ -78,7 +81,7 @@ class OpsCenterModal(QDialog):
         self._sidebar_nav = self._build_sidebar(); body_lay.addWidget(self._sidebar_nav)
 
         self.stack = QStackedWidget(body)
-        self.stack.setStyleSheet("QStackedWidget { background: #0b1120; }")
+        self.stack.setStyleSheet("QStackedWidget { background: #132120; }")
         self.tab_robots = OpsTabRobots(fleet_banner=fleet_banner, toast_mgr=toast_mgr, parent=self.stack)
         ctx_getter = self.target_bar.current_context
         self.tab_network = OpsTabNetwork(fleet_banner=fleet_banner, toast_mgr=toast_mgr, target_ip_getter=self.target_bar.current_ip, target_ctx_getter=ctx_getter, parent=self.stack)
@@ -117,10 +120,11 @@ class OpsCenterModal(QDialog):
 
     def _build_header(self) -> QFrame:
         bar = QFrame(self)
-        bar.setStyleSheet("QFrame { background: #0f172a; border-bottom: 1px solid rgba(255,255,255,24); }")
-        hl = QHBoxLayout(bar); hl.setContentsMargins(18, 12, 18, 12)
-        title = QLabel("VSISLAB 机器人运维与调试中心", bar)
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f9fafb; border: none;")
+        bar.setStyleSheet("QFrame { background: #1D302E; border-bottom: 1px solid rgba(255,255,255,24); }")
+        hl = QHBoxLayout(bar); hl.setContentsMargins(18, 12, 18, 12); hl.setSpacing(8)
+        hl.addWidget(make_brand_label(BRAND_SYMBOL_APRICOT, height_px=20, parent=bar))
+        title = QLabel(f"{BRAND_NAME} - 运维与调试中心", bar)
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #F2F3EA; border: none;")
         hl.addWidget(title); hl.addStretch(1)
         self.target_bar = OpsTargetBar(toast_mgr=self._toast_mgr, parent=bar)
         hl.addWidget(self.target_bar)
@@ -128,7 +132,7 @@ class OpsCenterModal(QDialog):
 
     def _build_sidebar(self) -> QFrame:
         nav = QFrame(self); nav.setFixedWidth(230)
-        nav.setStyleSheet("QFrame { background: #0f172a; border-right: 1px solid rgba(255,255,255,20); }")
+        nav.setStyleSheet("QFrame { background: #1D302E; border-right: 1px solid rgba(255,255,255,20); }")
         vl = QVBoxLayout(nav); vl.setContentsMargins(12, 14, 12, 14); vl.setSpacing(6)
         self._nav_buttons: List[Tuple[str, QPushButton]] = []
         for key, label in OPS_TABS:
@@ -142,15 +146,15 @@ class OpsCenterModal(QDialog):
     def _build_placeholder(self, key: str, label: str) -> QFrame:
         ph = QFrame(self.stack); ph.setProperty("homeCard", True)
         vl = QVBoxLayout(ph); vl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lb = QLabel(f"{label} ({key})", ph); lb.setStyleSheet("color: #94a3b8; font-size: 14px;")
+        lb = QLabel(f"{label} ({key})", ph); lb.setStyleSheet("color: #B2C4BC; font-size: 14px;")
         vl.addWidget(lb); return ph
 
     def _update_nav_styles(self) -> None:
         for key, btn in self._nav_buttons:
             if key == self.active_tab:
-                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 8px; background: rgba(0,210,255,41); border: 1px solid #00f0ff; color: #00f0ff; font-weight: 700; font-size: 13px; }"
+                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 3px; background: rgba(255, 190, 140, 41); border: 1px solid #FFBE8C; color: #FFBE8C; font-weight: 700; font-size: 13px; }"
             else:
-                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: #9ca3af; font-weight: 500; font-size: 13px; } QPushButton:hover { background: rgba(255,255,255,14); color: #f8fafc; }"
+                css = "QPushButton { text-align: left; padding: 9px 14px; border-radius: 3px; background: transparent; border: 1px solid transparent; color: #B2C4BC; font-weight: 500; font-size: 13px; } QPushButton:hover { background: rgba(255,255,255,14); color: #F2F3EA; }"
             btn.setStyleSheet(css)
 
     @staticmethod
@@ -236,7 +240,7 @@ class OpsCenterModal(QDialog):
     def handle_diag_fix_action(self, action: str) -> None:
         """Route all 6 smart-diagnostics fix actions matching LogViewer.triggerFix."""
         if action == "fix_ch341":
-            self._toast("请通过 CH340 LoRa 串口在「网络管理」配网，或接入「一键部署向导」检查裸机驱动", "info")
+            self._toast("请通过 LingBridge 在「网络管理」配网，或接入「一键部署向导」检查裸机驱动", "info")
             self.switch_tab("tab-network", True)
         elif action == "goto_license":
             self.switch_tab("tab-license", True)

@@ -75,8 +75,8 @@ class OpsTabLogs(QWidget):
         vl.addLayout(self._build_toolbar_row2())
 
         self.console = QTextBrowser(self.main_card); self.console.setOpenLinks(False)
-        self.console.setStyleSheet("background: #050912; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1;")
-        self.console.setHtml("<div style='color:#94a3b8;'>正在监听日志输出...</div>")
+        self.console.setStyleSheet("background: #0E1A19; border: 1px solid #293F3B; border-radius: 3px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; color: #B2C4BC;")
+        self.console.setHtml("<div style='color:#B2C4BC;'>正在监听日志输出...</div>")
         vl.addWidget(self.console, 1); root.addWidget(self.main_card, 1)
         self.render_diagnostics([]); self._sync_source_buttons()
 
@@ -157,7 +157,7 @@ class OpsTabLogs(QWidget):
 
     def reset_for_target_change(self) -> None:
         self._target_seq += 1; self._last_container_fetch_at = 0.0; self.last_raw_text = ""
-        self.console.setHtml("<div style='color:#94a3b8;'>已切换单机目标，等待加载日志...</div>")
+        self.console.setHtml("<div style='color:#B2C4BC;'>已切换单机目标，等待加载日志...</div>")
         self.render_diagnostics([])
 
     def _refresh_container_fallback(self, target_container: str = "") -> None:
@@ -169,8 +169,8 @@ class OpsTabLogs(QWidget):
     def fetch_current_logs(self, is_background: bool = False) -> None:
         if self._is_lora_mode():
             self._auto_timer.stop()
-            self.last_raw_text = "当前通过 LoRa 串口连接，仅支持「网络管理」配网；实时日志诊断需接入有线或无线网络。"
-            self.console.setHtml(f"<div style='color:#fbbf24;padding:10px;'>{self.last_raw_text}</div>")
+            self.last_raw_text = "当前通过 LingBridge 连接，仅支持「网络管理」配网；实时日志诊断需接入有线或无线网络。"
+            self.console.setHtml(f"<div style='color:#F0B85A;padding:10px;'>{self.last_raw_text}</div>")
             self.render_diagnostics([]); return
         lt, c_name, lines, tip, seq = self.current_log_type, self.current_container or "vsis_g1", self.current_lines, self._target_ip(), self._target_seq
         run_in_background(lambda: fetch_logs_op(lt, c_name, lines, robot_ip=tip), on_done=lambda r, s=seq: self._on_logs_done(r, is_background, s), on_error=lambda e, s=seq: self._on_logs_err(e, is_background, s))
@@ -201,18 +201,18 @@ class OpsTabLogs(QWidget):
         _clear_lay(self._diag_lay); alerts = build_diag_alert_model(diagnostics)
         if not alerts:
             ok_lbl = QLabel("智能诊断：未发现异常故障，各组件运行指标正常。", self.diag_box)
-            ok_lbl.setStyleSheet("padding: 8px 12px; background: rgba(16,185,129,28); border: 1px solid rgba(16,185,129,90); border-radius: 6px; color: #34d399; font-size: 12px;")
+            ok_lbl.setStyleSheet("padding: 8px 12px; background: rgba(143, 225, 190, 28); border: 1px solid rgba(143, 225, 190, 90); border-radius: 3px; color: #8FE1BE; font-size: 12px;")
             self._diag_lay.addWidget(ok_lbl); return
         for a in alerts:
             is_danger = a["severity"] == "danger"
-            border, bg = ("rgba(239,68,68,140)", "rgba(239,68,68,28)") if is_danger else ("rgba(245,158,11,140)", "rgba(245,158,11,26)")
-            card = QFrame(self.diag_box); card.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}")
+            border, bg = ("rgba(255, 150, 143, 140)", "rgba(255, 150, 143, 28)") if is_danger else ("rgba(240, 184, 90, 140)", "rgba(240, 184, 90, 26)")
+            card = QFrame(self.diag_box); card.setStyleSheet(f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 3px; }}")
             hl = QHBoxLayout(card); hl.setContentsMargins(12, 8, 12, 8); hl.setSpacing(10)
             info = QVBoxLayout(); info.setSpacing(3)
-            tl = QLabel(a["title"], card); tl.setStyleSheet("color:#f8fafc;font-weight:700;font-size:13px;border:none;background:transparent;")
-            dl = QLabel(a["description"], card); dl.setWordWrap(True); dl.setStyleSheet("color:#cbd5e1;font-size:12px;border:none;background:transparent;")
+            tl = QLabel(a["title"], card); tl.setStyleSheet("color:#F2F3EA;font-weight:700;font-size:13px;border:none;background:transparent;")
+            dl = QLabel(a["description"], card); dl.setWordWrap(True); dl.setStyleSheet("color:#B2C4BC;font-size:12px;border:none;background:transparent;")
             ml = QLabel(f"匹配特征: {a['matched_text']}", card); ml.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            ml.setStyleSheet("color:#9ca3af;font-family:Consolas,monospace;font-size:11px;background:rgba(0,0,0,76);padding:3px 6px;border-radius:4px;border:none;")
+            ml.setStyleSheet("color:#B2C4BC;font-family:Consolas,monospace;font-size:11px;background:rgba(0,0,0,76);padding:3px 6px;border-radius: 3px;border:none;")
             info.addWidget(tl); info.addWidget(dl); info.addWidget(ml); hl.addLayout(info, 1)
             btns = QVBoxLayout(); btns.setSpacing(4)
             btns.addWidget(_btn(a["fix_title"], card, "danger" if is_danger else "primary", lambda _c=False, act=a["fix_action"]: self.fixActionRequested.emit(act)))
@@ -243,7 +243,7 @@ class OpsTabLogs(QWidget):
         self._toast(f"日志已导出为 {Path(path).name}", "success")
 
     def clear_logs(self) -> None:
-        self.last_raw_text = ""; self.console.setHtml("<div style='color:#64748b;'>（日志已清空）</div>")
+        self.last_raw_text = ""; self.console.setHtml("<div style='color:#7F968C;'>（日志已清空）</div>")
 
     def _on_auto_tick(self) -> None:
         if self._is_active and not self._closing and self.chk_autorefresh.isChecked(): self.fetch_current_logs(True)

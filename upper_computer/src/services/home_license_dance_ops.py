@@ -23,7 +23,7 @@ from src.services.home_task_stream import QtTaskStreamEmitter, run_streaming_tas
 
 _logger = logging.getLogger(__name__)
 _REDUNDANT_TOP_DIRS = ("config_vsis", "mimic_exp2", "mimic", "dances", "secure")
-_NO_TARGET_MSG = "未连接单机 IP 目标（若当前为 LoRa 串口，请先通过「网络管理」配网或接入有线网线）"
+_NO_TARGET_MSG = "未连接单机 IP 目标，若当前为 LingBridge 请先在「网络管理」配网或接入网线"
 
 
 def _clean_ip(robot_ip: str = "", strict_target: bool = True) -> str:

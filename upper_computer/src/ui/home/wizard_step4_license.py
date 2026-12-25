@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
+from src.services.home_conn_ops import run_startup_check_op
 from src.services.home_deploy_ops import get_robot_process_status_op, start_robot_processes_op
 from src.services.home_license_dance_ops import deploy_license_op, get_machine_id_op, parse_and_verify_license_op
 from src.services.home_task_stream import QtTaskStreamEmitter
@@ -47,16 +48,16 @@ class _LicenseDropZone(QFrame):
         super().__init__(parent)
         self.setAcceptDrops(True); self.setCursor(Qt.CursorShape.PointingHandCursor); self.setMinimumHeight(108)
         self.setStyleSheet(
-            "QFrame { border: 1.5px dashed #334155; border-radius: 8px; background: rgba(15,23,42,140); }"
-            "QFrame:hover { border-color: #00f0ff; background: rgba(0,240,255,14); }"
+            "QFrame { border: 1.5px dashed #3D514D; border-radius: 3px; background: rgba(29, 48, 46, 140); }"
+            "QFrame:hover { border-color: #FFBE8C; background: rgba(255, 190, 140, 14); }"
         )
         vl = QVBoxLayout(self); vl.setAlignment(Qt.AlignmentFlag.AlignCenter); vl.setSpacing(6)
         self.title_lbl = QLabel("点击选择或拖拽 license.json 文件到此处", self)
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title_lbl.setStyleSheet("border: none; background: transparent; color: #e2e8f0; font-size: 13px; font-weight: 600;")
+        self.title_lbl.setStyleSheet("border: none; background: transparent; color: #F2F3EA; font-size: 13px; font-weight: 600;")
         sub = QLabel("仅接受 .json 授权文件；校验通过后将自动部署并拉起核心服务", self)
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("border: none; background: transparent; color: #94a3b8; font-size: 11px;")
+        sub.setStyleSheet("border: none; background: transparent; color: #B2C4BC; font-size: 11px;")
         vl.addWidget(self.title_lbl); vl.addWidget(sub)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -109,10 +110,10 @@ class WizardStep4License(QWidget):
         self.machine_id_input = QLineEdit("", mc); self.machine_id_input.setReadOnly(True)
         self.machine_id_input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.machine_id_input.setPlaceholderText("正在获取下位机 64 位机器码...")
-        self.machine_id_input.setStyleSheet("font-family: Consolas, monospace; font-size: 12px; color: #38bdf8;")
+        self.machine_id_input.setStyleSheet("font-family: Consolas, monospace; font-size: 12px; color: #FFD3B0;")
         ml.addWidget(self.machine_id_input)
         mh = QLabel("请将此 64 位机器码发送给管理员以获取对应的 license.json 授权文件。", mc)
-        mh.setStyleSheet("color: #9ca3af; font-size: 11px;"); ml.addWidget(mh); root.addWidget(mc)
+        mh.setStyleSheet("color: #B2C4BC; font-size: 11px;"); ml.addWidget(mh); root.addWidget(mc)
 
         # Card 2: License Drop & Verification
         lc = QFrame(self); lc.setProperty("homeCard", True)
@@ -128,7 +129,7 @@ class WizardStep4License(QWidget):
         ll.addWidget(self.drop_zone)
 
         self.lbl_lic_info = QLabel("尚未导入授权文件", lc); self.lbl_lic_info.setWordWrap(True)
-        self.lbl_lic_info.setStyleSheet("color: #94a3b8; font-size: 11px; padding: 6px 8px; background: rgba(15,23,42,120); border-radius: 6px;")
+        self.lbl_lic_info.setStyleSheet("color: #B2C4BC; font-size: 11px; padding: 6px 8px; background: rgba(29, 48, 46, 120); border-radius: 3px;")
         ll.addWidget(self.lbl_lic_info); root.addWidget(lc)
 
         # Card 3: Service launch & dual badges
@@ -142,8 +143,8 @@ class WizardStep4License(QWidget):
         st.addWidget(self.badge_ctrl); st.addWidget(self.badge_http); st.addStretch(1); st.addWidget(self.btn_start_svc); sl.addLayout(st)
 
         pr = QHBoxLayout()
-        self.lbl_proc_status = QLabel("等待授权部署后自动启动核心服务...", sc); self.lbl_proc_status.setStyleSheet("color: #cbd5e1; font-size: 11px;")
-        self.lbl_proc_pct = QLabel("0%", sc); self.lbl_proc_pct.setStyleSheet("color: #00f0ff; font-weight: 700; font-size: 11px;")
+        self.lbl_proc_status = QLabel("等待授权部署后自动启动核心服务...", sc); self.lbl_proc_status.setStyleSheet("color: #B2C4BC; font-size: 11px;")
+        self.lbl_proc_pct = QLabel("0%", sc); self.lbl_proc_pct.setStyleSheet("color: #FFBE8C; font-weight: 700; font-size: 11px;")
         pr.addWidget(self.lbl_proc_status); pr.addStretch(1); pr.addWidget(self.lbl_proc_pct)
         self.proc_bar = QProgressBar(sc); self.proc_bar.setRange(0, 100); self.proc_bar.setTextVisible(False); self.proc_bar.setFixedHeight(6)
         sl.addLayout(pr); sl.addWidget(self.proc_bar); root.addWidget(sc); root.addStretch(1)
@@ -155,20 +156,24 @@ class WizardStep4License(QWidget):
 
     @staticmethod
     def _title_lbl(text: str, parent: QWidget) -> QLabel:
-        lbl = QLabel(text, parent); lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #f9fafb;"); return lbl
+        lbl = QLabel(text, parent); lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F2F3EA;"); return lbl
 
     @staticmethod
     def _style_badge(badge: QLabel, running: bool) -> None:
-        bg, fg = ("rgba(16,185,129,40)", "#34d399") if running else ("rgba(100,116,139,35)", "#94a3b8")
-        badge.setStyleSheet(f"background: {bg}; color: {fg}; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600;")
+        bg, fg = ("rgba(143, 225, 190, 40)", "#8FE1BE") if running else ("rgba(100,116,139,35)", "#B2C4BC")
+        badge.setStyleSheet(f"background: {bg}; color: {fg}; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 600;")
 
     def _toast(self, msg: str, kind: str = "info") -> None:
         if self._toast_mgr is not None:
             self._toast_mgr.show_toast(msg, kind)
 
     def on_enter(self, auto_trigger: bool = True) -> None:
-        self._auto_advance_pending = False
-        self.fetch_machine_id(); self.refresh_process_status()
+        self._auto_advance_pending = False; self.fetch_machine_id(); self.refresh_process_status()
+        if (tip := self._target_ip()):
+            run_in_background(lambda: run_startup_check_op(robot_ip=tip, allow_fleet_fallback=False), on_done=self._on_existing_lic_checked)
+    def _on_existing_lic_checked(self, res: Any) -> None:
+        if not self._closing and isinstance(res, dict) and res.get("has_license") and res.get("license_valid") and not self._selected_path:
+            self.lbl_lic_info.setText("已检测到有效 License 授权，可直接下一步或重新拖入替换")
 
     def _target_ip(self) -> str: return str(self._target_ip_getter() or "").strip() if self._target_ip_getter else ""
 

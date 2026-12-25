@@ -38,7 +38,7 @@ class ReceiptConsoleWidget(QFrame):
         self._collapsed = False
         self._dirty = False
         self._known_robots: set[str] = set()
-        self.setStyleSheet(f"ReceiptConsoleWidget {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 6px; }}")
+        self.setStyleSheet(f"ReceiptConsoleWidget {{ background: {C_CARD}; border: 1px solid {LINE}; border-radius: 3px; }}")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 4)
@@ -82,7 +82,7 @@ class ReceiptConsoleWidget(QFrame):
         self.view.setReadOnly(True)
         self.view.setMaximumBlockCount(_MAX_ITEMS)
         self.view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.view.setStyleSheet(f"background: {C_BASE}; font-family: {FONT_MONO}; font-size: 10px; border: 1px solid {LINE}; border-radius: 4px;")
+        self.view.setStyleSheet(f"background: {C_BASE}; font-family: {FONT_MONO}; font-size: 10px; border: 1px solid {LINE}; border-radius: 3px;")
         bl.addWidget(self.view, 1)
         root.addWidget(self._body, 1)
 

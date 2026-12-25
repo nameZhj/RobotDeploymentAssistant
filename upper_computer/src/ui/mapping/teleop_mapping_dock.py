@@ -36,7 +36,6 @@ class TeleopMappingDock(UPanel):
     def __init__(self, state: StudioStateService, parent: QWidget | None = None) -> None:
         super().__init__(title="遥控建图", header_widgets=[], parent=parent, help_text="与主页移动转向控制一致：W/S 前后、A/D 左右、Q/E 转向、空格急停、1站/2步。开启右上角「启动遥控」后也可在任意页面控制。")
         self.state = state
-        self.setFixedWidth(296)
         self.body_layout.setSpacing(8)
         self._teleop_lock, self._pad_buttons, self._raw_cloud_provider = threading.Lock(), {}, None
         self._online_by_ip: Dict[str, bool] = {}

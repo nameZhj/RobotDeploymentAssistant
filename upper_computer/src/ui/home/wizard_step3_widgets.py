@@ -19,7 +19,7 @@ LOAD_STAGES = (
     ("[STEP 2/", 30.0, "正在解压镜像归档 (预计 30~60 秒)..."),
     ("[STEP 3/", 55.0, "正在导入 Docker 镜像..."),
     ("固化启动容器", 75.0, "正在启动容器 vsis_g1 并同步配置..."),
-    ("[5/6]", 90.0, "正在自动部署下位机 :8090 与桥接..."),
+    ("初始化主控程序", 90.0, "初始化主控程序"),
 )
 
 
@@ -33,7 +33,7 @@ def mk_wiz_btn(text: str, parent: QWidget, variant: str = "", on_click: Optional
     return btn
 
 
-def mk_wiz_lbl(text: str, parent: QWidget, css: str = "color: #9ca3af; font-size: 11px;") -> QLabel:
+def mk_wiz_lbl(text: str, parent: QWidget, css: str = "color: #B2C4BC; font-size: 11px;") -> QLabel:
     lbl = QLabel(text, parent)
     lbl.setStyleSheet(css)
     return lbl
@@ -46,7 +46,7 @@ def mk_wiz_card(parent: QWidget, title: str, badge_text: str, badge_css: str) ->
     vl.setContentsMargins(14, 12, 14, 12)
     vl.setSpacing(8)
     hdr = QHBoxLayout()
-    hdr.addWidget(mk_wiz_lbl(title, card, "font-size: 13px; font-weight: 700; color: #f9fafb;"))
+    hdr.addWidget(mk_wiz_lbl(title, card, "font-size: 13px; font-weight: 700; color: #F2F3EA;"))
     hdr.addStretch(1)
     badge = mk_wiz_lbl(badge_text, card, badge_css)
     hdr.addWidget(badge)
@@ -57,12 +57,12 @@ def mk_wiz_card(parent: QWidget, title: str, badge_text: str, badge_css: str) ->
 def mk_progress_box(parent: QWidget, init_text: str, pct_color: str) -> Tuple[QFrame, QLabel, QLabel, QProgressBar]:
     wrap = QFrame(parent)
     wrap.hide()
-    wrap.setStyleSheet("background: rgba(15,23,42,160); border: 1px solid #334155; border-radius: 6px;")
+    wrap.setStyleSheet("background: rgba(29, 48, 46, 160); border: 1px solid #3D514D; border-radius: 3px;")
     vl = QVBoxLayout(wrap)
     vl.setContentsMargins(10, 8, 10, 8)
     vl.setSpacing(4)
     top = QHBoxLayout()
-    lbl = mk_wiz_lbl(init_text, wrap, "color: #cbd5e1; font-size: 11px;")
+    lbl = mk_wiz_lbl(init_text, wrap, "color: #B2C4BC; font-size: 11px;")
     pct = mk_wiz_lbl("0%", wrap, f"color: {pct_color}; font-weight: 700; font-size: 11px;")
     top.addWidget(lbl)
     top.addStretch(1)

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.design_system.tokens import C_ACCENT, C_CONTROL, C_TEXT_1, C_TEXT_3, FONT_MONO, H_BTN_SM
+from src.ui.design_system.tokens import C_ACCENT, C_CONTROL, C_ON_ACCENT, C_SHEET_EMPHASIS, C_SHEET_FIELD, C_SHEET_TEXT, C_SHEET_TEXT_2, C_TEXT_1, C_TEXT_3, FONT_MONO, H_BTN_SM
 
 
 class UInputNumber(QWidget):
@@ -34,6 +34,7 @@ class UInputNumber(QWidget):
         decimals: int = 2,
         unit: str = "",
         parent: Optional[QWidget] = None,
+        paper: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setFixedHeight(max(28, H_BTN_SM))
@@ -51,11 +52,14 @@ class UInputNumber(QWidget):
         self.spin = QDoubleSpinBox(box)
         self.spin.setFrame(False)
         pal = self.spin.palette()
-        pal.setColor(QPalette.ColorRole.Base, QColor(C_CONTROL))
-        pal.setColor(QPalette.ColorRole.Text, QColor(C_TEXT_1))
-        pal.setColor(QPalette.ColorRole.Window, QColor(C_CONTROL))
-        pal.setColor(QPalette.ColorRole.WindowText, QColor(C_TEXT_1))
-        pal.setColor(QPalette.ColorRole.Highlight, QColor(C_ACCENT))
+        bg_c = QColor(C_SHEET_FIELD if paper else C_CONTROL)
+        fg_c = QColor(C_SHEET_TEXT if paper else C_TEXT_1)
+        pal.setColor(QPalette.ColorRole.Base, bg_c)
+        pal.setColor(QPalette.ColorRole.Text, fg_c)
+        pal.setColor(QPalette.ColorRole.Window, bg_c)
+        pal.setColor(QPalette.ColorRole.WindowText, fg_c)
+        pal.setColor(QPalette.ColorRole.Highlight, QColor(C_SHEET_EMPHASIS if paper else C_ACCENT))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF" if paper else C_ON_ACCENT))
         self.spin.setPalette(pal)
         self.spin.setRange(min_val, max_val)
         self.spin.setSingleStep(step)
@@ -67,7 +71,7 @@ class UInputNumber(QWidget):
 
         if unit:
             lbl = QLabel(unit, self)
-            lbl.setStyleSheet(f"color: {C_TEXT_3}; font-size: 11px;")
+            lbl.setStyleSheet(f"color: {C_SHEET_TEXT_2 if paper else C_TEXT_3}; font-size: 11px;")
             layout.addWidget(lbl)
 
     def value(self) -> float:

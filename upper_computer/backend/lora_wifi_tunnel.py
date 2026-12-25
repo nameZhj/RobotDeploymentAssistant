@@ -78,7 +78,7 @@ class LoraWifiTunnel:
                 self.target_ip = target_ip.strip()
             return {
                 "ok": True,
-                "transport": "LoRa",
+                "transport": "LingBridge",
                 "serial_port": self.serial_port,
                 "baudrate": self.baudrate,
                 "target_id": self.target_id,
@@ -210,7 +210,7 @@ class LoraWifiTunnel:
                     except Exception as e:
                         logger.debug(f"解析 WIFI_ACK JSON 负载失败: {e}")
             time.sleep(0.08)
-        return {"ok": False, "ack_received": False, "message": f"LoRa 串口已发送 {tx['frame']}，等待下位机 WIFI_ACK 超时", **tx}
+        return {"ok": False, "ack_received": False, "message": f"LingBridge 已发送 {tx['frame']}，等待下位机 WIFI_ACK 超时", **tx}
 
 
 lora_wifi_tunnel = LoraWifiTunnel()
